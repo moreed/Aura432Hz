@@ -341,10 +341,11 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                    <label htmlFor="contact-name" className="block text-xs font-medium text-slate-300 mb-1">
                       Your Name *
                     </label>
                     <input
+                      id="contact-name"
                       type="text"
                       required
                       placeholder="e.g. Maria Thorne"
@@ -355,10 +356,11 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                    <label htmlFor="contact-email" className="block text-xs font-medium text-slate-300 mb-1">
                       Email Address *
                     </label>
                     <input
+                      id="contact-email"
                       type="email"
                       required
                       placeholder="e.g. maria@mindful.org"
@@ -371,10 +373,11 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                    <label htmlFor="contact-category" className="block text-xs font-medium text-slate-300 mb-1">
                       Category
                     </label>
                     <select
+                      id="contact-category"
                       value={category}
                       onChange={(e) => setCategory(e.target.value)}
                       className="w-full px-3.5 py-2.5 bg-slate-950/70 border border-slate-700/80 rounded-xl text-xs text-slate-200 focus:outline-none focus:border-sky-400"
@@ -388,10 +391,11 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                    <label htmlFor="contact-subject" className="block text-xs font-medium text-slate-300 mb-1">
                       Subject Line *
                     </label>
                     <input
+                      id="contact-subject"
                       type="text"
                       required
                       placeholder="Brief topic of your inquiry"
@@ -403,10 +407,11 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                  <label htmlFor="contact-message" className="block text-xs font-medium text-slate-300 mb-1">
                     Your Message *
                   </label>
                   <textarea
+                    id="contact-message"
                     required
                     rows={5}
                     placeholder="Tell us about your experience, frequency questions, or how we can assist your mindfulness practice..."
@@ -638,6 +643,7 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
           >
             <input
               type="text"
+              aria-label="Message for sound therapy concierge"
               placeholder="Ask the sound therapy concierge a question or request a soundscape..."
               value={newChatText}
               onChange={(e) => setNewChatText(e.target.value)}
@@ -645,10 +651,11 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
             />
             <button
               type="submit"
+              aria-label="Send"
               disabled={!newChatText.trim() || isSendingChat}
               className="min-h-[38px] px-4 py-2 bg-indigo-500 hover:bg-indigo-400 disabled:opacity-40 text-white text-xs font-bold rounded-xl transition-all shadow-md shadow-indigo-500/20 inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
             >
-              <Send className="w-3.5 h-3.5" />
+              <Send className="w-3.5 h-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">Send</span>
             </button>
           </form>

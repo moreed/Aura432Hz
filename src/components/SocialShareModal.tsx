@@ -15,7 +15,16 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
 
   if (!isOpen) return null;
 
-  const currentUrl = typeof window !== 'undefined' && window.location.origin.includes('aura432hz.com') ? window.location.href : 'https://aura432hz.com';
+  const currentUrl = (() => {
+    if (typeof window !== 'undefined' && window.location.origin.includes('aura432hz.com')) {
+      const normalizedPath =
+        window.location.pathname === '/'
+          ? '/'
+          : window.location.pathname.replace(/\/+$/, '') || '/';
+      return `https://aura432hz.com${normalizedPath}${window.location.search}`;
+    }
+    return 'https://aura432hz.com/';
+  })();
   const shareTitle = `Aura 432Hz — Harmonic Resonance & Ambient Meditation Sanctuary`;
   const shareText = `Experience 432Hz acoustic resonance, calming ambient soundscapes, and harmonic breath pacing on Aura 432Hz Sanctuary:`;
 

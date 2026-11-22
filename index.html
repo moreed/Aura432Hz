@@ -1,11 +1,57 @@
 <!doctype html>
 <html lang="en" class="dark theme-dark">
   <head>
-    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-N8746DNG"></script>
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
+      (function() {
+        var analyticsGranted = false;
+        var marketingGranted = false;
+        var functionalGranted = true;
+        try {
+          var raw = localStorage.getItem('aura_cookie_consent_v1');
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (parsed && parsed.hasConsent && parsed.preferences) {
+              analyticsGranted = Boolean(parsed.preferences.analytics);
+              marketingGranted = Boolean(parsed.preferences.marketing);
+              functionalGranted = Boolean(parsed.preferences.functional);
+            }
+          }
+        } catch (e) {}
+        gtag('consent', 'default', {
+          ad_storage: marketingGranted ? 'granted' : 'denied',
+          ad_user_data: marketingGranted ? 'granted' : 'denied',
+          ad_personalization: marketingGranted ? 'granted' : 'denied',
+          analytics_storage: analyticsGranted ? 'granted' : 'denied',
+          functionality_storage: functionalGranted ? 'granted' : 'denied',
+          security_storage: 'granted',
+          wait_for_update: 500
+        });
+        gtag('js', new Date());
+
+        var gtmLoaded = false;
+        window.__auraLoadGtm = function() {
+          if (gtmLoaded) return;
+          gtmLoaded = true;
+          var s = document.createElement('script');
+          s.async = true;
+          s.src = 'https://www.googletagmanager.com/gtm.js?id=GTM-N8746DNG';
+          document.head.appendChild(s);
+        };
+        var scheduleGtm = function() {
+          if ('requestIdleCallback' in window) {
+            window.requestIdleCallback(window.__auraLoadGtm, { timeout: 3500 });
+          } else {
+            setTimeout(window.__auraLoadGtm, 2000);
+          }
+        };
+        if (document.readyState === 'complete') {
+          scheduleGtm();
+        } else {
+          window.addEventListener('load', scheduleGtm, { once: true });
+        }
+      })();
     </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -25,7 +71,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Aura 432Hz" />
-    <link rel="canonical" href="https://aura432hz.com" />
+    <link rel="canonical" href="https://aura432hz.com/" />
 
     <!-- Self-Hosted Inter Variable Font Preload for Immediate Rendering -->
     <link rel="preload" href="/fonts/inter-variable.woff2" as="font" type="font/woff2" crossorigin />
@@ -94,7 +140,7 @@
     <meta property="og:locale" content="en_US" />
     <meta property="og:title" content="Aura 432Hz — Harmonic Resonance &amp; Ambient Meditation Sanctuary" />
     <meta property="og:description" content="432Hz Alpha Waves ambient relaxation soundscapes, harmonic breath pacer, interactive crystal sound harp, sacred visualizer animations, nature mixer, and offline meditation sanctuary." />
-    <meta property="og:url" content="https://aura432hz.com" />
+    <meta property="og:url" content="https://aura432hz.com/" />
     <meta property="og:image" content="https://aura432hz.com/og-preview.webp" />
     <meta property="og:image:secure_url" content="https://aura432hz.com/og-preview.webp" />
     <meta property="og:image:type" content="image/webp" />

@@ -13,6 +13,161 @@ const LOCKOUT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 
 const DATA_DIR = path.resolve(__dirname, '../../data');
 const ADMIN_AUTH_FILE = path.resolve(DATA_DIR, 'admin_auth.json');
+const FIREBASE_CONFIG_FILE = path.resolve(__dirname, '../../firebase-applet-config.json');
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+function readFirebaseProjectId(): string | null {
+  try {
+    if (!fs.existsSync(FIREBASE_CONFIG_FILE)) return null;
+    const raw = fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as { projectId?: string };
+    return typeof parsed?.projectId === 'string' && parsed.projectId.trim()
+      ? parsed.projectId.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+const FIREBASE_PROJECT_ID = readFirebaseProjectId();
+
+let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && cachedFirebaseCerts && now < cachedFirebaseCerts.expiresAt) {
+    return cachedFirebaseCerts.certs;
+  }
+
+  const res = await fetch(FIREBASE_CERTS_URL, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  if (!res.ok) {
+    throw new Error(`Unable to fetch Firebase public signing keys (HTTP ${res.status}).`);
+  }
+
+  const certs = (await res.json()) as Record<string, string>;
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Math.min(86400, Number(maxAgeMatch[1]))) : 3600;
+  cachedFirebaseCerts = { certs, expiresAt: now + maxAgeSec * 1000 };
+  return certs;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T | null {
+  try {
+    const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+    const decoded = Buffer.from(padded, 'base64').toString('utf-8');
+    return JSON.parse(decoded) as T;
+  } catch {
+    return null;
+  }
+}
+
+function decodeBase64UrlBuffer(segment: string): Buffer {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  return Buffer.from(padded, 'base64');
+}
+
+interface VerifiedFirebaseAdminClaims {
+  uid: string;
+  email: string;
+}
+
+async function verifyFirebaseAdminIdToken(
+  idToken: string
+): Promise<{ valid: true; claims: VerifiedFirebaseAdminClaims } | { valid: false; error: string }> {
+  if (!FIREBASE_PROJECT_ID) {
+    return { valid: false, error: 'Firebase project configuration is unavailable on this server.' };
+  }
+  if (!idToken || typeof idToken !== 'string') {
+    return { valid: false, error: 'Firebase ID token is required.' };
+  }
+
+  const parts = idToken.trim().split('.');
+  if (parts.length !== 3) {
+    return { valid: false, error: 'Invalid Firebase authentication token format.' };
+  }
+
+  const [headerB64, payloadB64, signatureB64] = parts;
+  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
+  const payload = decodeBase64UrlJson<{
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    auth_time?: number;
+    email?: string;
+    email_verified?: boolean;
+  }>(payloadB64);
+
+  if (!header || !payload || header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    return { valid: false, error: 'Unsupported or malformed Firebase token header.' };
+  }
+
+  let certs = await getFirebasePublicCerts(false);
+  let pemCert = Object.prototype.hasOwnProperty.call(certs, header.kid) ? certs[header.kid] : undefined;
+  if (!pemCert) {
+    certs = await getFirebasePublicCerts(true);
+    pemCert = Object.prototype.hasOwnProperty.call(certs, header.kid) ? certs[header.kid] : undefined;
+  }
+  if (typeof pemCert !== 'string' || !pemCert.includes('BEGIN CERTIFICATE')) {
+    return { valid: false, error: 'Firebase token signing key could not be verified.' };
+  }
+
+  let signatureValid = false;
+  try {
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    signatureValid = verifier.verify(pemCert, decodeBase64UrlBuffer(signatureB64));
+  } catch {
+    signatureValid = false;
+  }
+  if (!signatureValid) {
+    return { valid: false, error: 'Firebase authentication token signature verification failed.' };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIssuer = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+  if (payload.aud !== FIREBASE_PROJECT_ID || payload.iss !== expectedIssuer) {
+    return { valid: false, error: 'Firebase token does not belong to this sanctuary project.' };
+  }
+  if (!payload.sub || typeof payload.sub !== 'string') {
+    return { valid: false, error: 'Firebase token is missing a valid user subject.' };
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    return { valid: false, error: 'Google sign-in session expired. Please sign in again.' };
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
+    return { valid: false, error: 'Firebase token issue timestamp is invalid.' };
+  }
+  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) {
+    return { valid: false, error: 'Firebase token authentication timestamp is invalid.' };
+  }
+  if (payload.email_verified !== true || typeof payload.email !== 'string') {
+    return { valid: false, error: 'A verified Google email address is required for owner access.' };
+  }
+  if (payload.email.trim().toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
+    return {
+      valid: false,
+      error: `Access denied. Only the authorized sanctuary administrator (${AUTHORIZED_ADMIN_EMAIL}) is permitted.`,
+    };
+  }
+
+  return {
+    valid: true,
+    claims: {
+      uid: payload.sub,
+      email: AUTHORIZED_ADMIN_EMAIL,
+    },
+  };
+}
 
 interface HashedCodeEntry {
   salt: string;
@@ -42,6 +197,7 @@ export interface AdminAuthStatus {
   mode: 'env' | 'local' | 'setup';
   require2FA: boolean;
   adminEmail: string;
+  googleOwnerAuthAvailable: boolean;
 }
 
 export interface AdminSecurityInfo {
@@ -62,9 +218,39 @@ const activeSessions = new Map<string, ServerAdminSession>();
 // Lightweight IP brute-force throttling store
 const failedAttemptsByIp = new Map<string, { count: number; resetAt: number }>();
 
+const PLACEHOLDER_ENV_PASSCODES = new Set([
+  '',
+  '""',
+  "''",
+  'MY_ADMIN_PASSCODE',
+  'YOUR_ADMIN_PASSCODE',
+  'ADMIN_PASSCODE',
+  'CHANGE_ME',
+  'CHANGEME',
+  'REPLACE_ME',
+  'PLACEHOLDER',
+  'NONE',
+  'NULL',
+  'UNDEFINED',
+]);
+
 function getEnvPasscode(): string | null {
-  const val = process.env.ADMIN_PASSCODE?.trim();
-  return val && val.length > 0 ? val : null;
+  const raw = process.env.ADMIN_PASSCODE;
+  if (typeof raw !== 'string') return null;
+
+  let val = raw.trim();
+  // Strip a single layer of accidental matching quotes (e.g. "secret" or 'secret')
+  if (
+    val.length >= 2 &&
+    ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+
+  if (!val || PLACEHOLDER_ENV_PASSCODES.has(val.toUpperCase())) {
+    return null;
+  }
+  return val;
 }
 
 function hashWithScrypt(secret: string, salt: string): string {
@@ -296,6 +482,7 @@ export function revokeAdminBearerToken(authHeader?: string): boolean {
 export function getAdminAuthStatus(): AdminAuthStatus {
   const envPasscode = getEnvPasscode();
   const persisted = readPersistedAdminAuth();
+  const googleOwnerAuthAvailable = Boolean(FIREBASE_PROJECT_ID);
 
   if (envPasscode) {
     return {
@@ -303,6 +490,7 @@ export function getAdminAuthStatus(): AdminAuthStatus {
       mode: 'env',
       require2FA: Boolean(persisted?.totpEnabled && persisted?.totpSecret),
       adminEmail: AUTHORIZED_ADMIN_EMAIL,
+      googleOwnerAuthAvailable,
     };
   }
 
@@ -312,6 +500,7 @@ export function getAdminAuthStatus(): AdminAuthStatus {
       mode: 'local',
       require2FA: Boolean(persisted.totpEnabled && persisted.totpSecret),
       adminEmail: persisted.email || AUTHORIZED_ADMIN_EMAIL,
+      googleOwnerAuthAvailable,
     };
   }
 
@@ -320,6 +509,7 @@ export function getAdminAuthStatus(): AdminAuthStatus {
     mode: 'setup',
     require2FA: false,
     adminEmail: AUTHORIZED_ADMIN_EMAIL,
+    googleOwnerAuthAvailable,
   };
 }
 
@@ -458,7 +648,9 @@ export function authenticateAdminLogin(
     return {
       success: false,
       statusCode: 401,
-      error: 'Invalid master password. Please check your credentials and try again.',
+      error: envPasscode
+        ? 'Invalid master password. The server ADMIN_PASSCODE secret is currently active — check Settings → Secrets or sign in with your verified Google owner account.'
+        : 'Invalid master password. Please check your credentials or sign in with your verified Google owner account.',
     };
   }
 
@@ -508,6 +700,89 @@ export function authenticateAdminLogin(
     statusCode: 200,
     session,
   };
+}
+
+export async function authenticateAdminWithFirebase(
+  idToken: string,
+  twoFactorAttempt: string | undefined,
+  clientIp: string
+): Promise<{
+  success: boolean;
+  statusCode: number;
+  error?: string;
+  session?: ServerAdminSession;
+}> {
+  const rate = checkRateLimit(clientIp);
+  if (!rate.allowed) {
+    return {
+      success: false,
+      statusCode: 429,
+      error: `Too many failed sign-in attempts. Please wait ${rate.retryAfterSeconds} seconds before trying again.`,
+    };
+  }
+
+  try {
+    const verification = await verifyFirebaseAdminIdToken(idToken);
+    if ('error' in verification) {
+      recordFailedAttempt(clientIp);
+      return {
+        success: false,
+        statusCode: verification.error.includes('Access denied') ? 403 : 401,
+        error: verification.error,
+      };
+    }
+
+    const persisted = readPersistedAdminAuth();
+    const require2FA = Boolean(persisted?.totpEnabled && persisted?.totpSecret);
+    if (require2FA && persisted) {
+      const clean2FA = (twoFactorAttempt || '').trim();
+      if (!clean2FA) {
+        return {
+          success: false,
+          statusCode: 401,
+          error: 'A 6-digit Authenticator code or unused recovery code is required.',
+        };
+      }
+
+      let valid2FA = verifyServerTOTPCode(clean2FA, persisted.totpSecret);
+      if (!valid2FA && Array.isArray(persisted.recoveryCodeHashes) && persisted.recoveryCodeHashes.length > 0) {
+        const normalizedRecovery = clean2FA.replace(/[\s-]/g, '').toUpperCase();
+        const matchedIdx = persisted.recoveryCodeHashes.findIndex((entry) =>
+          verifyScryptHash(normalizedRecovery, entry.salt, entry.hash)
+        );
+        if (matchedIdx !== -1) {
+          valid2FA = true;
+          persisted.recoveryCodeHashes.splice(matchedIdx, 1);
+          persisted.updatedAt = new Date().toISOString();
+          writePersistedAdminAuth(persisted);
+        }
+      }
+
+      if (!valid2FA) {
+        recordFailedAttempt(clientIp);
+        return {
+          success: false,
+          statusCode: 401,
+          error: 'Invalid 2FA verification code. Enter the current 6-digit code or an unused recovery code.',
+        };
+      }
+    }
+
+    clearFailedAttempts(clientIp);
+    const session = createSession(verification.claims.email);
+    return {
+      success: true,
+      statusCode: 200,
+      session,
+    };
+  } catch (err: any) {
+    console.error('[AdminAuth] Firebase owner login verification error:', err);
+    return {
+      success: false,
+      statusCode: 503,
+      error: 'Unable to verify Google sign-in token right now. Please try again.',
+    };
+  }
 }
 
 export function getAdminSecurityDetails(authHeader?: string): AdminSecurityInfo | null {

@@ -1033,10 +1033,10 @@ const NatureMixerComponent: React.FC<NatureMixerProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-800">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-lg font-medium text-slate-100 flex items-center gap-2">
+              <h2 className="text-lg font-medium text-slate-100 flex items-center gap-2">
                 <Wind className="w-5 h-5 text-sky-400" />
                 Nature & Acoustic Sound Mixer
-              </h3>
+              </h2>
               <span className="text-xs bg-slate-800 text-sky-300 px-2.5 py-0.5 rounded-full border border-slate-700 font-mono font-medium">
                 {activeCount} Active Layers
               </span>
@@ -1254,10 +1254,10 @@ const NatureMixerComponent: React.FC<NatureMixerProps> = ({
       <div className="bg-slate-900/70 backdrop-blur-xl border border-slate-800 rounded-3xl p-5 md:p-6 shadow-xl space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
           <div>
-            <h4 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-amber-400" />
               Soundscape Preset Categories
-            </h4>
+            </h3>
             <p className="text-xs text-slate-400 mt-0.5">
               {activeCategoryMeta?.tagline || 'Curated acoustic blends tuned to sacred harmonic frequencies'}
             </p>
@@ -1505,7 +1505,7 @@ const NatureMixerComponent: React.FC<NatureMixerProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h4 className="text-sm sm:text-base font-semibold text-slate-100 flex items-center gap-1.5">
+                <h3 className="text-sm sm:text-base font-semibold text-slate-100 flex items-center gap-1.5">
                   <span>Musical Mode</span>
                   <span className="text-slate-400 font-normal hidden sm:inline">
                     {musicalModeStyle === 'wave_adaptive'
@@ -1524,7 +1524,7 @@ const NatureMixerComponent: React.FC<NatureMixerProps> = ({
                       ? '— Ethereal Pads & Huaca Vessel Flute'
                       : '— Ethereal Harmonic Pads'}
                   </span>
-                </h4>
+                </h3>
                 <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
                   isMusicalMode
                     ? 'bg-indigo-500/25 text-indigo-300 border border-indigo-400/40'
@@ -1652,10 +1652,10 @@ const NatureMixerComponent: React.FC<NatureMixerProps> = ({
       <div className="bg-slate-900/70 backdrop-blur-xl border border-slate-800 rounded-3xl p-5 md:p-6 shadow-xl space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
           <div>
-            <h4 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
               <Sliders className="w-4 h-4 text-sky-400" />
               Individual Acoustic Layer Controls
-            </h4>
+            </h3>
             <p className="text-xs text-slate-400 mt-0.5">
               Fine-tune the exact decibel presence and organic reverberation for each sound
             </p>

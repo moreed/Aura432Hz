@@ -18,6 +18,7 @@ export interface AdminAuthStatusResponse {
   mode: 'env' | 'local' | 'setup';
   require2FA: boolean;
   adminEmail: string;
+  googleOwnerAuthAvailable?: boolean;
 }
 
 export interface AdminSetupResult {
@@ -107,6 +108,7 @@ export async function fetchAdminAuthStatus(): Promise<AdminAuthStatusResponse> {
     mode: data.mode || 'setup',
     require2FA: Boolean(data.require2FA),
     adminEmail: data.adminEmail || AUTHORIZED_ADMIN_EMAIL,
+    googleOwnerAuthAvailable: Boolean(data.googleOwnerAuthAvailable),
   };
 }
 
@@ -173,6 +175,44 @@ export async function verifyAdminLogin(
       return {
         success: false,
         error: data?.error || 'Administrator authentication failed.',
+      };
+    }
+
+    setActiveAdminSession(data.session as AdminSession);
+
+    return {
+      success: true,
+      session: data.session as AdminSession,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Unable to reach authentication server.',
+    };
+  }
+}
+
+/**
+ * Authenticate authorized sanctuary owner using a server-verified Firebase ID token
+ */
+export async function verifyAdminFirebaseLogin(
+  idToken: string,
+  twoFactorAttempt?: string
+): Promise<{ success: boolean; error?: string; session?: AdminSession }> {
+  try {
+    const res = await fetch('/api/admin/auth/firebase-login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        idToken,
+        twoFactorCode: twoFactorAttempt || '',
+      }),
+    });
+    const data = (await res.json()) as Record<string, any>;
+    if (!res.ok || !data?.success || !data?.session) {
+      return {
+        success: false,
+        error: data?.error || 'Google owner verification failed.',
       };
     }
 

@@ -420,17 +420,64 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
 
   // Real-Time 432Hz Sine Wave Oscillation & Screen UI Expansion/Contraction Engine
   useEffect(() => {
+    // When Coherence Sync is inactive, reset visual transforms once and avoid running an idle 60fps RAF loop
+    if (!isCoherenceSync) {
+      if (containerRef.current) {
+        containerRef.current.style.transform = 'none';
+        containerRef.current.style.boxShadow = '';
+      }
+      if (auraRef.current) {
+        auraRef.current.style.opacity = '0';
+        auraRef.current.style.transform = '';
+      }
+      if (orbRippleRef.current) {
+        orbRippleRef.current.style.transform = '';
+      }
+      return;
+    }
+
     let active = true;
     const canvas = coherenceCanvasRef.current;
     const ctx = canvas ? canvas.getContext('2d') : null;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    let canvasCssWidth = 320;
+    let canvasCssHeight = 80;
+    const syncCanvasSize = () => {
+      if (!canvas || !ctx) return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        canvasCssWidth = Math.max(10, Math.floor(rect.width));
+        canvasCssHeight = Math.max(10, Math.floor(rect.height));
+        const targetW = Math.floor(canvasCssWidth * dpr);
+        const targetH = Math.floor(canvasCssHeight * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+      }
+    };
+    syncCanvasSize();
+    const ro = canvas && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncCanvasSize) : null;
+    if (ro && canvas) ro.observe(canvas);
 
     const freqData = new Uint8Array(256);
     const timeData = new Uint8Array(256);
     let lastScoreUpdate = performance.now();
+    let prevIntensityPct = -1;
+    let prevCoherenceScore = -1;
+
+    const scheduleNext = () => {
+      if (!active || document.hidden) return;
+      animFrameRef.current = requestAnimationFrame(loop);
+    };
 
     const loop = (timeNow: number) => {
-      if (!active) return;
+      if (!active || document.hidden) {
+        animFrameRef.current = null;
+        return;
+      }
 
       const dt = Math.min((timeNow - lastTimeRef.current) / 1000, 0.1);
       lastTimeRef.current = timeNow;
@@ -480,70 +527,49 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
       if (isActive && activePhase) {
         const prog = Math.min(1, Math.max(0, phaseElapsedRef.current / activePhase.duration));
         if (activePhase.type === 'inhale') {
-          // Smooth diaphragm expansion ease-in-out
           macroE = 0.5 - 0.5 * Math.cos(Math.PI * prog);
         } else if (activePhase.type === 'hold') {
           const isHoldEmpty = activePhase.name.toLowerCase().includes('empty');
           macroE = isHoldEmpty ? 0.05 : 0.95 + 0.05 * Math.sin(sinePhaseRef.current * 0.1);
         } else if (activePhase.type === 'exhale') {
-          // Smooth diaphragm release ease-in-out
           macroE = 0.5 + 0.5 * Math.cos(Math.PI * prog);
         }
       } else {
-        // Meditative resting breath oscillation when paused
         macroE = 0.5 + 0.2 * Math.sin((timeNow / 1000) * (2 * Math.PI / 5.5));
       }
 
       // Apply Screen UI Expansion and Contraction
-      if (isCoherenceSync) {
-        const depthConfig = {
-          subtle: { macroAmp: 0.012, microAmp: 0.006, glowBase: 25, glowSpread: 30 },
-          resonant: { macroAmp: 0.025, microAmp: 0.012, glowBase: 38, glowSpread: 50 },
-          deep: { macroAmp: 0.040, microAmp: 0.018, glowBase: 52, glowSpread: 70 },
-        }[coherenceDepth];
+      const depthConfig = {
+        subtle: { macroAmp: 0.012, microAmp: 0.006, glowBase: 25, glowSpread: 30 },
+        resonant: { macroAmp: 0.025, microAmp: 0.012, glowBase: 38, glowSpread: 50 },
+        deep: { macroAmp: 0.040, microAmp: 0.018, glowBase: 52, glowSpread: 70 },
+      }[coherenceDepth];
 
-        const uiScale = 1.0 + (macroE - 0.5) * depthConfig.macroAmp + (intensity - 0.5) * depthConfig.microAmp;
+      const uiScale = 1.0 + (macroE - 0.5) * depthConfig.macroAmp + (intensity - 0.5) * depthConfig.microAmp;
 
-        if (containerRef.current) {
-          containerRef.current.style.transform = `scale(${uiScale.toFixed(4)}) translateZ(0)`;
-          const glowPx = Math.round(depthConfig.glowBase + macroE * depthConfig.glowSpread + intensity * 20);
-          const glowAlpha = (0.12 + macroE * 0.22 + intensity * 0.1).toFixed(3);
-          containerRef.current.style.boxShadow = `0 0 ${glowPx}px rgba(56, 189, 248, ${glowAlpha}), 0 0 24px rgba(99, 102, 241, 0.16)`;
-        }
-
-        if (auraRef.current && enableAmbientAura) {
-          const auraScale = 1.0 + macroE * 0.14 + intensity * 0.04;
-          const auraOpacity = (0.35 + macroE * 0.45 + intensity * 0.15).toFixed(3);
-          auraRef.current.style.transform = `scale(${auraScale.toFixed(3)}) translateZ(0)`;
-          auraRef.current.style.opacity = auraOpacity;
-        }
-
-        if (orbRippleRef.current) {
-          const orbMicroScale = 1.0 + (intensity - 0.5) * 0.08;
-          orbRippleRef.current.style.transform = `scale(${orbMicroScale.toFixed(3)})`;
-        }
-      } else {
-        if (containerRef.current) {
-          containerRef.current.style.transform = 'none';
-          containerRef.current.style.boxShadow = '';
-        }
-        if (auraRef.current) {
-          auraRef.current.style.opacity = '0';
-        }
+      if (containerRef.current) {
+        containerRef.current.style.transform = `scale(${uiScale.toFixed(4)}) translateZ(0)`;
+        const glowPx = Math.round(depthConfig.glowBase + macroE * depthConfig.glowSpread + intensity * 20);
+        const glowAlpha = (0.12 + macroE * 0.22 + intensity * 0.1).toFixed(3);
+        containerRef.current.style.boxShadow = `0 0 ${glowPx}px rgba(56, 189, 248, ${glowAlpha}), 0 0 24px rgba(99, 102, 241, 0.16)`;
       }
 
-      // Draw 432Hz Sine Wave Oscilloscope
-      if (isCoherenceSync && canvas && ctx) {
-        const rect = canvas.getBoundingClientRect();
-        const w = Math.max(10, Math.floor(rect.width));
-        const h = Math.max(10, Math.floor(rect.height));
+      if (auraRef.current && enableAmbientAura) {
+        const auraScale = 1.0 + macroE * 0.14 + intensity * 0.04;
+        const auraOpacity = (0.35 + macroE * 0.45 + intensity * 0.15).toFixed(3);
+        auraRef.current.style.transform = `scale(${auraScale.toFixed(3)}) translateZ(0)`;
+        auraRef.current.style.opacity = auraOpacity;
+      }
 
-        if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-          canvas.width = Math.floor(w * dpr);
-          canvas.height = Math.floor(h * dpr);
-          ctx.scale(dpr, dpr);
-        }
+      if (orbRippleRef.current) {
+        const orbMicroScale = 1.0 + (intensity - 0.5) * 0.08;
+        orbRippleRef.current.style.transform = `scale(${orbMicroScale.toFixed(3)})`;
+      }
 
+      // Draw 432Hz Sine Wave Oscilloscope using ResizeObserver-cached dimensions (zero per-frame reflow)
+      if (canvas && ctx) {
+        const w = canvasCssWidth;
+        const h = canvasCssHeight;
         ctx.clearRect(0, 0, w, h);
 
         // Center harmonic datum
@@ -622,23 +648,47 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
         ctx.shadowBlur = 0;
       }
 
-      // Throttled UI telemetry updates
-      if (timeNow - lastScoreUpdate > 120) {
+      // Throttled & deduplicated UI telemetry updates
+      if (timeNow - lastScoreUpdate > 200) {
         lastScoreUpdate = timeNow;
-        setLiveIntensityPct(Math.round(intensity * 100));
+        const nextIntensity = Math.round(intensity * 100);
         const targetScore = 97.6 + macroE * 1.8 + (1 - Math.abs(intensity - 0.5)) * 0.5;
-        setCoherenceScore(Math.round(targetScore * 10) / 10);
+        const nextScore = Math.round(targetScore * 10) / 10;
+        if (nextIntensity !== prevIntensityPct) {
+          prevIntensityPct = nextIntensity;
+          setLiveIntensityPct(nextIntensity);
+        }
+        if (nextScore !== prevCoherenceScore) {
+          prevCoherenceScore = nextScore;
+          setCoherenceScore(nextScore);
+        }
       }
 
-      animFrameRef.current = requestAnimationFrame(loop);
+      scheduleNext();
     };
 
-    animFrameRef.current = requestAnimationFrame(loop);
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (animFrameRef.current) {
+          cancelAnimationFrame(animFrameRef.current);
+          animFrameRef.current = null;
+        }
+      } else if (active && animFrameRef.current === null) {
+        lastTimeRef.current = performance.now();
+        scheduleNext();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    scheduleNext();
 
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (ro) ro.disconnect();
       if (animFrameRef.current) {
         cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
       }
     };
   }, [isCoherenceSync, coherenceDepth, enableAmbientAura, isPlaying, isActive, tuningHz]);
@@ -675,10 +725,10 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-base sm:text-lg font-semibold text-slate-100 flex items-center gap-2">
+              <h2 className="text-base sm:text-lg font-semibold text-slate-100 flex items-center gap-2">
                 <Wind className="w-4 h-4 text-sky-400" />
                 <span>Harmonic Breath Pacer</span>
-              </h3>
+              </h2>
               <span className="text-[11px] text-sky-300/90 font-medium">
                 Vagal Regulation
               </span>

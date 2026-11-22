@@ -69,7 +69,7 @@ import { GlobalBottomPlayerBar } from './components/GlobalBottomPlayerBar';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { FloatingCookieButton } from './components/FloatingCookieButton';
 import type { LegalTabType } from './components/TrustAndLegalModal';
-import { applyPageSeo } from './services/seo';
+import { applyPageSeo, applyNotFoundSeo } from './services/seo';
 
 import { ErrorBoundary } from './components/ErrorBoundary';
 
@@ -270,35 +270,72 @@ export default function App() {
   const [forceVisitorMode, setForceVisitorMode] = useState<boolean>(false);
   const sessionStartTimeRef = useRef<number | null>(null);
 
-  // Helper to resolve initial sanctuary tab from URL path or anchor
-  const getInitialTab = (): 'player' | 'mixer' | 'breath' | 'musical' | 'gear' | 'blog' | 'community' | 'contact' | 'admin' => {
-    if (typeof window === 'undefined') return 'player';
-    const path = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+  type SanctuaryTab = 'player' | 'mixer' | 'breath' | 'musical' | 'gear' | 'blog' | 'community' | 'contact' | 'admin';
+
+  const getCanonicalTabPath = (tab: SanctuaryTab): string => (tab === 'player' ? '/' : `/${tab}`);
+
+  // Helper to resolve initial sanctuary tab and whether pathname is an unknown 404 route
+  const resolveBrowserRoute = (): { tab: SanctuaryTab; isNotFound: boolean } => {
+    if (typeof window === 'undefined') return { tab: 'player', isNotFound: false };
+    const rawPath = window.location.pathname;
+    const path = rawPath.replace(/^\/+|\/+$/g, '').toLowerCase();
     const hash = window.location.hash.replace(/^#+/, '').toLowerCase();
+    if (!path && !hash) return { tab: 'player', isNotFound: false };
+
     const target = path || hash;
-    if (target.includes('a432hz_admin') || target === 'admin') return 'admin';
-    if (target === 'shop' || target === 'store' || target === 'gear') return 'gear';
-    if (target === 'science' || target === 'research' || target === 'articles' || target === 'blog') return 'blog';
-    if (target === 'soundscapes' || target === 'nature' || target === 'mixer') return 'mixer';
-    if (target === 'breathwork' || target === 'breathe' || target === 'breath') return 'breath';
-    if (target === 'harp' || target === 'soundharp' || target === 'musical') return 'musical';
-    if (target === 'community') return 'community';
-    if (target === 'contact' || target === 'support') return 'contact';
-    if (['player', 'mixer', 'breath', 'musical', 'gear', 'blog', 'community', 'contact', 'admin'].includes(target)) {
-      return target as any;
+    if (target === 'a432hz_admin' || target.startsWith('a432hz_admin/') || target === 'admin' || target.startsWith('admin/')) {
+      return { tab: 'admin', isNotFound: false };
     }
-    return 'player';
+    if (target === 'shop' || target === 'store' || target === 'gear') return { tab: 'gear', isNotFound: false };
+    if (target === 'science' || target === 'research' || target === 'articles' || target === 'blog') return { tab: 'blog', isNotFound: false };
+    if (target === 'soundscapes' || target === 'nature' || target === 'mixer') return { tab: 'mixer', isNotFound: false };
+    if (target === 'breathwork' || target === 'breathe' || target === 'breath') return { tab: 'breath', isNotFound: false };
+    if (target === 'harp' || target === 'soundharp' || target === 'musical') return { tab: 'musical', isNotFound: false };
+    if (target === 'community') return { tab: 'community', isNotFound: false };
+    if (target === 'contact' || target === 'support') return { tab: 'contact', isNotFound: false };
+    if (target === 'player') return { tab: 'player', isNotFound: false };
+
+    return { tab: 'player', isNotFound: true };
   };
 
   // Navigation tab with URL and browser history synchronization
-  const [activeTab, setActiveTab] = useState<
-    'player' | 'mixer' | 'breath' | 'musical' | 'gear' | 'blog' | 'community' | 'contact' | 'admin'
-  >(getInitialTab);
+  const [activeTab, setActiveTabState] = useState<SanctuaryTab>(() => resolveBrowserRoute().tab);
+  const [isUnknownRoute, setIsUnknownRoute] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && (window as any).__AURA_HTTP_STATUS__ === 404) {
+      return true;
+    }
+    return resolveBrowserRoute().isNotFound;
+  });
+
+  const setActiveTab = useCallback((next: React.SetStateAction<SanctuaryTab>) => {
+    setIsUnknownRoute(false);
+    setActiveTabState(next);
+  }, []);
+
+  // Semantic <a href="/mixer"> click handler: preserves native new-tab/modifier clicks while keeping live Web Audio SPA transitions smooth
+  const handleRouteLinkClick = useCallback(
+    (
+      e: React.MouseEvent<HTMLAnchorElement>,
+      tab: SanctuaryTab,
+      afterNavigate?: () => void
+    ) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+        return;
+      }
+      e.preventDefault();
+      setIsUnknownRoute(false);
+      setActiveTabState(tab);
+      if (afterNavigate) afterNavigate();
+    },
+    []
+  );
 
   // Synchronize browser back/forward buttons with activeTab
   useEffect(() => {
     const handlePopState = () => {
-      setActiveTab(getInitialTab());
+      const next = resolveBrowserRoute();
+      setActiveTabState(next.tab);
+      setIsUnknownRoute(next.isNotFound);
     };
     window.addEventListener('popstate', handlePopState);
     window.addEventListener('hashchange', handlePopState);
@@ -407,16 +444,40 @@ export default function App() {
       if (document.body) document.body.scrollTop = 0;
     }
 
-    const targetPath = activeTab === 'player' ? '/' : `/${activeTab}`;
-    if (window.location.pathname !== targetPath && !window.location.hash) {
-      window.history.pushState(null, '', targetPath);
+    if (isUnknownRoute) return;
+
+    const targetPath = getCanonicalTabPath(activeTab);
+    const currentPath = window.location.pathname;
+    if (currentPath !== targetPath && !window.location.hash) {
+      const normalizedCurrent = currentPath.replace(/^\/+|\/+$/g, '').toLowerCase();
+      const targetSegment = targetPath === '/' ? '' : targetPath.slice(1);
+      const isTrailingSlashOrCaseVariant =
+        normalizedCurrent === targetSegment ||
+        (activeTab === 'player' && normalizedCurrent === 'player') ||
+        (activeTab === 'gear' && (normalizedCurrent === 'shop' || normalizedCurrent === 'store')) ||
+        (activeTab === 'mixer' && (normalizedCurrent === 'soundscapes' || normalizedCurrent === 'nature')) ||
+        (activeTab === 'breath' && (normalizedCurrent === 'breathwork' || normalizedCurrent === 'breathe')) ||
+        (activeTab === 'musical' && (normalizedCurrent === 'harp' || normalizedCurrent === 'soundharp')) ||
+        (activeTab === 'blog' && (normalizedCurrent === 'science' || normalizedCurrent === 'research' || normalizedCurrent === 'articles')) ||
+        (activeTab === 'contact' && normalizedCurrent === 'support');
+
+      if (isTrailingSlashOrCaseVariant) {
+        // Normalize trailing-slash / alias entry in place so Back button does not revisit /mixer/
+        window.history.replaceState(null, '', `${targetPath}${window.location.search}`);
+      } else {
+        window.history.pushState(null, '', targetPath);
+      }
     }
-  }, [activeTab]);
+  }, [activeTab, isUnknownRoute]);
 
   // Update dynamic SEO without scrolling the page
   useEffect(() => {
+    if (isUnknownRoute) {
+      applyNotFoundSeo();
+      return;
+    }
     applyPageSeo(activeTab, isPlaying);
-  }, [activeTab, isPlaying]);
+  }, [activeTab, isPlaying, isUnknownRoute]);
 
   // Visualizer Section Ref & Scroll-Away Detection for Main Page
   const visualizerSectionRef = useRef<HTMLDivElement>(null);
@@ -1208,14 +1269,14 @@ export default function App() {
       >
         <div className="max-w-6xl mx-auto px-2 sm:px-4 py-1.5 sm:py-2 landscape:py-1 flex items-center justify-between gap-1 sm:gap-2">
           {/* Main Website Brand Logo */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('player')}
+          <a
+            href={getCanonicalTabPath('player')}
+            onClick={(e) => handleRouteLinkClick(e, 'player')}
             className="flex items-center gap-1.5 sm:gap-2.5 cursor-pointer transition-transform duration-200 hover:scale-[1.02] shrink-0 group min-w-0 text-left bg-transparent border-none p-0 focus:outline-none"
             aria-label="Aura 432Hz Sanctuary - Return to Sound Player"
           >
             <FlatLogo size={38} className="lg:scale-105 transition-transform" isPlaying={isPlaying} />
-          </button>
+          </a>
 
           {/* RESPONSIVE HEADER ACTION TOOLS (Mobile, Tablet, Desktop) */}
           <div className="flex items-center gap-1 sm:gap-1.5 lg:gap-2 shrink-0">
@@ -1413,12 +1474,9 @@ export default function App() {
                     )}
 
                     {currentUser?.role === 'admin' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsToolsDropdownOpen(false);
-                          setActiveTab('admin');
-                        }}
+                      <a
+                        href={getCanonicalTabPath('admin')}
+                        onClick={(e) => handleRouteLinkClick(e, 'admin', () => setIsToolsDropdownOpen(false))}
                         className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-indigo-300 hover:bg-indigo-950/40 rounded-xl transition-colors text-left cursor-pointer group"
                       >
                         <ShieldCheck className="w-4 h-4 text-indigo-400 shrink-0 group-hover:scale-120 transition-transform duration-200" />
@@ -1429,7 +1487,7 @@ export default function App() {
                           </div>
                           <div className="text-[10px] text-slate-400">Master Sanctuary Reports</div>
                         </div>
-                      </button>
+                      </a>
                     )}
 
                     <div className="pt-1 border-t border-slate-800 px-3 py-1 flex items-center justify-between text-[10px] text-slate-400">
@@ -1538,12 +1596,12 @@ export default function App() {
               }`}
             >
               {/* 1. Sanctuary */}
-              <button
-                type="button"
-                onClick={() => setActiveTab('player')}
-                aria-current={activeTab === 'player' ? 'page' : undefined}
+              <a
+                href={getCanonicalTabPath('player')}
+                onClick={(e) => handleRouteLinkClick(e, 'player')}
+                aria-current={!isUnknownRoute && activeTab === 'player' ? 'page' : undefined}
                 className={`group min-h-[48px] sm:min-h-[40px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-xl text-[10px] sm:text-[11px] md:text-xs font-semibold transition-all flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 active:scale-95 text-center cursor-pointer border whitespace-nowrap ${
-                  activeTab === 'player'
+                  !isUnknownRoute && activeTab === 'player'
                     ? 'bg-aurora-teal/20 text-white border-aurora-teal/60 shadow-sm shadow-aurora-teal/20'
                     : 'bg-slate-900/80 text-slate-100 border-slate-700/80 hover:bg-slate-800 hover:text-white hover:border-slate-600'
                 }`}
@@ -1551,15 +1609,15 @@ export default function App() {
               >
                 <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-aurora-teal group-hover:scale-125 group-hover:rotate-12 transition-transform duration-200 shrink-0" />
                 <span className="truncate">Sanctuary</span>
-              </button>
+              </a>
 
               {/* 2. Soundscapes */}
-              <button
-                type="button"
-                onClick={() => setActiveTab('mixer')}
-                aria-current={activeTab === 'mixer' ? 'page' : undefined}
+              <a
+                href={getCanonicalTabPath('mixer')}
+                onClick={(e) => handleRouteLinkClick(e, 'mixer')}
+                aria-current={!isUnknownRoute && activeTab === 'mixer' ? 'page' : undefined}
                 className={`group min-h-[48px] sm:min-h-[40px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-xl text-[10px] sm:text-[11px] md:text-xs font-semibold transition-all flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 active:scale-95 text-center relative cursor-pointer border whitespace-nowrap ${
-                  activeTab === 'mixer'
+                  !isUnknownRoute && activeTab === 'mixer'
                     ? 'bg-aurora-teal/20 text-white border-aurora-teal/60 shadow-sm shadow-aurora-teal/20'
                     : 'bg-slate-900/80 text-slate-100 border-slate-700/80 hover:bg-slate-850 hover:text-white hover:border-slate-600'
                 }`}
@@ -1573,15 +1631,15 @@ export default function App() {
                     {natureSounds.filter((s) => s.enabled).length}
                   </span>
                 )}
-              </button>
+              </a>
 
               {/* 3. Breathwork */}
-              <button
-                type="button"
-                onClick={() => setActiveTab('breath')}
-                aria-current={activeTab === 'breath' ? 'page' : undefined}
+              <a
+                href={getCanonicalTabPath('breath')}
+                onClick={(e) => handleRouteLinkClick(e, 'breath')}
+                aria-current={!isUnknownRoute && activeTab === 'breath' ? 'page' : undefined}
                 className={`group min-h-[48px] sm:min-h-[40px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-xl text-[10px] sm:text-[11px] md:text-xs font-semibold transition-all flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 active:scale-95 text-center cursor-pointer border whitespace-nowrap ${
-                  activeTab === 'breath'
+                  !isUnknownRoute && activeTab === 'breath'
                     ? 'bg-emerald-500/25 text-emerald-100 border-emerald-400/60 shadow-sm shadow-emerald-500/20'
                     : 'bg-slate-900/80 text-slate-100 border-slate-700/80 hover:bg-slate-850 hover:text-white hover:border-slate-600'
                 }`}
@@ -1590,15 +1648,15 @@ export default function App() {
                 <Wind className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 group-hover:scale-125 group-hover:rotate-12 transition-transform duration-200 shrink-0" />
                 <span className="truncate md:hidden">Breath</span>
                 <span className="hidden md:inline truncate">Breathwork</span>
-              </button>
+              </a>
 
               {/* 4. Sound Harp */}
-              <button
-                type="button"
-                onClick={() => setActiveTab('musical')}
-                aria-current={activeTab === 'musical' ? 'page' : undefined}
+              <a
+                href={getCanonicalTabPath('musical')}
+                onClick={(e) => handleRouteLinkClick(e, 'musical')}
+                aria-current={!isUnknownRoute && activeTab === 'musical' ? 'page' : undefined}
                 className={`group min-h-[48px] sm:min-h-[40px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-xl text-[10px] sm:text-[11px] md:text-xs font-semibold transition-all flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 active:scale-95 text-center cursor-pointer border whitespace-nowrap ${
-                  activeTab === 'musical'
+                  !isUnknownRoute && activeTab === 'musical'
                     ? 'bg-cosmic-lavender/25 text-white border-cosmic-lavender/60 shadow-sm shadow-cosmic-lavender/20'
                     : 'bg-slate-900/80 text-slate-100 border-slate-700/80 hover:bg-slate-850 hover:text-white hover:border-slate-600'
                 }`}
@@ -1607,15 +1665,15 @@ export default function App() {
                 <Music className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cosmic-lavender group-hover:scale-125 group-hover:rotate-12 transition-transform duration-200 shrink-0" />
                 <span className="truncate md:hidden">Harp</span>
                 <span className="hidden md:inline truncate">Sound Harp</span>
-              </button>
+              </a>
 
               {/* 5. Aura Shop (Soon) */}
-              <button
-                type="button"
-                onClick={() => setActiveTab('gear')}
-                aria-current={activeTab === 'gear' ? 'page' : undefined}
+              <a
+                href={getCanonicalTabPath('gear')}
+                onClick={(e) => handleRouteLinkClick(e, 'gear')}
+                aria-current={!isUnknownRoute && activeTab === 'gear' ? 'page' : undefined}
                 className={`group min-h-[48px] sm:min-h-[40px] py-1.5 sm:py-2 px-1 sm:px-2 rounded-xl text-[10px] sm:text-[11px] md:text-xs font-semibold transition-all flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 active:scale-95 text-center cursor-pointer border relative overflow-visible whitespace-nowrap ${
-                  activeTab === 'gear'
+                  !isUnknownRoute && activeTab === 'gear'
                     ? 'bg-amber-500/25 text-amber-100 border-amber-400/60 shadow-sm shadow-amber-500/20'
                     : 'bg-slate-900/80 text-slate-100 border-slate-700/80 hover:bg-slate-850 hover:text-white hover:border-slate-600'
                 }`}
@@ -1626,15 +1684,15 @@ export default function App() {
                 <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[8px] sm:text-[9px] font-black uppercase tracking-wider leading-none shadow-sm shadow-amber-400/40 shrink-0">
                   Soon
                 </span>
-              </button>
+              </a>
 
               {/* 6. Community */}
-              <button
-                type="button"
-                onClick={() => setActiveTab('community')}
-                aria-current={activeTab === 'community' ? 'page' : undefined}
+              <a
+                href={getCanonicalTabPath('community')}
+                onClick={(e) => handleRouteLinkClick(e, 'community')}
+                aria-current={!isUnknownRoute && activeTab === 'community' ? 'page' : undefined}
                 className={`group min-h-[48px] sm:min-h-[40px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-xl text-[10px] sm:text-[11px] md:text-xs font-semibold transition-all flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 active:scale-95 text-center cursor-pointer border whitespace-nowrap ${
-                  activeTab === 'community'
+                  !isUnknownRoute && activeTab === 'community'
                     ? 'bg-rose-500/25 text-rose-100 border-rose-400/60 shadow-sm shadow-rose-500/20'
                     : 'bg-slate-900/80 text-slate-100 border-slate-700/80 hover:bg-slate-850 hover:text-white hover:border-slate-600'
                 }`}
@@ -1642,15 +1700,15 @@ export default function App() {
               >
                 <Heart className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-400 group-hover:scale-130 group-hover:scale-125 transition-transform duration-200 shrink-0" />
                 <span className="truncate">Community</span>
-              </button>
+              </a>
 
               {/* 7. Science & Blog */}
-              <button
-                type="button"
-                onClick={() => setActiveTab('blog')}
-                aria-current={activeTab === 'blog' ? 'page' : undefined}
+              <a
+                href={getCanonicalTabPath('blog')}
+                onClick={(e) => handleRouteLinkClick(e, 'blog')}
+                aria-current={!isUnknownRoute && activeTab === 'blog' ? 'page' : undefined}
                 className={`group min-h-[48px] sm:min-h-[40px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-xl text-[10px] sm:text-[11px] md:text-xs font-semibold transition-all flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 active:scale-95 text-center cursor-pointer border whitespace-nowrap ${
-                  activeTab === 'blog'
+                  !isUnknownRoute && activeTab === 'blog'
                     ? 'bg-cosmic-lavender/25 text-white border-cosmic-lavender/60 shadow-sm shadow-cosmic-lavender/20'
                     : 'bg-slate-900/80 text-slate-100 border-slate-700/80 hover:bg-slate-850 hover:text-white hover:border-slate-600'
                 }`}
@@ -1659,15 +1717,15 @@ export default function App() {
                 <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cosmic-lavender group-hover:scale-125 group-hover:-rotate-12 transition-transform duration-200 shrink-0" />
                 <span className="truncate md:hidden">Science</span>
                 <span className="hidden md:inline truncate">Science &amp; Blog</span>
-              </button>
+              </a>
 
               {/* 8. Contact */}
-              <button
-                type="button"
-                onClick={() => setActiveTab('contact')}
-                aria-current={activeTab === 'contact' ? 'page' : undefined}
+              <a
+                href={getCanonicalTabPath('contact')}
+                onClick={(e) => handleRouteLinkClick(e, 'contact')}
+                aria-current={!isUnknownRoute && activeTab === 'contact' ? 'page' : undefined}
                 className={`group min-h-[48px] sm:min-h-[40px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-xl text-[10px] sm:text-[11px] md:text-xs font-semibold transition-all flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 active:scale-95 text-center cursor-pointer border whitespace-nowrap ${
-                  activeTab === 'contact'
+                  !isUnknownRoute && activeTab === 'contact'
                     ? 'bg-aurora-teal/20 text-white border-aurora-teal/60 shadow-sm shadow-aurora-teal/20'
                     : 'bg-slate-900/80 text-slate-100 border-slate-700/80 hover:bg-slate-850 hover:text-white hover:border-slate-600'
                 }`}
@@ -1676,16 +1734,16 @@ export default function App() {
                 <Mail className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-aurora-teal group-hover:scale-125 group-hover:rotate-12 transition-transform duration-200 shrink-0" />
                 <span className="truncate">Contact</span>
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 hidden sm:inline-block" />
-              </button>
+              </a>
 
               {/* 9. Studio Console (Admin Only) */}
               {currentUser?.role === 'admin' && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('admin')}
-                  aria-current={activeTab === 'admin' ? 'page' : undefined}
+                <a
+                  href={getCanonicalTabPath('admin')}
+                  onClick={(e) => handleRouteLinkClick(e, 'admin')}
+                  aria-current={!isUnknownRoute && activeTab === 'admin' ? 'page' : undefined}
                   className={`group min-h-[48px] sm:min-h-[40px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-xl text-[10px] sm:text-[11px] md:text-xs font-semibold transition-all flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 active:scale-95 text-center cursor-pointer border col-span-4 sm:col-span-4 md:col-span-1 landscape:col-span-1 whitespace-nowrap ${
-                    activeTab === 'admin'
+                    !isUnknownRoute && activeTab === 'admin'
                       ? 'bg-cosmic-lavender/30 text-white border-cosmic-lavender/70 shadow-sm shadow-cosmic-lavender/20'
                       : 'bg-indigo-950/40 text-cosmic-lavender border-cosmic-lavender/30 hover:bg-indigo-900/50 hover:text-white'
                   }`}
@@ -1693,7 +1751,7 @@ export default function App() {
                 >
                   <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cosmic-lavender group-hover:scale-125 group-hover:rotate-12 transition-transform duration-200 shrink-0" />
                   <span className="truncate">Studio</span>
-                </button>
+                </a>
               )}
             </div>
           </div>
@@ -1714,17 +1772,16 @@ export default function App() {
               </span>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('gear');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
+          <a
+            href={getCanonicalTabPath('gear')}
+            onClick={(e) =>
+              handleRouteLinkClick(e, 'gear', () => window.scrollTo({ top: 0, behavior: 'smooth' }))
+            }
             className="px-3 py-1 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 text-amber-300 border border-amber-400/50 hover:border-amber-300 text-xs font-bold transition-all flex items-center gap-1 active:scale-95 cursor-pointer ml-auto shrink-0 shadow-sm"
           >
             <span>{activeTab === 'gear' ? 'You are here' : 'Explore Preview'}</span>
             <ChevronRight className="w-3.5 h-3.5" />
-          </button>
+          </a>
         </div>
       </div>
 
@@ -1744,8 +1801,42 @@ export default function App() {
           </div>
         )}
 
+        {/* NOT FOUND VIEW: Shown on unknown URLs (paired with genuine HTTP 404 from edge/server) */}
+        {isUnknownRoute && (
+          <section
+            aria-labelledby="not-found-heading"
+            className="w-full max-w-2xl mx-auto my-12 p-8 sm:p-10 rounded-3xl bg-slate-900/60 border border-white/10 backdrop-blur-xl text-center space-y-5 shadow-2xl"
+          >
+            <p className="text-xs font-semibold uppercase tracking-[0.25em] text-indigo-300">
+              404 — Page Not Found
+            </p>
+            <h2 id="not-found-heading" className="text-2xl sm:text-3xl font-bold text-slate-100">
+              This sanctuary path does not exist
+            </h2>
+            <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-lg mx-auto">
+              The address you requested could not be found. Return to the 432Hz Sanctuary Player or explore our Soundscapes Mixer, Breathwork Pacer, Sound Harp, or Science Research library.
+            </p>
+            <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+              <a
+                href={getCanonicalTabPath('player')}
+                onClick={(e) => handleRouteLinkClick(e, 'player')}
+                className="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition-colors cursor-pointer"
+              >
+                Return to 432Hz Sanctuary
+              </a>
+              <a
+                href={getCanonicalTabPath('mixer')}
+                onClick={(e) => handleRouteLinkClick(e, 'mixer')}
+                className="px-5 py-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-100 text-sm font-medium transition-colors cursor-pointer"
+              >
+                Open Soundscapes Mixer
+              </a>
+            </div>
+          </section>
+        )}
+
         {/* TAB 1: 432Hz AMBIENT SOUND & MEDITATION PLAYER */}
-        {activeTab === 'player' && (
+        {!isUnknownRoute && activeTab === 'player' && (
           <div className={isCompactView ? 'space-y-4' : 'space-y-6'}>
             {/* Sanctuary Hero Message: Friendly Compact View with Minimal Footprint */}
             <div className="bg-gradient-to-r from-slate-900/95 via-slate-900/85 to-indigo-950/40 border border-slate-800 rounded-2xl p-3 sm:p-4 shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-3.5 relative overflow-hidden">
@@ -3024,41 +3115,50 @@ export default function App() {
               </div>
               <ul className="space-y-1 sm:space-y-1.5 text-slate-300 text-xs">
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('player')}
+                  <a
+                    href={getCanonicalTabPath('player')}
+                    onClick={(e) => handleRouteLinkClick(e, 'player')}
                     className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-300 hover:text-white transition-colors duration-150 cursor-pointer flex items-center"
                   >
                     Sanctuary Player
-                  </button>
+                  </a>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('mixer')}
+                  <a
+                    href={getCanonicalTabPath('mixer')}
+                    onClick={(e) => handleRouteLinkClick(e, 'mixer')}
                     className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-300 hover:text-white transition-colors duration-150 cursor-pointer flex items-center"
                   >
                     Nature Sound Mixer
-                  </button>
+                  </a>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('breath')}
+                  <a
+                    href={getCanonicalTabPath('breath')}
+                    onClick={(e) => handleRouteLinkClick(e, 'breath')}
                     className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-300 hover:text-white transition-colors duration-150 cursor-pointer flex items-center"
                   >
                     4-7-8 Breath Pacer
-                  </button>
+                  </a>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('community')}
+                  <a
+                    href={getCanonicalTabPath('musical')}
+                    onClick={(e) => handleRouteLinkClick(e, 'musical')}
+                    className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-300 hover:text-white transition-colors duration-150 cursor-pointer flex items-center"
+                  >
+                    432Hz Sound Harp
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href={getCanonicalTabPath('community')}
+                    onClick={(e) => handleRouteLinkClick(e, 'community')}
                     className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-300 hover:text-rose-200 transition-colors duration-150 cursor-pointer flex items-center gap-1.5"
                   >
                     <Heart className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                     <span>Sanctuary Community</span>
-                  </button>
+                  </a>
                 </li>
               </ul>
             </div>
@@ -3071,13 +3171,13 @@ export default function App() {
               </div>
               <ul className="space-y-1 sm:space-y-1.5 text-slate-300 text-xs">
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('blog')}
+                  <a
+                    href={getCanonicalTabPath('blog')}
+                    onClick={(e) => handleRouteLinkClick(e, 'blog')}
                     className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-300 hover:text-white transition-colors duration-150 cursor-pointer flex items-center"
                   >
                     Research Articles
-                  </button>
+                  </a>
                 </li>
                 <li>
                   <button
@@ -3130,26 +3230,26 @@ export default function App() {
               </div>
               <ul className="space-y-1 sm:space-y-1.5 text-slate-300 text-xs">
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('gear')}
+                  <a
+                    href={getCanonicalTabPath('gear')}
+                    onClick={(e) => handleRouteLinkClick(e, 'gear')}
                     className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-300 hover:text-amber-200 transition-colors duration-150 cursor-pointer flex items-center gap-1.5"
                   >
                     <span>Aura Shop</span>
                     <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40 uppercase font-bold">
                       Soon
                     </span>
-                  </button>
+                  </a>
                 </li>
                 <li>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('contact')}
+                  <a
+                    href={getCanonicalTabPath('contact')}
+                    onClick={(e) => handleRouteLinkClick(e, 'contact')}
                     className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-300 hover:text-sky-200 transition-colors duration-150 cursor-pointer flex items-center gap-1.5"
                   >
                     <Bot className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                     <span>Live Concierge Chat</span>
-                  </button>
+                  </a>
                 </li>
                 <li>
                   <button
@@ -3227,14 +3327,14 @@ export default function App() {
                 </li>
                 {currentUser?.role === 'admin' && (
                   <li>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('admin')}
+                    <a
+                      href={getCanonicalTabPath('admin')}
+                      onClick={(e) => handleRouteLinkClick(e, 'admin')}
                       className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-sky-400 hover:text-sky-300 font-semibold transition-colors duration-150 cursor-pointer flex items-center"
                       title="Studio Control Center & Editorial CMS"
                     >
                       Studio CMS
-                    </button>
+                    </a>
                   </li>
                 )}
               </ul>

@@ -11,17 +11,31 @@
  * - WebSocket pass-through
  */
 
+import { resolveSitePath } from '../src/config/htmlMetadata.mjs';
+
 const UPSTREAM_ORIGIN = 'https://ais-pre-56g24dujscghucvqa4p3cb-127567594735.europe-west1.run.app';
 const UPSTREAM_HOSTNAME = 'ais-pre-56g24dujscghucvqa4p3cb-127567594735.europe-west1.run.app';
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    const method = request.method.toUpperCase();
+    const host = url.hostname.toLowerCase();
+    const isProductionDomain = host === 'aura432hz.com' || host === 'www.aura432hz.com';
+    const isApiRoute = url.pathname === '/api' || url.pathname.startsWith('/api/');
 
-    // Redirect www.aura432hz.com to apex aura432hz.com
-    if (url.hostname === 'www.aura432hz.com') {
-      url.hostname = 'aura432hz.com';
-      return Response.redirect(url.toString(), 301);
+    const needsHttpsRedirect = isProductionDomain && url.protocol === 'http:';
+    const needsApexRedirect = host === 'www.aura432hz.com';
+    const resolved = !isApiRoute ? resolveSitePath(url.pathname) : null;
+    const canonicalRedirectPath = resolved && resolved.type === 'redirect' ? resolved.locationPath : null;
+
+    // Single-hop canonical HTTPS + apex + unslashed path redirect preserving query string
+    if (needsHttpsRedirect || needsApexRedirect || canonicalRedirectPath) {
+      const targetProtocol = isProductionDomain ? 'https:' : url.protocol;
+      const targetHost = isProductionDomain ? 'aura432hz.com' : url.host;
+      const targetPath = canonicalRedirectPath || url.pathname;
+      const redirectStatus = method === 'GET' || method === 'HEAD' ? 301 : 308;
+      return Response.redirect(`${targetProtocol}//${targetHost}${targetPath}${url.search}`, redirectStatus);
     }
 
     // Prepare target upstream URL

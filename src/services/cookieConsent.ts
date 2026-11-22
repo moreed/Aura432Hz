@@ -131,6 +131,31 @@ export function isCategoryAllowed(category: keyof CookieConsentPreferences): boo
 }
 
 /**
+ * Propagates consent decisions to Google Consent Mode v2 (GTM / GA4) without removing GTM.
+ */
+function syncGoogleConsentMode(consent: StoredCookieConsent) {
+  if (typeof window === 'undefined') return;
+  const analyticsGranted = Boolean(consent.hasConsent && consent.preferences.analytics);
+  const marketingGranted = Boolean(consent.hasConsent && consent.preferences.marketing);
+  const functionalGranted = Boolean(!consent.hasConsent || consent.preferences.functional);
+
+  const gtagFn = (window as any).gtag;
+  if (typeof gtagFn === 'function') {
+    gtagFn('consent', 'update', {
+      analytics_storage: analyticsGranted ? 'granted' : 'denied',
+      ad_storage: marketingGranted ? 'granted' : 'denied',
+      ad_user_data: marketingGranted ? 'granted' : 'denied',
+      ad_personalization: marketingGranted ? 'granted' : 'denied',
+      functionality_storage: functionalGranted ? 'granted' : 'denied',
+    });
+  }
+
+  if ((analyticsGranted || marketingGranted) && typeof (window as any).__auraLoadGtm === 'function') {
+    (window as any).__auraLoadGtm();
+  }
+}
+
+/**
  * Broadcasts the updated consent state to active listeners and updates runtime services.
  */
 function applyAndNotifyConsent(consent: StoredCookieConsent) {
@@ -146,6 +171,9 @@ function applyAndNotifyConsent(consent: StoredCookieConsent) {
   } else {
     (analytics as any).isEnabled = false;
   }
+
+  // Update Google Consent Mode v2 state
+  syncGoogleConsentMode(consent);
 
   // Emit event for React components
   if (typeof window !== 'undefined') {
@@ -239,6 +267,8 @@ export function resetCookieConsent(): void {
     decision: 'essential_only',
     preferences: { ...DEFAULT_PREFERENCES },
   };
+
+  syncGoogleConsentMode(resetState);
 
   if (typeof window !== 'undefined') {
     window.dispatchEvent(

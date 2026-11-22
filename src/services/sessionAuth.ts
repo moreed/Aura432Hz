@@ -9,6 +9,7 @@ import {
   onAdminSessionChange,
   AUTHORIZED_ADMIN_EMAIL,
 } from './adminAuth';
+import { isCategoryAllowed } from './cookieConsent';
 
 export type UserRole = 'admin' | 'team' | 'user';
 
@@ -161,27 +162,46 @@ export function subscribeToSanctuaryAuth(
   };
 }
 
+let lastUsageEventKey = '';
+let lastUsageEventAt = 0;
+
 /**
- * Non-blocking, zero-bundle telemetry event logger.
- * Sends asynchronous beacon or lightweight fetch without loading heavy client SDKs.
+ * Non-blocking, consent-aware telemetry event logger.
+ * Sends asynchronous application/json beacon or keepalive fetch without loading heavy client SDKs.
  */
 export function logSanctuaryUsageEvent(entry: Omit<VisitLogEntry, 'timestamp' | 'userAgent'>): void {
   if (typeof window === 'undefined') return;
+  if (!isCategoryAllowed('analytics')) return;
+
+  const action = typeof entry.action === 'string' ? entry.action.trim() : '';
+  if (!action) return;
+
+  // Deduplicate rapid identical events (e.g., StrictMode double-effects or rapid tab re-triggers)
+  const dedupeKey = `${action}:${entry.feature || ''}:${entry.frequencyHz ?? ''}:${entry.brainwaveMode || ''}`;
+  const now = Date.now();
+  if (dedupeKey === lastUsageEventKey && now - lastUsageEventAt < 1500) {
+    return;
+  }
+  lastUsageEventKey = dedupeKey;
+  lastUsageEventAt = now;
+
   try {
     const payload = JSON.stringify({
       ...entry,
+      action,
       timestamp: new Date().toISOString(),
       userAgent: navigator.userAgent,
     });
-    if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
-      navigator.sendBeacon('/api/usage-event', payload);
-    } else {
-      fetch('/api/usage-event', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: payload,
-        keepalive: true,
-      }).catch(() => {});
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const blob = new Blob([payload], { type: 'application/json' });
+      const queued = navigator.sendBeacon('/api/usage-event', blob);
+      if (queued) return;
     }
+    fetch('/api/usage-event', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      keepalive: true,
+    }).catch(() => {});
   } catch {}
 }

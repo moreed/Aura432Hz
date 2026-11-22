@@ -227,9 +227,11 @@ export const TestimonialsSection: React.FC<TestimonialsSectionProps> = ({ isAdmi
                   type="button"
                   key={s}
                   onClick={() => setRating(s)}
+                  aria-label={`Rate ${s} out of 5 stars`}
+                  aria-pressed={rating === s}
                   className="p-0.5 text-amber-400 cursor-pointer"
                 >
-                  <Star className={`w-4 h-4 ${rating >= s ? 'fill-amber-400' : 'text-slate-600'}`} />
+                  <Star className={`w-4 h-4 ${rating >= s ? 'fill-amber-400' : 'text-slate-600'}`} aria-hidden="true" />
                 </button>
               ))}
             </div>
@@ -384,6 +386,9 @@ export const TestimonialsSection: React.FC<TestimonialsSectionProps> = ({ isAdmi
                   <img
                     src={t.avatar}
                     alt={t.author}
+                    width={40}
+                    height={40}
+                    decoding="async"
                     className="w-10 h-10 rounded-full object-cover border border-slate-700 shrink-0 shadow-sm"
                     loading="lazy"
                   />

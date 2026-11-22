@@ -70,9 +70,9 @@ export const CookieConsentBanner: React.FC<CookieConsentBannerProps> = ({
           <div className="flex-1 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <h3 className="font-bold text-sm sm:text-base text-slate-100 tracking-tight">
+                <p className="font-bold text-sm sm:text-base text-slate-100 tracking-tight">
                   Cookie &amp; Storage Preferences
-                </h3>
+                </p>
                 <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-sky-950/70 border border-sky-800/40 text-sky-400">
                   Privacy First
                 </span>

@@ -1,12 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { ROUTE_CONFIG, applyRouteHeadMetadata } from '../src/config/htmlMetadata.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const distDir = path.resolve(__dirname, '../dist');
 const indexHtmlPath = path.resolve(distDir, 'index.html');
-const fourOhFourPath = path.resolve(distDir, '404.html');
 
 if (!fs.existsSync(indexHtmlPath)) {
   console.warn('[optimize-build] dist/index.html not found, skipping optimization.');
@@ -24,7 +24,7 @@ if (cssMatch) {
   const nonBlockingCss = [
     `<link rel="preload" as="style" href="${cssHref}" crossorigin>`,
     `<link rel="stylesheet" href="${cssHref}" media="print" onload="this.media='all'" crossorigin>`,
-    `<noscript><link rel="stylesheet" href="${cssHref}"></noscript>`
+    `<noscript><link rel="stylesheet" href="${cssHref}"></noscript>`,
   ].join('\n    ');
 
   html = html.replace(originalLink, nonBlockingCss);
@@ -70,7 +70,20 @@ if (fs.existsSync(publicLlmsFull)) {
   fs.copyFileSync(publicLlmsFull, path.resolve(distDir, 'llms-full.txt'));
 }
 
-// 4. Write back optimized index.html and sync to 404.html
-fs.writeFileSync(indexHtmlPath, html, 'utf-8');
-fs.writeFileSync(fourOhFourPath, html, 'utf-8');
-console.log('[optimize-build] Successfully updated dist/index.html and dist/404.html');
+// 4. Emit per-route prerendered HTML files with accurate route-specific initial <head> metadata
+const generatedFiles = [];
+for (const routeMeta of Object.values(ROUTE_CONFIG.routes)) {
+  const outPath = path.resolve(distDir, routeMeta.distFile);
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const routeHtml = applyRouteHeadMetadata(html, routeMeta, { isNotFound: false });
+  fs.writeFileSync(outPath, routeHtml, 'utf-8');
+  generatedFiles.push(routeMeta.distFile);
+}
+
+// 5. Emit dedicated non-indexable 404.html (no homepage canonical, noindex/nofollow)
+const fourOhFourPath = path.resolve(distDir, ROUTE_CONFIG.notFound.distFile);
+const fourOhFourHtml = applyRouteHeadMetadata(html, ROUTE_CONFIG.notFound, { isNotFound: true });
+fs.writeFileSync(fourOhFourPath, fourOhFourHtml, 'utf-8');
+generatedFiles.push(ROUTE_CONFIG.notFound.distFile);
+
+console.log(`[optimize-build] Emitted route-specific HTML files: ${generatedFiles.join(', ')}`);

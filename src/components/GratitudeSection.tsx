@@ -96,11 +96,12 @@ export const GratitudeSection: React.FC<GratitudeSectionProps> = ({ isAdmin = fa
 
       {/* Gratitude Form */}
       <form onSubmit={handleAddEntry} className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 space-y-3">
-        <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
+        <label htmlFor="gratitude-reflection-input" className="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
           Record Your Gratitude Intention
         </label>
 
         <textarea
+          id="gratitude-reflection-input"
           rows={3}
           value={inputVal}
           onChange={(e) => setInputVal(e.target.value)}

@@ -19,9 +19,10 @@ import {
   AdminSetupResult,
   fetchAdminAuthStatus,
   setupAdminAccount,
+  verifyAdminFirebaseLogin,
   verifyAdminLogin,
 } from '../services/adminAuth';
-import { UserProfile, auth } from '../services/firebase';
+import { UserProfile, auth, signInWithGoogleOneClick } from '../services/firebase';
 import { FlatLogo } from './FlatLogo';
 
 interface AdminLoginModalProps {
@@ -180,6 +181,55 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       onClose();
     } catch (err: any) {
       setError(err?.message || 'Authentication error.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleOwnerLogin = async () => {
+    setError(null);
+    if (authStatus?.require2FA && !twoFactorCode.trim()) {
+      setError('Please enter your 6-digit Authenticator code or an unused recovery code first.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      let firebaseUser = auth.currentUser;
+      if (
+        !firebaseUser ||
+        !firebaseUser.email ||
+        firebaseUser.email.toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()
+      ) {
+        await signInWithGoogleOneClick();
+        firebaseUser = auth.currentUser;
+      }
+
+      if (!firebaseUser) {
+        setError('Google sign-in did not return an active account. Please try again.');
+        return;
+      }
+
+      const idToken = await firebaseUser.getIdToken(true);
+      const result = await verifyAdminFirebaseLogin(idToken, twoFactorCode);
+      if (!result.success || !result.session) {
+        setError(result.error || 'Google owner verification failed.');
+        return;
+      }
+
+      const adminProfile = buildAdminProfile(result.session.email);
+      onSuccess(adminProfile);
+      onClose();
+    } catch (err: any) {
+      if (err?.code === 'auth/popup-closed-by-user') {
+        setError('Google sign-in popup was closed before completing.');
+      } else if (err?.code === 'auth/unauthorized-domain') {
+        setError(
+          `Google Sign-In is not authorized on "${window.location.hostname}". Use your server ADMIN_PASSCODE master password instead.`
+        );
+      } else {
+        setError(err?.message || 'Google owner sign-in failed.');
+      }
     } finally {
       setLoading(false);
     }
@@ -414,6 +464,12 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
           </form>
         ) : (
           <form onSubmit={handleLogin} className="space-y-4">
+            {authStatus?.mode === 'env' && (
+              <div className="p-3 rounded-xl bg-indigo-950/40 border border-indigo-500/30 text-[11px] text-indigo-200 leading-relaxed">
+                Server <code className="font-mono text-indigo-100">ADMIN_PASSCODE</code> secret is active. Enter your configured passcode below, or unlock directly with your verified Google owner account.
+              </div>
+            )}
+
             {/* Curator Identity Email field */}
             <div className="space-y-1.5">
               <label htmlFor="curator_email_input" className="text-xs font-medium text-slate-300">
@@ -492,6 +548,25 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
               )}
               <span>{loading ? 'Verifying Credentials...' : 'Unlock Sanctuary Console'}</span>
             </button>
+
+            {authStatus?.googleOwnerAuthAvailable !== false && (
+              <div className="space-y-3 pt-1">
+                <div className="flex items-center gap-2 text-[10px] text-slate-400 uppercase tracking-wider">
+                  <span className="h-px flex-1 bg-slate-800" />
+                  <span>or</span>
+                  <span className="h-px flex-1 bg-slate-800" />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGoogleOwnerLogin}
+                  disabled={loading}
+                  className="w-full py-2.5 px-4 rounded-2xl bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-slate-100 font-medium text-xs border border-slate-700 hover:border-indigo-400/60 flex items-center justify-center gap-2 transition-all cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <span>Sign in with Google ({AUTHORIZED_ADMIN_EMAIL})</span>
+                </button>
+              </div>
+            )}
           </form>
         )}
 

@@ -7,10 +7,10 @@
 
 import type { EditorialArticle } from './editorialStorage';
 import type { SpiritualProduct } from '../data/spiritualProducts';
+import routesConfig from '../config/routes.json';
 
-const BASE_URL = 'https://aura432hz.com';
-const DEFAULT_DESCRIPTION =
-  '432Hz Alpha Waves ambient relaxation soundscapes, harmonic breath pacer, interactive crystal sound harp, sacred visualizer animations, nature mixer, and offline meditation sanctuary.';
+const BASE_URL = routesConfig.baseUrl;
+const DEFAULT_DESCRIPTION = routesConfig.defaultDescription;
 
 function updateMetaTag(attribute: 'name' | 'property', key: string, content: string) {
   if (typeof document === 'undefined') return;
@@ -50,51 +50,17 @@ function updateDynamicJsonLd(schema: object | null) {
   script.textContent = JSON.stringify(schema);
 }
 
-const PAGE_METADATA: Record<string, { title: string; description: string }> = {
-  player: {
-    title: 'Aura 432Hz — Harmonic Resonance & Ambient Meditation Sanctuary',
-    description: DEFAULT_DESCRIPTION,
-  },
-  mixer: {
-    title: 'Soundscapes & Nature Mixer - Aura 432Hz Sanctuary',
-    description:
-      'Mix 32 soothing ambient nature layers including mountain rain, Himalayan singing bowls, ocean waves, and forest wind in pure 432Hz harmonic tuning.',
-  },
-  breath: {
-    title: 'Harmonic Breathwork Pacer (4-7-8) - Aura 432Hz',
-    description:
-      'Guided visual and acoustic breathing pacer for mindful relaxation, steady pacing, restorative calm, and meditation coherence.',
-  },
-  musical: {
-    title: '432Hz Crystal Sound Harp & Sound Bowls - Aura 432Hz',
-    description:
-      'Interactive pentatonic and celestial acoustic sound harp tuned to 432Hz Verdi Diapason Normale for acoustic harmony and ambient meditation exploration.',
-  },
-  gear: {
-    title: 'Aura Shop - Audio Gear & Sacred Atmosphere Tools',
-    description:
-      'Expert-tested meditation cushions, crystal singing bowls, studio audiophile headphones, and natural incense for your sacred space.',
-  },
-  blog: {
-    title: 'Science & History of 432Hz Tuning - Aura 432Hz Research',
-    description:
-      'Peer-reviewed acoustic research, Verdi Diapason Normale history, biophysics of binaural beats, and clinical sleep medicine studies.',
-  },
-  community: {
-    title: 'Sanctuary Community Hub - Aura 432Hz',
-    description:
-      'Join global meditators, share sacred session reflections, gratitude journals, and synchronized listening milestones.',
-  },
-  contact: {
-    title: 'Sanctuary Support & Acoustic Consultation - Aura 432Hz',
-    description:
-      'Contact the Aura 432Hz sound engineering and wellness team for feedback, custom presets, or technical inquiries.',
-  },
-  admin: {
-    title: 'Sanctuary Studio Console - Aura 432Hz',
-    description: 'Aura 432Hz administrative editorial and system control console.',
-  },
-};
+const PAGE_METADATA: Record<string, { title: string; description: string; indexable: boolean }> =
+  Object.fromEntries(
+    Object.entries(routesConfig.routes).map(([key, value]) => [
+      key,
+      {
+        title: value.title,
+        description: value.description,
+        indexable: value.indexable,
+      },
+    ])
+  );
 
 /**
  * Updates page-level title and meta tags when changing sanctuary tabs
@@ -115,9 +81,39 @@ export function applyPageSeo(tabName: string, isPlaying: boolean = false) {
   updateMetaTag('property', 'og:url', canonicalUrl);
   updateMetaTag('name', 'twitter:title', pageTitle);
   updateMetaTag('name', 'twitter:description', meta.description);
-  updateCanonical(canonicalUrl);
+
+  if (meta.indexable) {
+    updateMetaTag(
+      'name',
+      'robots',
+      'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
+    );
+    updateCanonical(canonicalUrl);
+  } else {
+    updateMetaTag('name', 'robots', 'noindex, nofollow');
+    const canonical = document.querySelector('link[rel="canonical"]');
+    if (canonical) canonical.remove();
+  }
 
   // Clear tab-level specific dynamic JSON-LD
+  updateDynamicJsonLd(null);
+}
+
+/**
+ * Applies non-indexable metadata when rendering a 404 Not Found state
+ */
+export function applyNotFoundSeo() {
+  if (typeof document === 'undefined') return;
+  const { title, description } = routesConfig.notFound;
+  document.title = title;
+  updateMetaTag('name', 'description', description);
+  updateMetaTag('name', 'robots', 'noindex, nofollow');
+  updateMetaTag('property', 'og:title', title);
+  updateMetaTag('property', 'og:description', description);
+  updateMetaTag('name', 'twitter:title', title);
+  updateMetaTag('name', 'twitter:description', description);
+  const canonical = document.querySelector('link[rel="canonical"]');
+  if (canonical) canonical.remove();
   updateDynamicJsonLd(null);
 }
 

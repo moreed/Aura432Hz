@@ -134,10 +134,10 @@ export const MusicalPlayground: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
         <div>
           <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-base sm:text-lg font-semibold text-slate-100 flex items-center gap-2">
+            <h2 className="text-base sm:text-lg font-semibold text-slate-100 flex items-center gap-2">
               <Music className="w-4 h-4 text-indigo-400" />
               <span>432Hz Musical Harmony &amp; Sound Harp</span>
-            </h3>
+            </h2>
             <span className="text-[10px] bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded-full font-mono">
               Pentatonic Tuning
             </span>
@@ -168,10 +168,10 @@ export const MusicalPlayground: React.FC = () => {
       {/* SECTION 1: Interactive 432Hz Kalimba & Crystal Sound Harp */}
       <div>
         <div className="flex items-center justify-between mb-2">
-          <label className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+          <h3 className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-sky-400" />
             <span>432Hz Crystal Sound Harp (Keys 1-8 or Touch)</span>
-          </label>
+          </h3>
           <span className="text-[10px] text-slate-400 hidden sm:inline">
             Tuned to sacred 432Hz pentatonic scale
           </span>
@@ -343,9 +343,13 @@ export const MusicalPlayground: React.FC = () => {
         <div className="flex items-center gap-3 pt-1">
           <Volume2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
           <div className="flex-1 flex items-center gap-3">
-            <span className="text-[11px] text-slate-300 shrink-0 font-medium">Music Vol</span>
+            <label htmlFor="musical-mode-volume" className="text-[11px] text-slate-300 shrink-0 font-medium">
+              Music Vol
+            </label>
             <input
+              id="musical-mode-volume"
               type="range"
+              aria-label="Music Mode Volume"
               min="0"
               max="1"
               step="0.02"

@@ -117,9 +117,28 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
     breathEased = 0.5 + 0.5 * Math.cos(Math.PI * phaseProgress);
   }
 
-  // Keep live audio flag in ref for 60fps Starry Buddha & Cosmic Stage rendering
-  const livePropsRef = useRef({ isPlayingAudio, animationStyle });
-  livePropsRef.current = { isPlayingAudio, animationStyle };
+  // Keep live flags in ref for Canvas rendering without restarting effects
+  const livePropsRef = useRef({ isPlayingAudio, animationStyle, isActive });
+  livePropsRef.current = { isPlayingAudio, animationStyle, isActive };
+
+  // Cache light/dark theme via MutationObserver instead of querying classList 120x/sec
+  const isLightThemeRef = useRef<boolean>(
+    typeof document !== 'undefined' && document.documentElement.classList.contains('theme-light')
+  );
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const syncTheme = () => {
+      isLightThemeRef.current = document.documentElement.classList.contains('theme-light');
+    };
+    syncTheme();
+    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(syncTheme) : null;
+    if (mo) {
+      mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    }
+    return () => {
+      if (mo) mo.disconnect();
+    };
+  }, []);
 
   // Deep Cosmic Parallax Backdrop Canvas behind the entire Breathwork Stage
   useEffect(() => {
@@ -128,6 +147,8 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    let disposed = false;
+    let isVisible = true;
     let rafId: number | null = null;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     let width = 640;
@@ -150,14 +171,39 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
     const freqData = new Uint8Array(64);
     let smoothBass = 0.08;
     let smoothEnergy = 0.1;
+    let lastDrawTime = 0;
+
+    const schedule = () => {
+      if (disposed || document.hidden || !isVisible || rafId !== null) return;
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const stopLoop = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
 
     const tick = (now: number) => {
-      const isLight = typeof document !== 'undefined' && document.documentElement.classList.contains('theme-light');
+      rafId = null;
+      if (disposed || document.hidden || !isVisible) return;
+
+      // Full 60fps when breathing or audio is active; smooth ~24fps ambient drift when idle
+      const { isPlayingAudio: playing, isActive: breathing, animationStyle: style } = livePropsRef.current;
+      const minFrameMs = playing || breathing ? 0 : 42;
+      if (minFrameMs > 0 && now - lastDrawTime < minFrameMs) {
+        schedule();
+        return;
+      }
+      lastDrawTime = now;
+
+      const isLight = isLightThemeRef.current;
       const visual = breathSyncEngine.getVisualState(now, 1.0);
       let rawBass = 0.06;
       let rawEnergy = 0.08;
 
-      if (livePropsRef.current.isPlayingAudio) {
+      if (playing) {
         const analyser = audioEngine.getAnalyser();
         if (analyser) {
           analyser.getByteFrequencyData(freqData);
@@ -184,16 +230,38 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
         energy: smoothEnergy,
         bass: smoothBass,
         isLight,
-        intensity: livePropsRef.current.animationStyle === 'starry_buddha' ? 0.92 : 0.62,
+        intensity: style === 'starry_buddha' ? 0.92 : 0.62,
         opaqueBase: false,
       });
 
-      rafId = requestAnimationFrame(tick);
+      schedule();
     };
 
-    rafId = requestAnimationFrame(tick);
+    const handleVisibility = () => {
+      if (document.hidden) stopLoop();
+      else schedule();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const io =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              isVisible = Boolean(entries[0]?.isIntersecting);
+              if (isVisible) schedule();
+              else stopLoop();
+            },
+            { threshold: 0 }
+          )
+        : null;
+    if (io) io.observe(canvas);
+
+    schedule();
     return () => {
-      if (rafId) cancelAnimationFrame(rafId);
+      disposed = true;
+      stopLoop();
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (io) io.disconnect();
       if (ro) ro.disconnect();
     };
   }, []);
@@ -206,6 +274,8 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    let disposed = false;
+    let isVisible = true;
     let rafId: number | null = null;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     let width = 260;
@@ -230,16 +300,40 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
     let smoothBass = 0.08;
     let smoothMids = 0.08;
     let smoothTreble = 0.06;
+    let lastDrawTime = 0;
+
+    const schedule = () => {
+      if (disposed || document.hidden || !isVisible || rafId !== null) return;
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const stopLoop = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
 
     const tick = (now: number) => {
-      const isLight = typeof document !== 'undefined' && document.documentElement.classList.contains('theme-light');
+      rafId = null;
+      if (disposed || document.hidden || !isVisible) return;
+
+      const { isPlayingAudio: playing, isActive: breathing } = livePropsRef.current;
+      const minFrameMs = playing || breathing ? 0 : 33;
+      if (minFrameMs > 0 && now - lastDrawTime < minFrameMs) {
+        schedule();
+        return;
+      }
+      lastDrawTime = now;
+
+      const isLight = isLightThemeRef.current;
       const visual = breathSyncEngine.getVisualState(now, 1.0);
 
       let rawEnergy = 0.1;
       let rawBass = 0.08;
       let rawMids = 0.07;
       let rawTreble = 0.05;
-      if (livePropsRef.current.isPlayingAudio) {
+      if (playing) {
         const analyser = audioEngine.getAnalyser();
         if (analyser) {
           analyser.getByteFrequencyData(freqData);
@@ -293,12 +387,34 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
         intensity: 0.55,
       });
 
-      rafId = requestAnimationFrame(tick);
+      schedule();
     };
 
-    rafId = requestAnimationFrame(tick);
+    const handleVisibility = () => {
+      if (document.hidden) stopLoop();
+      else schedule();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const io =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              isVisible = Boolean(entries[0]?.isIntersecting);
+              if (isVisible) schedule();
+              else stopLoop();
+            },
+            { threshold: 0 }
+          )
+        : null;
+    if (io) io.observe(canvas);
+
+    schedule();
     return () => {
-      if (rafId) cancelAnimationFrame(rafId);
+      disposed = true;
+      stopLoop();
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (io) io.disconnect();
       if (ro) ro.disconnect();
     };
   }, [animationStyle]);

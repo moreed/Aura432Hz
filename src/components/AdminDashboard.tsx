@@ -172,7 +172,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
   // Notification state
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
-  const isAuthorizedMoreed = isAuthorizedAdminEmail(currentUser?.email);
+  const isAuthorizedMoreed =
+    isAuthorizedAdminEmail(currentUser?.email) || isAuthorizedAdminEmail(adminSession?.email);
 
   useEffect(() => {
     const unsub = onAdminSessionChange((sess) => {

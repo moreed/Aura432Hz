@@ -36,7 +36,7 @@ jobs:
             export CLOUDFLARE_ACCOUNT_ID="276fd4c1809c05056b1ff2fa8d9908e8"
           fi
           echo "Deploying to Cloudflare under account $CLOUDFLARE_ACCOUNT_ID..."
-          npx wrangler deploy --assets=./dist
+          npx wrangler deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN || secrets.CLOUDFLARE_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || '276fd4c1809c05056b1ff2fa8d9908e8' }}

@@ -1,0 +1,94 @@
+{
+  "baseUrl": "https://aura432hz.com",
+  "defaultDescription": "432Hz Alpha Waves ambient relaxation soundscapes, harmonic breath pacer, interactive crystal sound harp, sacred visualizer animations, nature mixer, and offline meditation sanctuary.",
+  "routes": {
+    "player": {
+      "path": "/",
+      "distFile": "index.html",
+      "indexable": true,
+      "title": "Aura 432Hz — Harmonic Resonance & Ambient Meditation Sanctuary",
+      "description": "432Hz Alpha Waves ambient relaxation soundscapes, harmonic breath pacer, interactive crystal sound harp, sacred visualizer animations, nature mixer, and offline meditation sanctuary."
+    },
+    "mixer": {
+      "path": "/mixer",
+      "distFile": "mixer/index.html",
+      "indexable": true,
+      "title": "Soundscapes & Nature Mixer - Aura 432Hz Sanctuary",
+      "description": "Mix 32 soothing ambient nature layers including mountain rain, Himalayan singing bowls, ocean waves, and forest wind in pure 432Hz harmonic tuning."
+    },
+    "breath": {
+      "path": "/breath",
+      "distFile": "breath/index.html",
+      "indexable": true,
+      "title": "Harmonic Breathwork Pacer (4-7-8) - Aura 432Hz",
+      "description": "Guided visual and acoustic breathing pacer for mindful relaxation, steady pacing, restorative calm, and meditation coherence."
+    },
+    "musical": {
+      "path": "/musical",
+      "distFile": "musical/index.html",
+      "indexable": true,
+      "title": "432Hz Crystal Sound Harp & Sound Bowls - Aura 432Hz",
+      "description": "Interactive pentatonic and celestial acoustic sound harp tuned to 432Hz Verdi Diapason Normale for acoustic harmony and ambient meditation exploration."
+    },
+    "gear": {
+      "path": "/gear",
+      "distFile": "gear/index.html",
+      "indexable": true,
+      "title": "Aura Shop - Audio Gear & Sacred Atmosphere Tools",
+      "description": "Expert-tested meditation cushions, crystal singing bowls, studio audiophile headphones, and natural incense for your sacred space."
+    },
+    "blog": {
+      "path": "/blog",
+      "distFile": "blog/index.html",
+      "indexable": true,
+      "title": "Science & History of 432Hz Tuning - Aura 432Hz Research",
+      "description": "Peer-reviewed acoustic research, Verdi Diapason Normale history, biophysics of binaural beats, and clinical sleep medicine studies."
+    },
+    "community": {
+      "path": "/community",
+      "distFile": "community/index.html",
+      "indexable": true,
+      "title": "Sanctuary Community Hub - Aura 432Hz",
+      "description": "Join global meditators, share sacred session reflections, gratitude journals, and synchronized listening milestones."
+    },
+    "contact": {
+      "path": "/contact",
+      "distFile": "contact/index.html",
+      "indexable": true,
+      "title": "Sanctuary Support & Acoustic Consultation - Aura 432Hz",
+      "description": "Contact the Aura 432Hz sound engineering and wellness team for feedback, custom presets, or technical inquiries."
+    },
+    "admin": {
+      "path": "/admin",
+      "distFile": "admin/index.html",
+      "indexable": false,
+      "title": "Sanctuary Studio Console - Aura 432Hz",
+      "description": "Aura 432Hz administrative editorial and system control console."
+    }
+  },
+  "notFound": {
+    "distFile": "404.html",
+    "indexable": false,
+    "title": "Page Not Found — Aura 432Hz",
+    "description": "The requested Aura 432Hz Sanctuary page could not be found."
+  },
+  "aliases": {
+    "/player": "/",
+    "/shop": "/gear",
+    "/store": "/gear",
+    "/soundscapes": "/mixer",
+    "/nature": "/mixer",
+    "/breathwork": "/breath",
+    "/breathe": "/breath",
+    "/harp": "/musical",
+    "/soundharp": "/musical",
+    "/science": "/blog",
+    "/research": "/blog",
+    "/articles": "/blog",
+    "/support": "/contact"
+  },
+  "nonIndexablePaths": [
+    "/admin",
+    "/a432hz_admin"
+  ]
+}

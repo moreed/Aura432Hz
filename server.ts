@@ -16,6 +16,7 @@ import {
 } from './src/server/ga4Service.ts';
 import {
   authenticateAdminLogin,
+  authenticateAdminWithFirebase,
   changeAdminPassword,
   getAdminAuthStatus,
   getAdminSecurityDetails,
@@ -25,6 +26,11 @@ import {
   setupInitialAdminCredentials,
   verifyAdminBearerToken,
 } from './src/server/adminAuthService.ts';
+import {
+  ROUTE_CONFIG,
+  resolveSitePath,
+  applyRouteHeadMetadata,
+} from './src/config/htmlMetadata.mjs';
 
 dotenv.config();
 
@@ -150,24 +156,31 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: '100kb' }));
+app.use(express.text({ type: 'text/plain', limit: '32kb' }));
 
-// Force HTTPS Redirect & Production Security Headers
+// Force HTTPS & Canonical Apex Redirect + Production Security Headers
 app.use((req, res, next) => {
   if (req.path === '/api/health' || req.path.startsWith('/api/deployment') || req.path.startsWith('/api/cloudflare')) {
     return next();
   }
-  const forwardedProto = req.headers['x-forwarded-proto'];
-  const host = req.headers.host || '';
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  const host = (req.headers.host || '').toLowerCase();
+  const hostname = host.split(':')[0];
   const isLocal =
-    host.startsWith('localhost') ||
-    host.startsWith('127.0.0.1') ||
-    host.startsWith('0.0.0.0') ||
-    host.includes('.local') ||
-    host.includes('.internal');
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '0.0.0.0' ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal');
 
-  // In production, force redirect to https if client connected via insecure http
-  if (process.env.NODE_ENV === 'production' && !isLocal && forwardedProto === 'http') {
-    return res.redirect(301, `https://${host}${req.url}`);
+  const isWwwApex = hostname === 'www.aura432hz.com';
+  const isPlainHttp = process.env.NODE_ENV === 'production' && !isLocal && forwardedProto === 'http';
+
+  // Single-hop HTTPS + apex redirect preserving path, query string, and HTTP method semantics
+  if (isPlainHttp || isWwwApex) {
+    const targetHost = isWwwApex ? 'aura432hz.com' : host;
+    const redirectStatus = req.method === 'GET' || req.method === 'HEAD' ? 301 : 308;
+    return res.redirect(redirectStatus, `https://${targetHost}${req.originalUrl}`);
   }
 
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
@@ -208,6 +221,20 @@ app.post('/api/admin/auth/login', (req, res) => {
     req.ip ||
     'unknown';
   const result = authenticateAdminLogin(email, password, twoFactorCode, clientIp);
+  if (!result.success) {
+    return res.status(result.statusCode).json({ success: false, error: result.error });
+  }
+  return res.status(200).json({ success: true, session: result.session });
+});
+
+app.post('/api/admin/auth/firebase-login', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { idToken, twoFactorCode } = req.body || {};
+  const clientIp =
+    (req.headers['cf-connecting-ip'] as string | undefined) ||
+    req.ip ||
+    'unknown';
+  const result = await authenticateAdminWithFirebase(idToken, twoFactorCode, clientIp);
   if (!result.success) {
     return res.status(result.statusCode).json({ success: false, error: result.error });
   }
@@ -378,10 +405,54 @@ app.get('/api/site-content', (_req, res) => {
   res.json({ success: true, content });
 });
 
-// POST /api/usage-event: Lightweight, zero-overhead telemetry collector (zero client SDK footprint)
-app.post('/api/usage-event', (_req, res) => {
+// POST /api/usage-event: Validated, non-cached telemetry collector (strict schema + 405 on wrong methods)
+app.all('/api/usage-event', (req, res) => {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.json({ ok: true });
+  res.setHeader('Cache-Control', 'no-store');
+
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST, OPTIONS');
+    return res.status(405).json({ ok: false, error: 'Method Not Allowed. Use POST.' });
+  }
+
+  let body: any = req.body;
+  if (typeof body === 'string') {
+    if (Buffer.byteLength(body, 'utf8') > 16 * 1024) {
+      return res.status(413).json({ ok: false, error: 'Payload exceeds maximum allowed size.' });
+    }
+    try {
+      body = JSON.parse(body);
+    } catch {
+      return res.status(400).json({ ok: false, error: 'Malformed JSON payload.' });
+    }
+  }
+
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return res.status(400).json({ ok: false, error: 'Payload must be a JSON object.' });
+  }
+
+  const serializedSize = Buffer.byteLength(JSON.stringify(body), 'utf8');
+  if (serializedSize > 16 * 1024) {
+    return res.status(413).json({ ok: false, error: 'Payload exceeds maximum allowed size.' });
+  }
+
+  const action = typeof body.action === 'string' ? body.action.trim() : '';
+  if (!action || action.length > 100) {
+    return res.status(400).json({ ok: false, error: 'Valid "action" string (1-100 chars) is required.' });
+  }
+
+  if (body.feature !== undefined && (typeof body.feature !== 'string' || body.feature.length > 100)) {
+    return res.status(400).json({ ok: false, error: 'Invalid "feature" field.' });
+  }
+
+  if (
+    body.frequencyHz !== undefined &&
+    (typeof body.frequencyHz !== 'number' || !Number.isFinite(body.frequencyHz))
+  ) {
+    return res.status(400).json({ ok: false, error: 'Invalid "frequencyHz" field.' });
+  }
+
+  return res.status(200).json({ ok: true, accepted: true });
 });
 
 // GET /api/ga4/properties: Discover accessible GA4 properties using client's OAuth Bearer token
@@ -549,14 +620,10 @@ async function startServer() {
     res.status(404).end();
   });
 
-  // SEO Canonical Redirect: /shop -> /gear
-  app.get('/shop', (_req, res) => {
-    res.redirect(301, '/gear');
-  });
-
-  // Dedicated Admin Direct Access Route: aura432hz.com/a432hz_admin & aura432hz.com/admin
-  app.get(['/a432hz_admin', '/a432hz_admin/*', '/admin', '/admin/*'], (_req, _res, next) => {
-    next();
+  // Catch unknown /api/* routes with genuine JSON 404 (never return HTML or public cache)
+  app.all('/api/*', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(404).json({ ok: false, error: 'API endpoint not found.' });
   });
 
   // Escape JSON safely for embedding inside an inline <script> tag
@@ -603,25 +670,67 @@ async function startServer() {
     res.sendFile(docPath);
   });
 
+  function extractQuerySuffix(originalUrl: string): string {
+    const qIndex = originalUrl.indexOf('?');
+    return qIndex >= 0 ? originalUrl.slice(qIndex) : '';
+  }
+
   if (isProduction && hasDist) {
-    // Production mode: Serve pre-built static client bundle from dist with immutable caching for assets
+    // Production mode: Serve pre-built static client bundle from dist with immutable caching for assets.
+    // Disable express.static directory index/redirect so /mixer does NOT auto-redirect to /mixer/.
     app.use('/assets', express.static(path.resolve(distPath, 'assets'), {
+      maxAge: '1y',
+      immutable: true,
+    }));
+    app.use('/fonts', express.static(path.resolve(distPath, 'fonts'), {
       maxAge: '1y',
       immutable: true,
     }));
     app.use(express.static(distPath, {
       dotfiles: 'allow',
-      maxAge: '1h',
+      index: false,
+      redirect: false,
+      maxAge: '1d',
     }));
-    app.get('*', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-cache');
-      try {
-        const rawIndexHtml = fs.readFileSync(distIndexHtml, 'utf-8');
-        const htmlWithInjectedState = injectInitialSiteContent(rawIndexHtml);
-        res.status(200).set({ 'Content-Type': 'text/html' }).end(htmlWithInjectedState);
-      } catch {
-        res.sendFile(distIndexHtml);
+
+    app.get('*', (req, res) => {
+      const ext = path.extname(req.path);
+      if (ext && ext !== '.html') {
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(404).type('text/plain').send('Not Found');
       }
+
+      const resolved = resolveSitePath(req.path);
+      if (resolved.type === 'redirect') {
+        return res.redirect(301, `${resolved.locationPath}${extractQuerySuffix(req.originalUrl)}`);
+      }
+
+      if (resolved.type === 'route') {
+        const route = resolved.route;
+        const routeFile = path.resolve(distPath, route.distFile);
+        const rawHtml = fs.existsSync(routeFile)
+          ? fs.readFileSync(routeFile, 'utf-8')
+          : applyRouteHeadMetadata(fs.readFileSync(distIndexHtml, 'utf-8'), route, { isNotFound: false });
+        const htmlWithState = injectInitialSiteContent(rawHtml);
+
+        if (route.indexable) {
+          res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+        } else {
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        }
+        return res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(htmlWithState);
+      }
+
+      // Genuine HTTP 404 for unknown routes
+      const notFoundFile = path.resolve(distPath, ROUTE_CONFIG.notFound.distFile);
+      const rawNotFound = fs.existsSync(notFoundFile)
+        ? fs.readFileSync(notFoundFile, 'utf-8')
+        : applyRouteHeadMetadata(fs.readFileSync(distIndexHtml, 'utf-8'), ROUTE_CONFIG.notFound, { isNotFound: true });
+      const htmlWithState = injectInitialSiteContent(rawNotFound);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      return res.status(404).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(htmlWithState);
     });
   } else {
     // Development mode: Mount Vite dev middleware
@@ -632,20 +741,44 @@ async function startServer() {
     });
     app.use(vite.middlewares);
 
-    // Serve transformed index.html for SPA routes in dev with synchronous site content injection
+    // Serve transformed index.html for canonical routes with accurate route metadata & genuine 404s
     app.get('*', async (req, res, next) => {
       if (req.originalUrl.startsWith('/api/')) {
         return next();
       }
       const ext = path.extname(req.path);
       if (ext && ext !== '.html') {
-        return next();
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(404).type('text/plain').send('Not Found');
       }
+
+      const resolved = resolveSitePath(req.path);
+      if (resolved.type === 'redirect') {
+        return res.redirect(301, `${resolved.locationPath}${extractQuerySuffix(req.originalUrl)}`);
+      }
+
       try {
         const rawIndexHtml = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf-8');
         const transformedHtml = await vite.transformIndexHtml(req.originalUrl, rawIndexHtml);
-        const htmlWithInjectedState = injectInitialSiteContent(transformedHtml);
-        res.status(200).set({ 'Content-Type': 'text/html' }).end(htmlWithInjectedState);
+
+        if (resolved.type === 'route') {
+          const route = resolved.route;
+          const htmlWithHead = applyRouteHeadMetadata(transformedHtml, route, { isNotFound: false });
+          const htmlWithInjectedState = injectInitialSiteContent(htmlWithHead);
+          if (route.indexable) {
+            res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+          } else {
+            res.setHeader('Cache-Control', 'no-store');
+            res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+          }
+          return res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(htmlWithInjectedState);
+        }
+
+        const notFoundHtml = applyRouteHeadMetadata(transformedHtml, ROUTE_CONFIG.notFound, { isNotFound: true });
+        const htmlWithInjectedState = injectInitialSiteContent(notFoundHtml);
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        return res.status(404).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(htmlWithInjectedState);
       } catch (err) {
         if (vite && (vite as any).ssrFixStacktrace) {
           (vite as any).ssrFixStacktrace(err as Error);

@@ -55,8 +55,8 @@ export const FloatingCookieButton: React.FC<FloatingCookieButtonProps> = ({
     <button
       type="button"
       onClick={handleClick}
-      aria-label="Manage Cookie & Storage Preferences"
-      title="Manage Cookie & Storage Preferences"
+      aria-label="Cookies — Manage Cookie & Storage Preferences"
+      title="Cookies — Manage Cookie & Storage Preferences"
       className={`fixed ${bottomOffsetClass} left-3 sm:left-6 z-40 group flex items-center gap-2 px-3 py-2 rounded-full bg-slate-950/90 hover:bg-slate-900 border border-slate-700/80 hover:border-slate-600 backdrop-blur-md shadow-lg shadow-black/60 text-slate-300 hover:text-white transition-all cursor-pointer focus:outline-none focus:ring-2 focus:ring-sky-400`}
     >
       <div className="relative">
