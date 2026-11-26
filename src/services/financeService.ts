@@ -24,6 +24,7 @@ import {
   downloadCSV,
   downloadJSON,
   downloadText,
+  escapeHtml,
   printIsolatedDocument,
 } from './printService';
 
@@ -795,16 +796,16 @@ export function generatePrintableHTML(
         .map(
           (e) => `
     <tr>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px;">${e.date}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; font-weight: 500;">${e.title}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 12px; color: #4b5563;">${e.partnerOrPlatform}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 12px; text-transform: capitalize;">${e.type.replace('_', ' ')}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right;">$${e.saleAmount.toFixed(2)}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right;">${e.commissionRate}%</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right; font-weight: 600; color: #059669;">+$${e.netEarnings.toFixed(2)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px;">${escapeHtml(e.date)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; font-weight: 500;">${escapeHtml(e.title)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 12px; color: #4b5563;">${escapeHtml(e.partnerOrPlatform)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 12px; text-transform: capitalize;">${escapeHtml(String(e.type || '').replace('_', ' '))}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right;">$${Number(e.saleAmount || 0).toFixed(2)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right;">${escapeHtml(e.commissionRate)}%</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right; font-weight: 600; color: #059669;">+$${Number(e.netEarnings || 0).toFixed(2)}</td>
       <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 12px; text-align: center;">
         <span style="display: inline-block; padding: 2px 8px; border-radius: 9999px; font-size: 11px; font-weight: 600; background: ${e.status === 'received' ? '#d1fae5; color: #065f46' : '#fef3c7; color: #92400e'};">
-          ${e.status.toUpperCase()}
+          ${escapeHtml(String(e.status || '').toUpperCase())}
         </span>
       </td>
     </tr>`
@@ -817,15 +818,15 @@ export function generatePrintableHTML(
         .map(
           (exp) => `
     <tr>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px;">${exp.date}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; font-weight: 500;">${exp.title}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 12px; color: #4b5563;">${exp.vendor}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 12px; text-transform: uppercase;">${exp.category}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 12px; text-transform: capitalize;">${exp.costType.replace('_', ' ')}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right; font-weight: 600; color: #dc2626;">-$${exp.amount.toFixed(2)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px;">${escapeHtml(exp.date)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; font-weight: 500;">${escapeHtml(exp.title)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 12px; color: #4b5563;">${escapeHtml(exp.vendor)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 12px; text-transform: uppercase;">${escapeHtml(exp.category)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 12px; text-transform: capitalize;">${escapeHtml(String(exp.costType || '').replace('_', ' '))}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right; font-weight: 600; color: #dc2626;">-$${Number(exp.amount || 0).toFixed(2)}</td>
       <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 12px; text-align: center;">
         <span style="display: inline-block; padding: 2px 8px; border-radius: 9999px; font-size: 11px; font-weight: 600; background: ${exp.status === 'paid' ? '#dcfce7; color: #166534' : '#fee2e2; color: #991b1b'};">
-          ${exp.status.toUpperCase()}
+          ${escapeHtml(String(exp.status || '').toUpperCase())}
         </span>
       </td>
     </tr>`
@@ -838,21 +839,23 @@ export function generatePrintableHTML(
         .map(
           (m) => `
     <tr>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; font-weight: 600;">${m.monthLabel}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right; color: #059669;">$${m.commissions.toFixed(2)}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right; color: #dc2626;">$${m.expenses.toFixed(2)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; font-weight: 600;">${escapeHtml(m.monthLabel)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right; color: #059669;">$${Number(m.commissions || 0).toFixed(2)}</td>
+      <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right; color: #dc2626;">$${Number(m.expenses || 0).toFixed(2)}</td>
       <td style="padding: 8px 12px; border-bottom: 1px solid #e5e7eb; font-size: 13px; text-align: right; font-weight: 700; color: ${m.netProfit >= 0 ? '#059669' : '#dc2626'};">
-        ${m.netProfit >= 0 ? '+' : ''}$${m.netProfit.toFixed(2)}
+        ${m.netProfit >= 0 ? '+' : ''}$${Number(m.netProfit || 0).toFixed(2)}
       </td>
     </tr>`
         )
         .join('');
 
+  const safePeriodLabel = escapeHtml(periodLabel);
+
   return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Aura 432Hz Financial Statement - ${periodLabel}</title>
+  <title>Aura 432Hz Financial Statement - ${safePeriodLabel}</title>
   <style>
     @media print {
       body { margin: 0; padding: 12mm; color: #111827; background: #ffffff !important; }
@@ -982,10 +985,10 @@ export function generatePrintableHTML(
     <div>
       <h1 class="brand-title">AURA 432Hz SANCTUARY</h1>
       <div class="brand-subtitle">Executive Commission Earnings & Operating Expenses Report</div>
-      <div style="font-size: 12px; color: #4b5563; margin-top: 4px;">Reporting Period: <strong>${periodLabel}</strong></div>
+      <div style="font-size: 12px; color: #4b5563; margin-top: 4px;">Reporting Period: <strong>${safePeriodLabel}</strong></div>
     </div>
     <div class="meta-box">
-      <div>Statement Date: <strong>${currentDate}</strong></div>
+      <div>Statement Date: <strong>${escapeHtml(currentDate)}</strong></div>
       <div>Accounting Currency: <strong>USD ($)</strong></div>
       <div>Admin Audit Ref: <strong>AUDIT-${Date.now().toString(36).toUpperCase()}</strong></div>
     </div>

@@ -335,7 +335,7 @@ interface PresetCardProps {
   isLoggedIn: boolean;
   isAdmin: boolean;
   recommendation: ReturnType<typeof getRecommendedProductForPreset>;
-  onApplyPreset: (preset: MixPreset) => void;
+  onApplyPreset: (preset: MixPreset, autoStart?: boolean) => void;
   onTogglePlay?: () => void;
   onToggleFavorite: (id: string, e?: React.MouseEvent) => void;
   onDownloadPreset: (preset: MixPreset, e?: React.MouseEvent) => void;
@@ -443,11 +443,7 @@ const PresetCard = React.memo<PresetCardProps>(function PresetCard({
   return (
     <div
       onClick={() => {
-        if (isSelected && isPlaying) {
-          if (onTogglePlay) onTogglePlay();
-        } else {
-          onApplyPreset(preset);
-        }
+        onApplyPreset(preset, false);
       }}
       className={`p-4 rounded-2xl border transition-all duration-300 cursor-pointer flex flex-col justify-between group ${cardStyle.card}`}
     >
@@ -610,7 +606,7 @@ const PresetCard = React.memo<PresetCardProps>(function PresetCard({
             if (isSelected && isPlaying) {
               if (onTogglePlay) onTogglePlay();
             } else {
-              onApplyPreset(preset);
+              onApplyPreset(preset, true);
             }
           }}
           className={`text-xs px-3.5 py-1.5 rounded-xl font-bold transition-all flex items-center gap-1.5 shrink-0 shadow-md cursor-pointer active:scale-95 ${
@@ -642,7 +638,7 @@ const PresetCard = React.memo<PresetCardProps>(function PresetCard({
 interface NatureMixerProps {
   sounds: NatureSoundState[];
   onSoundChange: (id: string, enabled: boolean, volume: number) => void;
-  onApplyPreset: (preset: MixPreset) => void;
+  onApplyPreset: (preset: MixPreset, autoStart?: boolean) => void;
   currentPresetId?: string;
   isVolumeNormalized?: boolean;
   onToggleVolumeNormalized?: () => void;
@@ -1212,7 +1208,6 @@ const NatureMixerComponent: React.FC<NatureMixerProps> = ({
                   onChange={(e) => setNewPresetName(e.target.value)}
                   className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-slate-100 focus:outline-none focus:border-sky-400"
                   aria-label="Preset Name"
-                  autoFocus
                 />
               </div>
               <div className="sm:col-span-4">

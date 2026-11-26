@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { MONETIZATION_CONFIG } from '../config/monetization';
 import { analytics } from '../services/analytics';
+import { sanitizeExternalUrl } from '../services/safeUrl';
 
 export interface RetailerOption {
   sellerName: string;
@@ -188,7 +189,7 @@ export const AffiliateProductCard: React.FC<AffiliateProductCardProps> = ({
           {product.retailers.map((retailer) => (
             <a
               key={retailer.sellerName}
-              href={retailer.url}
+              href={sanitizeExternalUrl(retailer.url, '#')}
               target="_blank"
               rel="sponsored noopener noreferrer"
               onClick={() => handleRetailerClick(retailer.sellerName)}

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Check, ExternalLink, Sparkles, Eye, EyeOff, Zap, Plus, Trash2, Link2 } from 'lucide-react';
 import { useSiteContent, updateSiteContent, bulkToggleAllSocialVisibility, CustomSocialLink } from '../services/siteContent';
+import { sanitizeExternalUrl } from '../services/safeUrl';
 
 export type SocialPlatform = 'facebook' | 'instagram' | 'tiktok' | 'youtube' | 'twitter' | 'telegram' | 'custom';
 
@@ -91,7 +92,7 @@ export const SacredSocialIcon: React.FC<SacredSocialIconProps> = ({
   };
 
   const meta = getPlatformMeta();
-  const effectiveHref = href && href.trim().length > 0 && href.trim() !== '#' ? href.trim() : meta.defaultUrl;
+  const effectiveHref = sanitizeExternalUrl(href, meta.defaultUrl);
 
   return (
     <a

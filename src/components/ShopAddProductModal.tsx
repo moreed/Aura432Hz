@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { sanitizeExternalUrl } from '../services/safeUrl';
 import {
   X,
   Sparkles,
@@ -846,9 +847,9 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
                       <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1">
                         <span>Partner: <strong className="text-slate-200">{fetchedData.partner}</strong></span>
                         <a
-                          href={fetchedData.url}
+                          href={sanitizeExternalUrl(fetchedData.url, '#')}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="text-sky-400 hover:text-sky-300 flex items-center gap-1 font-medium"
                         >
                           <span>Verify Original Link</span>

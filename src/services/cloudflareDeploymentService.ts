@@ -4,6 +4,8 @@
  * for Aura 432Hz (aura432hz.com) on the Aura432Hz Cloudflare account.
  */
 
+import { getAdminAuthHeaders } from './adminAuth';
+
 export interface CloudflareDeploymentConfig {
   accountId: string;
   accountName: string;
@@ -97,8 +99,10 @@ export interface DeploymentCheckResult {
 export async function checkDeploymentStatus(): Promise<DeploymentCheckResult> {
   try {
     const res = await fetch('/api/deployment/status', {
+      credentials: 'include',
       headers: {
         'Accept': 'application/json',
+        ...getAdminAuthHeaders(),
       },
     });
 

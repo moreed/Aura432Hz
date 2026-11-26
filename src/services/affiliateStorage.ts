@@ -181,6 +181,7 @@ class AffiliateStorageService {
     try {
       const response = await fetch('/api/fetch-product-metadata', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...getAdminAuthHeaders(),

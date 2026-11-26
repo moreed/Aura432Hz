@@ -74,12 +74,8 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
     return unsubscribe;
   }, [readingPost]);
 
-  // Start every tap / category switch or reading view from the top & apply article SEO
+  // Apply article or blog SEO without auto-scrolling the page
   useEffect(() => {
-    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-    if (document.documentElement) document.documentElement.scrollTop = 0;
-    if (document.body) document.body.scrollTop = 0;
-
     if (readingPost) {
       applyArticleSeo(readingPost);
     } else {

@@ -7,7 +7,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const AUTHORIZED_ADMIN_EMAIL = 'moreed.raouf@gmail.com';
+export const ADMIN_SESSION_COOKIE_NAME = 'aura_admin_session';
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const SESSION_TTL_SECONDS = Math.floor(SESSION_TTL_MS / 1000);
 const MAX_FAILED_ATTEMPTS = 8;
 const LOCKOUT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 
@@ -156,7 +158,7 @@ async function verifyFirebaseAdminIdToken(
   if (payload.email.trim().toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
     return {
       valid: false,
-      error: `Access denied. Only the authorized sanctuary administrator (${AUTHORIZED_ADMIN_EMAIL}) is permitted.`,
+      error: 'Access denied. This Google account is not authorized for sanctuary administrator access.',
     };
   }
 
@@ -174,12 +176,23 @@ interface HashedCodeEntry {
   hash: string;
 }
 
+interface EncryptedSecretBlob {
+  alg: 'aes-256-gcm';
+  iv: string;
+  authTag: string;
+  ciphertext: string;
+}
+
 interface PersistedAdminAuth {
   email: string;
   passwordSalt: string;
   passwordHash: string;
   totpEnabled: boolean;
-  totpSecret: string;
+  /** Legacy plaintext secret (migrated to totpSecretEncrypted on write) */
+  totpSecret?: string;
+  totpSecretEncrypted?: EncryptedSecretBlob;
+  /** Monotonic 30-second TOTP time-step counter to prevent replay attacks */
+  lastAcceptedTotpStep?: number;
   recoveryCodeHashes: HashedCodeEntry[];
   createdAt: string;
   updatedAt: string;
@@ -194,9 +207,8 @@ export interface ServerAdminSession {
 
 export interface AdminAuthStatus {
   configured: boolean;
-  mode: 'env' | 'local' | 'setup';
+  mode: 'google';
   require2FA: boolean;
-  adminEmail: string;
   googleOwnerAuthAvailable: boolean;
 }
 
@@ -204,6 +216,7 @@ export interface AdminSecurityInfo {
   email: string;
   mode: 'env' | 'local';
   totpEnabled: boolean;
+  totpConfigured: boolean;
   totpSecret: string | null;
   otpauthUri: string | null;
   remainingRecoveryCodes: number;
@@ -217,6 +230,107 @@ const activeSessions = new Map<string, ServerAdminSession>();
 
 // Lightweight IP brute-force throttling store
 const failedAttemptsByIp = new Map<string, { count: number; resetAt: number }>();
+
+// Monotonic in-memory replay guard (paired with persisted lastAcceptedTotpStep)
+let lastAcceptedTotpStepMemory = -1;
+
+// Uniform non-enumerating authentication failure message
+const GENERIC_AUTH_FAILURE_MESSAGE =
+  'Invalid credentials. Please check your details and try again.';
+
+const ADMIN_AUDIT_LOG_FILE = path.resolve(DATA_DIR, 'admin_security_audit.log');
+const MAX_AUDIT_LOG_BYTES = 512 * 1024;
+
+// Structured security audit logger (strictly non-secret: never logs passwords, seeds, codes, or tokens).
+// Persists JSONL records to data/admin_security_audit.log so expected 401/429 auth rejections are
+// auditable on disk without triggering false-positive server-error alerts in dev log monitors.
+function logAdminSecurityEvent(event: string, meta: Record<string, string | number | boolean | null> = {}): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const line = `${JSON.stringify({
+      event,
+      timestamp: new Date().toISOString(),
+      ...meta,
+    })}\n`;
+    if (fs.existsSync(ADMIN_AUDIT_LOG_FILE)) {
+      const stat = fs.statSync(ADMIN_AUDIT_LOG_FILE);
+      if (stat.size > MAX_AUDIT_LOG_BYTES) {
+        const existing = fs.readFileSync(ADMIN_AUDIT_LOG_FILE, 'utf-8');
+        const trimmed = existing.slice(-Math.floor(MAX_AUDIT_LOG_BYTES / 2));
+        const firstNewline = trimmed.indexOf('\n');
+        fs.writeFileSync(
+          ADMIN_AUDIT_LOG_FILE,
+          firstNewline >= 0 ? trimmed.slice(firstNewline + 1) : trimmed,
+          { encoding: 'utf-8', mode: 0o600 }
+        );
+      }
+    }
+    fs.appendFileSync(ADMIN_AUDIT_LOG_FILE, line, { encoding: 'utf-8', mode: 0o600 });
+  } catch {
+    // Non-blocking audit write
+  }
+}
+
+function deriveTotpAtRestKey(record: Pick<PersistedAdminAuth, 'email' | 'createdAt'>): Buffer {
+  const keyMaterial =
+    (typeof process.env.ADMIN_TOTP_ENCRYPTION_KEY === 'string' && process.env.ADMIN_TOTP_ENCRYPTION_KEY.trim()) ||
+    (typeof process.env.ADMIN_SESSION_SECRET === 'string' && process.env.ADMIN_SESSION_SECRET.trim()) ||
+    `aura432-totp-key-v1:${ADMIN_AUTH_FILE}`;
+  const salt = `${record.email.toLowerCase()}:${record.createdAt}`;
+  return crypto.createHash('sha256').update(`${keyMaterial}::${salt}`).digest();
+}
+
+function encryptTotpSecret(
+  secret: string,
+  record: Pick<PersistedAdminAuth, 'email' | 'createdAt'>
+): EncryptedSecretBlob {
+  const key = deriveTotpAtRestKey(record);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(secret, 'utf-8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return {
+    alg: 'aes-256-gcm',
+    iv: iv.toString('hex'),
+    authTag: authTag.toString('hex'),
+    ciphertext: encrypted.toString('hex'),
+  };
+}
+
+function decryptTotpSecret(record: PersistedAdminAuth | null): string | null {
+  if (!record) return null;
+  if (record.totpSecretEncrypted && record.totpSecretEncrypted.alg === 'aes-256-gcm') {
+    try {
+      const key = deriveTotpAtRestKey(record);
+      const decipher = crypto.createDecipheriv(
+        'aes-256-gcm',
+        key,
+        Buffer.from(record.totpSecretEncrypted.iv, 'hex')
+      );
+      decipher.setAuthTag(Buffer.from(record.totpSecretEncrypted.authTag, 'hex'));
+      const decrypted = Buffer.concat([
+        decipher.update(Buffer.from(record.totpSecretEncrypted.ciphertext, 'hex')),
+        decipher.final(),
+      ]);
+      const val = decrypted.toString('utf-8').trim();
+      return val || null;
+    } catch (err) {
+      console.error('[AdminAuth] Failed decrypting TOTP secret at rest:', err);
+      return null;
+    }
+  }
+  if (typeof record.totpSecret === 'string' && record.totpSecret.trim()) {
+    return record.totpSecret.trim();
+  }
+  return null;
+}
+
+function setEncryptedTotpSecret(record: PersistedAdminAuth, plainSecret: string): void {
+  record.totpSecretEncrypted = encryptTotpSecret(plainSecret, record);
+  delete record.totpSecret;
+}
 
 const PLACEHOLDER_ENV_PASSCODES = new Set([
   '',
@@ -335,17 +449,28 @@ export function generateServerTOTPCode(secret: string, timeOffsetSteps = 0): str
   return String(binary % 1000000).padStart(6, '0');
 }
 
-function verifyServerTOTPCode(inputCode: string, secret: string): boolean {
+function verifyServerTOTPCode(
+  inputCode: string,
+  secret: string,
+  lastAcceptedStep: number = -1
+): { valid: boolean; matchedStep?: number; replayed?: boolean } {
   const clean = inputCode.trim().replace(/[\s-]/g, '');
-  if (!/^\d{6}$/.test(clean)) return false;
+  if (!/^\d{6}$/.test(clean)) return { valid: false };
+
+  const currentStep = Math.floor(Date.now() / 1000 / 30);
+  const floorStep = Math.max(lastAcceptedStep, lastAcceptedTotpStepMemory);
 
   for (const offset of [0, -1, 1]) {
     const expected = generateServerTOTPCode(secret, offset);
     if (timingSafeCompareStrings(clean, expected)) {
-      return true;
+      const candidateStep = currentStep + offset;
+      if (candidateStep <= floorStep) {
+        return { valid: false, replayed: true };
+      }
+      return { valid: true, matchedStep: candidateStep };
     }
   }
-  return false;
+  return { valid: false };
 }
 
 export function buildOtpAuthUri(secret: string, email: string = AUTHORIZED_ADMIN_EMAIL): string {
@@ -460,55 +585,140 @@ export function extractBearerToken(authHeader?: string): string | null {
   return token.length >= 32 ? token : null;
 }
 
-export function verifyAdminBearerToken(authHeader?: string): ServerAdminSession | null {
-  const token = extractBearerToken(authHeader);
-  if (!token) return null;
-  pruneExpiredSessions();
-  const session = activeSessions.get(token);
-  if (!session) return null;
-  if (session.expiresAt <= Date.now()) {
-    activeSessions.delete(token);
-    return null;
+export function parseCookieValue(cookieHeader: string | undefined, cookieName: string): string | null {
+  if (!cookieHeader || typeof cookieHeader !== 'string') return null;
+  const segments = cookieHeader.split(';');
+  for (const segment of segments) {
+    const eqIndex = segment.indexOf('=');
+    if (eqIndex <= 0) continue;
+    const key = segment.slice(0, eqIndex).trim();
+    if (key !== cookieName) continue;
+    const rawVal = segment.slice(eqIndex + 1).trim();
+    if (!rawVal) return null;
+    try {
+      const decoded = decodeURIComponent(rawVal).trim();
+      return decoded.length >= 32 ? decoded : null;
+    } catch {
+      return rawVal.length >= 32 ? rawVal : null;
+    }
   }
-  return session;
+  return null;
 }
 
-export function revokeAdminBearerToken(authHeader?: string): boolean {
-  const token = extractBearerToken(authHeader);
-  if (!token) return false;
-  return activeSessions.delete(token);
+export function extractAdminTokenFromRequest(
+  authHeader?: string,
+  cookieHeader?: string
+): { token: string; source: 'bearer' | 'cookie' } | null {
+  const bearer = extractBearerToken(authHeader);
+  if (bearer) {
+    return { token: bearer, source: 'bearer' };
+  }
+  const cookieToken = parseCookieValue(cookieHeader, ADMIN_SESSION_COOKIE_NAME);
+  if (cookieToken) {
+    return { token: cookieToken, source: 'cookie' };
+  }
+  return null;
+}
+
+export function buildAdminSessionCookieHeader(token: string, isHttps: boolean): string {
+  const encoded = encodeURIComponent(token);
+  if (isHttps) {
+    return `${ADMIN_SESSION_COOKIE_NAME}=${encoded}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${SESSION_TTL_SECONDS}`;
+  }
+  return `${ADMIN_SESSION_COOKIE_NAME}=${encoded}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL_SECONDS}`;
+}
+
+export function buildClearAdminSessionCookieHeader(isHttps: boolean): string {
+  if (isHttps) {
+    return `${ADMIN_SESSION_COOKIE_NAME}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0`;
+  }
+  return `${ADMIN_SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`;
+}
+
+export function isValidCookieCsrfHeaders(headers: {
+  origin?: string;
+  host?: string;
+  xForwardedHost?: string;
+  xRequestedWith?: string;
+}): boolean {
+  const expectedHost = (headers.xForwardedHost || headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const originRaw = (headers.origin || '').trim();
+  const xRequestedWith = (headers.xRequestedWith || '').trim();
+
+  if (originRaw) {
+    let originHost = '';
+    try {
+      originHost = new URL(originRaw).host.toLowerCase();
+    } catch {
+      return false;
+    }
+    const allowedOriginHosts = new Set([
+      expectedHost,
+      'aura432hz.com',
+      'www.aura432hz.com',
+      'localhost:3000',
+      '127.0.0.1:3000',
+    ]);
+    const isPreviewHost = /^ais-(dev|pre)-[a-z0-9-]+\.europe-west1\.run\.app$/i.test(originHost);
+    if (!allowedOriginHosts.has(originHost) && !isPreviewHost) {
+      return false;
+    }
+    return true;
+  }
+
+  return xRequestedWith.toLowerCase() === 'xmlhttprequest';
+}
+
+export function verifyAdminRequestSession(
+  authHeader?: string,
+  cookieHeader?: string
+): { session: ServerAdminSession; source: 'bearer' | 'cookie' } | null {
+  const extracted = extractAdminTokenFromRequest(authHeader, cookieHeader);
+  if (!extracted) return null;
+  pruneExpiredSessions();
+  const session = activeSessions.get(extracted.token);
+  if (!session) return null;
+  if (session.expiresAt <= Date.now()) {
+    activeSessions.delete(extracted.token);
+    return null;
+  }
+  return { session, source: extracted.source };
+}
+
+export function verifyAdminBearerToken(authHeader?: string, cookieHeader?: string): ServerAdminSession | null {
+  const verified = verifyAdminRequestSession(authHeader, cookieHeader);
+  return verified ? verified.session : null;
+}
+
+export function revokeAdminRequestSession(authHeader?: string, cookieHeader?: string): boolean {
+  let revoked = false;
+  const bearer = extractBearerToken(authHeader);
+  if (bearer && activeSessions.delete(bearer)) {
+    revoked = true;
+  }
+  const cookieToken = parseCookieValue(cookieHeader, ADMIN_SESSION_COOKIE_NAME);
+  if (cookieToken && activeSessions.delete(cookieToken)) {
+    revoked = true;
+  }
+  return revoked;
+}
+
+export function revokeAdminBearerToken(authHeader?: string, cookieHeader?: string): boolean {
+  return revokeAdminRequestSession(authHeader, cookieHeader);
 }
 
 export function getAdminAuthStatus(): AdminAuthStatus {
-  const envPasscode = getEnvPasscode();
   const persisted = readPersistedAdminAuth();
+  const hasTotpSecret = Boolean(decryptTotpSecret(persisted));
   const googleOwnerAuthAvailable = Boolean(FIREBASE_PROJECT_ID);
 
-  if (envPasscode) {
-    return {
-      configured: true,
-      mode: 'env',
-      require2FA: Boolean(persisted?.totpEnabled && persisted?.totpSecret),
-      adminEmail: AUTHORIZED_ADMIN_EMAIL,
-      googleOwnerAuthAvailable,
-    };
-  }
-
-  if (persisted) {
-    return {
-      configured: true,
-      mode: 'local',
-      require2FA: Boolean(persisted.totpEnabled && persisted.totpSecret),
-      adminEmail: persisted.email || AUTHORIZED_ADMIN_EMAIL,
-      googleOwnerAuthAvailable,
-    };
-  }
-
   return {
-    configured: false,
-    mode: 'setup',
-    require2FA: false,
-    adminEmail: AUTHORIZED_ADMIN_EMAIL,
+    configured: googleOwnerAuthAvailable,
+    mode: 'google',
+    require2FA: Boolean(persisted?.totpEnabled && hasTotpSecret),
     googleOwnerAuthAvailable,
   };
 }
@@ -532,7 +742,7 @@ export function setupInitialAdminCredentials(
     return {
       success: false,
       statusCode: 409,
-      error: 'Administrator access is already configured. Please sign in instead.',
+      error: 'Administrator access is already configured. Please sign in with Google instead.',
     };
   }
 
@@ -541,7 +751,7 @@ export function setupInitialAdminCredentials(
     return {
       success: false,
       statusCode: 403,
-      error: `Only the authorized sanctuary administrator (${AUTHORIZED_ADMIN_EMAIL}) may claim admin access.`,
+      error: 'Access denied. Only an authorized sanctuary administrator may claim admin access.',
     };
   }
 
@@ -565,23 +775,104 @@ export function setupInitialAdminCredentials(
     passwordSalt,
     passwordHash,
     totpEnabled: Boolean(enable2FA),
-    totpSecret,
+    lastAcceptedTotpStep: -1,
     recoveryCodeHashes: hashedEntries,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
+  setEncryptedTotpSecret(record, totpSecret);
 
   writePersistedAdminAuth(record);
   const session = createSession(AUTHORIZED_ADMIN_EMAIL);
+  logAdminSecurityEvent('admin_initial_setup_completed', {
+    totpEnabled: record.totpEnabled,
+  });
 
   return {
     success: true,
     statusCode: 201,
     session,
-    totpSecret,
-    otpauthUri: buildOtpAuthUri(totpSecret, AUTHORIZED_ADMIN_EMAIL),
+    totpSecret: record.totpEnabled ? totpSecret : undefined,
+    otpauthUri: record.totpEnabled ? buildOtpAuthUri(totpSecret, AUTHORIZED_ADMIN_EMAIL) : undefined,
     recoveryCodes: plainCodes,
     totpEnabled: record.totpEnabled,
+  };
+}
+
+function verifyTwoFactorChallenge(
+  persisted: PersistedAdminAuth,
+  twoFactorAttempt: string | undefined,
+  clientIp: string
+): { ok: true; usedRecoveryCode?: boolean } | { ok: false; statusCode: number; error: string } {
+  const totpSecret = decryptTotpSecret(persisted);
+  const require2FA = Boolean(persisted.totpEnabled && totpSecret);
+  if (!require2FA || !totpSecret) {
+    return { ok: true };
+  }
+
+  const clean2FA = (twoFactorAttempt || '').trim();
+  if (!clean2FA) {
+    return {
+      ok: false,
+      statusCode: 401,
+      error: 'A 6-digit Authenticator code or unused recovery code is required.',
+    };
+  }
+
+  const totpResult = verifyServerTOTPCode(
+    clean2FA,
+    totpSecret,
+    typeof persisted.lastAcceptedTotpStep === 'number' ? persisted.lastAcceptedTotpStep : -1
+  );
+
+  if (totpResult.valid && typeof totpResult.matchedStep === 'number') {
+    lastAcceptedTotpStepMemory = Math.max(lastAcceptedTotpStepMemory, totpResult.matchedStep);
+    persisted.lastAcceptedTotpStep = lastAcceptedTotpStepMemory;
+    // Migrate legacy plaintext totpSecret to encrypted at rest if needed
+    if (persisted.totpSecret) {
+      setEncryptedTotpSecret(persisted, totpSecret);
+    }
+    persisted.updatedAt = new Date().toISOString();
+    writePersistedAdminAuth(persisted);
+    return { ok: true };
+  }
+
+  if (totpResult.replayed) {
+    recordFailedAttempt(clientIp);
+    logAdminSecurityEvent('admin_totp_replay_blocked', { clientIp });
+    return {
+      ok: false,
+      statusCode: 401,
+      error: 'This 6-digit verification code has already been used. Wait for the next code and try again.',
+    };
+  }
+
+  if (Array.isArray(persisted.recoveryCodeHashes) && persisted.recoveryCodeHashes.length > 0) {
+    const normalizedRecovery = clean2FA.replace(/[\s-]/g, '').toUpperCase();
+    const matchedIdx = persisted.recoveryCodeHashes.findIndex((entry) =>
+      verifyScryptHash(normalizedRecovery, entry.salt, entry.hash)
+    );
+    if (matchedIdx !== -1) {
+      persisted.recoveryCodeHashes.splice(matchedIdx, 1);
+      if (persisted.totpSecret) {
+        setEncryptedTotpSecret(persisted, totpSecret);
+      }
+      persisted.updatedAt = new Date().toISOString();
+      writePersistedAdminAuth(persisted);
+      logAdminSecurityEvent('admin_recovery_code_consumed', {
+        clientIp,
+        remainingCodes: persisted.recoveryCodeHashes.length,
+      });
+      return { ok: true, usedRecoveryCode: true };
+    }
+  }
+
+  recordFailedAttempt(clientIp);
+  logAdminSecurityEvent('admin_2fa_failed', { clientIp });
+  return {
+    ok: false,
+    statusCode: 401,
+    error: 'Invalid 2FA verification code. Enter the current 6-digit code or an unused recovery code.',
   };
 }
 
@@ -598,6 +889,7 @@ export function authenticateAdminLogin(
 } {
   const rate = checkRateLimit(clientIp);
   if (!rate.allowed) {
+    logAdminSecurityEvent('admin_login_rate_limited', { clientIp });
     return {
       success: false,
       statusCode: 429,
@@ -617,25 +909,17 @@ export function authenticateAdminLogin(
   }
 
   const normalizedEmail = (email || '').trim().toLowerCase();
-  if (normalizedEmail !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
-    recordFailedAttempt(clientIp);
-    return {
-      success: false,
-      statusCode: 403,
-      error: `Access denied. Only the authorized sanctuary administrator (${AUTHORIZED_ADMIN_EMAIL}) is permitted.`,
-    };
-  }
-
   const candidatePassword = (passwordAttempt || '').trim();
-  if (!candidatePassword) {
+  if (!normalizedEmail || !candidatePassword) {
     return {
       success: false,
       statusCode: 400,
-      error: 'Master password is required.',
+      error: 'Email and master password are required.',
     };
   }
 
-  // Verify password against env passcode override first, else persisted scrypt hash
+  // Constant-time email + password verification with uniform error response (prevents email/mode enumeration)
+  const emailValid = timingSafeCompareStrings(normalizedEmail, AUTHORIZED_ADMIN_EMAIL.toLowerCase());
   let passwordValid = false;
   if (envPasscode) {
     passwordValid = timingSafeCompareStrings(candidatePassword, envPasscode);
@@ -643,57 +927,33 @@ export function authenticateAdminLogin(
     passwordValid = verifyScryptHash(candidatePassword, persisted.passwordSalt, persisted.passwordHash);
   }
 
-  if (!passwordValid) {
+  if (!emailValid || !passwordValid) {
     recordFailedAttempt(clientIp);
+    logAdminSecurityEvent('admin_login_failed', {
+      clientIp,
+      reason: 'invalid_credentials',
+    });
     return {
       success: false,
       statusCode: 401,
-      error: envPasscode
-        ? 'Invalid master password. The server ADMIN_PASSCODE secret is currently active — check Settings → Secrets or sign in with your verified Google owner account.'
-        : 'Invalid master password. Please check your credentials or sign in with your verified Google owner account.',
+      error: GENERIC_AUTH_FAILURE_MESSAGE,
     };
   }
 
-  // Verify 2FA if enabled in persisted config
-  const require2FA = Boolean(persisted?.totpEnabled && persisted?.totpSecret);
-  if (require2FA && persisted) {
-    const clean2FA = (twoFactorAttempt || '').trim();
-    if (!clean2FA) {
+  if (persisted) {
+    const twoFactorCheck = verifyTwoFactorChallenge(persisted, twoFactorAttempt, clientIp);
+    if ('error' in twoFactorCheck) {
       return {
         success: false,
-        statusCode: 401,
-        error: 'A 6-digit Authenticator code or unused recovery code is required.',
-      };
-    }
-
-    let valid2FA = verifyServerTOTPCode(clean2FA, persisted.totpSecret);
-
-    if (!valid2FA && Array.isArray(persisted.recoveryCodeHashes) && persisted.recoveryCodeHashes.length > 0) {
-      const normalizedRecovery = clean2FA.replace(/[\s-]/g, '').toUpperCase();
-      const matchedIdx = persisted.recoveryCodeHashes.findIndex((entry) =>
-        verifyScryptHash(normalizedRecovery, entry.salt, entry.hash)
-      );
-      if (matchedIdx !== -1) {
-        valid2FA = true;
-        // Consume one-time recovery code immediately
-        persisted.recoveryCodeHashes.splice(matchedIdx, 1);
-        persisted.updatedAt = new Date().toISOString();
-        writePersistedAdminAuth(persisted);
-      }
-    }
-
-    if (!valid2FA) {
-      recordFailedAttempt(clientIp);
-      return {
-        success: false,
-        statusCode: 401,
-        error: 'Invalid 2FA verification code. Enter the current 6-digit code or an unused recovery code.',
+        statusCode: twoFactorCheck.statusCode,
+        error: twoFactorCheck.error,
       };
     }
   }
 
   clearFailedAttempts(clientIp);
   const session = createSession(AUTHORIZED_ADMIN_EMAIL);
+  logAdminSecurityEvent('admin_login_succeeded', { clientIp, method: 'password' });
 
   return {
     success: true,
@@ -714,6 +974,7 @@ export async function authenticateAdminWithFirebase(
 }> {
   const rate = checkRateLimit(clientIp);
   if (!rate.allowed) {
+    logAdminSecurityEvent('admin_firebase_login_rate_limited', { clientIp });
     return {
       success: false,
       statusCode: 429,
@@ -725,6 +986,7 @@ export async function authenticateAdminWithFirebase(
     const verification = await verifyFirebaseAdminIdToken(idToken);
     if ('error' in verification) {
       recordFailedAttempt(clientIp);
+      logAdminSecurityEvent('admin_firebase_login_rejected', { clientIp });
       return {
         success: false,
         statusCode: verification.error.includes('Access denied') ? 403 : 401,
@@ -733,43 +995,20 @@ export async function authenticateAdminWithFirebase(
     }
 
     const persisted = readPersistedAdminAuth();
-    const require2FA = Boolean(persisted?.totpEnabled && persisted?.totpSecret);
-    if (require2FA && persisted) {
-      const clean2FA = (twoFactorAttempt || '').trim();
-      if (!clean2FA) {
+    if (persisted) {
+      const twoFactorCheck = verifyTwoFactorChallenge(persisted, twoFactorAttempt, clientIp);
+      if ('error' in twoFactorCheck) {
         return {
           success: false,
-          statusCode: 401,
-          error: 'A 6-digit Authenticator code or unused recovery code is required.',
-        };
-      }
-
-      let valid2FA = verifyServerTOTPCode(clean2FA, persisted.totpSecret);
-      if (!valid2FA && Array.isArray(persisted.recoveryCodeHashes) && persisted.recoveryCodeHashes.length > 0) {
-        const normalizedRecovery = clean2FA.replace(/[\s-]/g, '').toUpperCase();
-        const matchedIdx = persisted.recoveryCodeHashes.findIndex((entry) =>
-          verifyScryptHash(normalizedRecovery, entry.salt, entry.hash)
-        );
-        if (matchedIdx !== -1) {
-          valid2FA = true;
-          persisted.recoveryCodeHashes.splice(matchedIdx, 1);
-          persisted.updatedAt = new Date().toISOString();
-          writePersistedAdminAuth(persisted);
-        }
-      }
-
-      if (!valid2FA) {
-        recordFailedAttempt(clientIp);
-        return {
-          success: false,
-          statusCode: 401,
-          error: 'Invalid 2FA verification code. Enter the current 6-digit code or an unused recovery code.',
+          statusCode: twoFactorCheck.statusCode,
+          error: twoFactorCheck.error,
         };
       }
     }
 
     clearFailedAttempts(clientIp);
     const session = createSession(verification.claims.email);
+    logAdminSecurityEvent('admin_login_succeeded', { clientIp, method: 'firebase_google' });
     return {
       success: true,
       statusCode: 200,
@@ -785,23 +1024,29 @@ export async function authenticateAdminWithFirebase(
   }
 }
 
-export function getAdminSecurityDetails(authHeader?: string): AdminSecurityInfo | null {
-  const session = verifyAdminBearerToken(authHeader);
+export function getAdminSecurityDetails(
+  authHeader?: string,
+  cookieHeader?: string
+): AdminSecurityInfo | null {
+  const session = verifyAdminBearerToken(authHeader, cookieHeader);
   if (!session) return null;
 
   const envPasscode = getEnvPasscode();
   const persisted = readPersistedAdminAuth();
-  const totpSecret = persisted?.totpSecret || null;
+  const hasTotpSecret = Boolean(decryptTotpSecret(persisted));
   const countdown = 30 - (Math.floor(Date.now() / 1000) % 30);
 
+  // SECURITY: Never re-expose raw totpSecret, otpauthUri, or server-computed live currentTotp
+  // on routine Security tab loads. Enrollment secrets are returned ONLY once on enable/rotate.
   return {
     email: AUTHORIZED_ADMIN_EMAIL,
     mode: envPasscode ? 'env' : 'local',
-    totpEnabled: Boolean(persisted?.totpEnabled && totpSecret),
-    totpSecret,
-    otpauthUri: totpSecret ? buildOtpAuthUri(totpSecret, AUTHORIZED_ADMIN_EMAIL) : null,
+    totpEnabled: Boolean(persisted?.totpEnabled && hasTotpSecret),
+    totpConfigured: hasTotpSecret,
+    totpSecret: null,
+    otpauthUri: null,
     remainingRecoveryCodes: persisted?.recoveryCodeHashes?.length ?? 0,
-    currentTotp: totpSecret ? generateServerTOTPCode(totpSecret) : null,
+    currentTotp: null,
     totpCountdown: countdown,
     updatedAt: persisted?.updatedAt || session.verifiedAt,
   };
@@ -810,9 +1055,10 @@ export function getAdminSecurityDetails(authHeader?: string): AdminSecurityInfo 
 export function changeAdminPassword(
   authHeader: string | undefined,
   currentPassword: string,
-  newPassword: string
+  newPassword: string,
+  cookieHeader?: string
 ): { success: boolean; statusCode: number; error?: string } {
-  const session = verifyAdminBearerToken(authHeader);
+  const session = verifyAdminBearerToken(authHeader, cookieHeader);
   if (!session) {
     return { success: false, statusCode: 401, error: 'Active administrator session required.' };
   }
@@ -834,6 +1080,7 @@ export function changeAdminPassword(
   const trimmedNew = (newPassword || '').trim();
 
   if (!verifyScryptHash(trimmedCurrent, persisted.passwordSalt, persisted.passwordHash)) {
+    logAdminSecurityEvent('admin_password_change_failed', { reason: 'wrong_current_password' });
     return { success: false, statusCode: 401, error: 'Current master password is incorrect.' };
   }
 
@@ -846,63 +1093,101 @@ export function changeAdminPassword(
 
   persisted.passwordSalt = newSalt;
   persisted.passwordHash = newHash;
+  if (persisted.totpSecret) {
+    setEncryptedTotpSecret(persisted, persisted.totpSecret);
+  }
   persisted.updatedAt = new Date().toISOString();
   writePersistedAdminAuth(persisted);
 
   // Revoke all other active sessions except the current caller's token
-  const currentToken = extractBearerToken(authHeader);
+  const currentToken = session.token;
   for (const token of activeSessions.keys()) {
     if (token !== currentToken) {
       activeSessions.delete(token);
     }
   }
 
+  logAdminSecurityEvent('admin_password_changed', { otherSessionsRevoked: true });
   return { success: true, statusCode: 200 };
 }
 
 export function setAdminTwoFactor(
   authHeader: string | undefined,
-  enabled: boolean
+  enabled: boolean,
+  rotateSecret: boolean = false,
+  cookieHeader?: string
 ): { success: boolean; statusCode: number; error?: string; info?: AdminSecurityInfo } {
-  const session = verifyAdminBearerToken(authHeader);
+  const session = verifyAdminBearerToken(authHeader, cookieHeader);
   if (!session) {
     return { success: false, statusCode: 401, error: 'Active administrator session required.' };
   }
 
   let persisted = readPersistedAdminAuth();
+  let newlyRevealedSecret: string | null = null;
+  const nowIso = new Date().toISOString();
+
   if (!persisted) {
-    // Env-mode admin enabling 2FA for the first time: create a TOTP record alongside env password
     const randomSalt = crypto.randomBytes(16).toString('hex');
     const totpSecret = generateBase32Secret(20);
     const { hashedEntries } = generateRecoveryCodesSet();
-    const nowIso = new Date().toISOString();
     persisted = {
       email: AUTHORIZED_ADMIN_EMAIL,
       passwordSalt: randomSalt,
       passwordHash: hashWithScrypt(crypto.randomBytes(32).toString('hex'), randomSalt),
       totpEnabled: Boolean(enabled),
-      totpSecret,
+      lastAcceptedTotpStep: -1,
       recoveryCodeHashes: hashedEntries,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
+    setEncryptedTotpSecret(persisted, totpSecret);
+    if (enabled) {
+      newlyRevealedSecret = totpSecret;
+    }
   } else {
-    if (!persisted.totpSecret) {
-      persisted.totpSecret = generateBase32Secret(20);
+    const existingSecret = decryptTotpSecret(persisted);
+    const shouldGenerateNewSecret = !existingSecret || rotateSecret || (enabled && !persisted.totpEnabled);
+    if (shouldGenerateNewSecret) {
+      const freshSecret = generateBase32Secret(20);
+      setEncryptedTotpSecret(persisted, freshSecret);
+      persisted.lastAcceptedTotpStep = -1;
+      lastAcceptedTotpStepMemory = -1;
+      if (enabled) {
+        newlyRevealedSecret = freshSecret;
+      }
+    } else if (persisted.totpSecret && existingSecret) {
+      setEncryptedTotpSecret(persisted, existingSecret);
     }
     persisted.totpEnabled = Boolean(enabled);
-    persisted.updatedAt = new Date().toISOString();
+    persisted.updatedAt = nowIso;
   }
 
   writePersistedAdminAuth(persisted);
-  const info = getAdminSecurityDetails(authHeader) || undefined;
+  logAdminSecurityEvent('admin_2fa_updated', {
+    totpEnabled: persisted.totpEnabled,
+    secretRotated: Boolean(newlyRevealedSecret),
+  });
+
+  const baseInfo = getAdminSecurityDetails(authHeader, cookieHeader);
+  if (!baseInfo) {
+    return { success: false, statusCode: 401, error: 'Active administrator session required.' };
+  }
+
+  // One-time reveal of newly provisioned/rotated enrollment secret ONLY in this response
+  const info: AdminSecurityInfo = {
+    ...baseInfo,
+    totpSecret: newlyRevealedSecret,
+    otpauthUri: newlyRevealedSecret ? buildOtpAuthUri(newlyRevealedSecret, AUTHORIZED_ADMIN_EMAIL) : null,
+    currentTotp: null,
+  };
   return { success: true, statusCode: 200, info };
 }
 
 export function regenerateAdminRecoveryCodes(
-  authHeader: string | undefined
+  authHeader: string | undefined,
+  cookieHeader?: string
 ): { success: boolean; statusCode: number; error?: string; recoveryCodes?: string[] } {
-  const session = verifyAdminBearerToken(authHeader);
+  const session = verifyAdminBearerToken(authHeader, cookieHeader);
   if (!session) {
     return { success: false, statusCode: 401, error: 'Active administrator session required.' };
   }
@@ -916,17 +1201,22 @@ export function regenerateAdminRecoveryCodes(
       passwordSalt: randomSalt,
       passwordHash: hashWithScrypt(crypto.randomBytes(32).toString('hex'), randomSalt),
       totpEnabled: false,
-      totpSecret: generateBase32Secret(20),
+      lastAcceptedTotpStep: -1,
       recoveryCodeHashes: [],
       createdAt: nowIso,
       updatedAt: nowIso,
     };
+    setEncryptedTotpSecret(persisted, generateBase32Secret(20));
   }
 
   const { plainCodes, hashedEntries } = generateRecoveryCodesSet();
   persisted.recoveryCodeHashes = hashedEntries;
+  if (persisted.totpSecret) {
+    setEncryptedTotpSecret(persisted, persisted.totpSecret);
+  }
   persisted.updatedAt = new Date().toISOString();
   writePersistedAdminAuth(persisted);
+  logAdminSecurityEvent('admin_recovery_codes_regenerated', { count: plainCodes.length });
 
   return { success: true, statusCode: 200, recoveryCodes: plainCodes };
 }

@@ -51,11 +51,24 @@ export function downloadJSON(data: unknown, filename: string): void {
 }
 
 /**
+ * Escapes untrusted text for safe insertion into printable/exported HTML templates.
+ */
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/`/g, '&#96;');
+}
+
+/**
  * Prints an HTML document in a sandboxed, isolated hidden iframe.
- * 
+ *
  * Why this is superior:
  * - Does not trigger popup blockers (avoids window.open completely)
- * - Immune to iframe parent sandbox restrictions
+ * - Sandboxed without allow-scripts so injected markup cannot execute JS in the parent origin
  * - Isolates the document so the parent web application's dark mode,
  *   audio controls, banners, and layout never bleed onto printed paper
  * - Automatically falls back to standard window.print() if iframe is restricted
@@ -63,6 +76,7 @@ export function downloadJSON(data: unknown, filename: string): void {
 export function printIsolatedDocument(htmlContent: string): void {
   try {
     const iframe = document.createElement('iframe');
+    iframe.setAttribute('sandbox', 'allow-modals allow-same-origin');
     iframe.setAttribute('style', 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;z-index:-1;');
     iframe.setAttribute('title', 'Print Document');
     document.body.appendChild(iframe);
@@ -77,7 +91,10 @@ export function printIsolatedDocument(htmlContent: string): void {
     doc.write(htmlContent);
     doc.close();
 
+    let printed = false;
     const triggerPrint = () => {
+      if (printed) return;
+      printed = true;
       try {
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();

@@ -100,7 +100,11 @@ const OfflineExportModal = React.lazy(() => import('./components/OfflineExportMo
 const NatureMixer = React.lazy(() => import('./components/NatureMixer').then((m) => ({ default: m.NatureMixer })));
 const UnderConstructionPage = React.lazy(() => import('./components/UnderConstructionPage').then((m) => ({ default: m.UnderConstructionPage })));
 const FloatingAdminMaintenanceBar = React.lazy(() => import('./components/FloatingAdminMaintenanceBar').then((m) => ({ default: m.FloatingAdminMaintenanceBar })));
-import { AUTHORIZED_ADMIN_EMAIL, isAuthorizedAdminEmail, getActiveAdminSession } from './services/adminAuth';
+import {
+  AUTHORIZED_ADMIN_EMAIL,
+  getActiveAdminSession,
+  verifyAdminFirebaseLogin,
+} from './services/adminAuth';
 import { analytics } from './services/analytics';
 import {
   subscribeToSanctuaryAuth,
@@ -207,15 +211,7 @@ export default function App() {
     const next = !isMusicalMode;
     setIsMusicalMode(next);
     audioEngine.setMusicalMode(next);
-    if (next && !audioEngine.getIsPlaying() && !isPlaying) {
-      setIsPlaying(true);
-      setIsFadingOut(false);
-      sessionStartTimeRef.current = Date.now();
-      audioEngine.start(0.4, 0).catch((err) => {
-        console.error('AudioEngine start error:', err);
-      });
-    }
-  }, [isMusicalMode, isPlaying]);
+  }, [isMusicalMode]);
 
   const handleMusicalVolumeChange = useCallback((vol: number) => {
     setMusicalVolume(vol);
@@ -340,17 +336,46 @@ export default function App() {
     window.addEventListener('popstate', handlePopState);
     window.addEventListener('hashchange', handlePopState);
 
-    // Global listener for cross-frame or delegated safe file downloads
+    // Global listener for same-origin delegated audio file downloads
+    const ALLOWED_AUDIO_MIMES = new Set([
+      'audio/wav',
+      'audio/x-wav',
+      'audio/mpeg',
+      'audio/mp3',
+      'audio/ogg',
+      'audio/webm',
+      'audio/flac',
+    ]);
     const handleDownloadMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) {
+        return;
+      }
       if (event.data && event.data.type === 'AURA_DOWNLOAD_FILE') {
         try {
           const { buffer, fileType, fileName } = event.data;
-          const blob = new Blob([buffer], { type: fileType || 'audio/wav' });
+          if (!(buffer instanceof ArrayBuffer) && !ArrayBuffer.isView(buffer)) {
+            return;
+          }
+          const normalizedMime =
+            typeof fileType === 'string' && ALLOWED_AUDIO_MIMES.has(fileType.split(';')[0].trim().toLowerCase())
+              ? fileType.split(';')[0].trim().toLowerCase()
+              : 'audio/wav';
+          const rawName = typeof fileName === 'string' ? fileName : 'Aura432Hz-StudioAudio.wav';
+          const safeFileName =
+            rawName
+              .replace(/[/\\?%*:|"<>]/g, '-')
+              .replace(/[\x00-\x1f\x7f]/g, '')
+              .trim()
+              .slice(0, 140) || 'Aura432Hz-StudioAudio.wav';
+          const finalFileName = /\.(wav|mp3|ogg|webm|flac)$/i.test(safeFileName)
+            ? safeFileName
+            : `${safeFileName}.wav`;
+          const blob = new Blob([buffer as BlobPart], { type: normalizedMime });
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.style.display = 'none';
           a.href = url;
-          a.download = fileName || 'Aura432Hz-StudioAudio.wav';
+          a.download = finalFileName;
           document.body.appendChild(a);
           a.click();
           setTimeout(() => {
@@ -431,18 +456,9 @@ export default function App() {
     };
   }, []);
 
-  const skipNextTabScrollTopRef = useRef(false);
-
-  // Scroll to top & sync URL path ONLY when changing navigation tabs
+  // Sync URL path & reveal tabs bar when changing navigation tabs (without auto-scrolling the page)
   useEffect(() => {
     setIsTabsBarHidden(false);
-    if (skipNextTabScrollTopRef.current) {
-      skipNextTabScrollTopRef.current = false;
-    } else {
-      window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-      if (document.documentElement) document.documentElement.scrollTop = 0;
-      if (document.body) document.body.scrollTop = 0;
-    }
 
     if (isUnknownRoute) return;
 
@@ -538,10 +554,8 @@ export default function App() {
   const [shopHighlightProductId, setShopHighlightProductId] = useState<string | null>(null);
 
   const handleOpenShopProduct = (productId: string) => {
-    skipNextTabScrollTopRef.current = true;
     setShopHighlightProductId(productId);
     setActiveTab('gear');
-    window.scrollTo({ top: 380, behavior: 'smooth' });
   };
 
   // Collapsible Advanced Acoustic Settings on Sanctuary Home
@@ -679,6 +693,10 @@ export default function App() {
     setFavoritePresetIds(updated);
   };
 
+  // Passwordless Email Link callback state (only activated when URL contains oobCode & mode=signIn)
+  const [pendingEmailLinkConfirm, setPendingEmailLinkConfirm] = useState<boolean>(false);
+  const [emailLinkError, setEmailLinkError] = useState<string | null>(null);
+
   // Listen to Auth state (immediate guest from storage, deferred Firebase background listener)
   useEffect(() => {
     const unsubscribe = subscribeToSanctuaryAuth((user) => {
@@ -686,6 +704,94 @@ export default function App() {
     });
     return () => {
       unsubscribe();
+    };
+  }, []);
+
+  // Complete incoming Firebase Email Link sign-in lazily (zero Firebase JS downloaded unless link params exist)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const search = window.location.search || '';
+    if (!search.includes('oobCode=') || !search.includes('mode=signIn')) return;
+
+    let cancelled = false;
+    import('./services/firebase')
+      .then(({ completeEmailLinkSignIn }) => completeEmailLinkSignIn())
+      .then((res) => {
+        if (cancelled) return;
+        if (res.status === 'completed') {
+          setCurrentUser(res.user);
+          setPendingEmailLinkConfirm(false);
+          setEmailLinkError(null);
+          if (res.user.totalVisits <= 1) {
+            setIsWelcomeLetterModalOpen(true);
+          }
+        } else if (res.status === 'needs_email') {
+          setPendingEmailLinkConfirm(true);
+          setEmailLinkError(null);
+          setIsLoginModalOpen(true);
+        } else if (res.status === 'error') {
+          setPendingEmailLinkConfirm(false);
+          setEmailLinkError(res.error);
+          setIsLoginModalOpen(true);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setEmailLinkError(err?.message || 'Unable to verify sign-in link. Please request a fresh link.');
+        setIsLoginModalOpen(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Complete incoming Google Sign-In redirect lazily (zero Firebase JS downloaded unless redirect marker exists)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let hasPendingRedirect = false;
+    try {
+      hasPendingRedirect = Boolean(
+        sessionStorage.getItem('aura_google_redirect_pending') ||
+          localStorage.getItem('aura_google_redirect_pending')
+      );
+    } catch {}
+    if (!hasPendingRedirect) return;
+
+    let cancelled = false;
+    import('./services/firebase')
+      .then(({ completeGoogleRedirectSignIn }) => completeGoogleRedirectSignIn())
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 'completed') {
+          if (res.mode === 'admin' && res.idToken) {
+            const adminRes = await verifyAdminFirebaseLogin(res.idToken);
+            if (!cancelled) {
+              if (adminRes.success && adminRes.session) {
+                setActiveTab('admin');
+              } else {
+                setIsAdminLoginModalOpen(true);
+              }
+            }
+          } else {
+            setCurrentUser(res.user);
+            if (res.user.totalVisits <= 1) {
+              setIsWelcomeLetterModalOpen(true);
+            }
+          }
+        } else if (res.status === 'error') {
+          if (res.mode === 'admin') {
+            setIsAdminLoginModalOpen(true);
+          } else {
+            setEmailLinkError(res.error);
+            setIsLoginModalOpen(true);
+          }
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -992,11 +1098,6 @@ export default function App() {
     setTimerSecondsRemaining(totalSeconds);
     setTimerTotalSeconds(totalSeconds);
 
-    // Auto start playing if not playing
-    if (!isPlaying) {
-      handleTogglePlay();
-    }
-
     analytics.track('timer_started', { minutes });
 
     let remaining = totalSeconds;
@@ -1088,9 +1189,7 @@ export default function App() {
     BUILT_IN_MIX_PRESETS.find((p) => p.id === currentPresetId) ||
     getCustomPresets().find((p) => p.id === currentPresetId);
 
-  const isAdmin = currentUser?.role === 'admin' ||
-    isAuthorizedAdminEmail(currentUser?.email) ||
-    Boolean(getActiveAdminSession());
+  const isAdmin = Boolean(getActiveAdminSession());
   const isUnderConstructionActive = Boolean(siteContent.underConstruction?.enabled);
   const isDirectAdminUrl = typeof window !== 'undefined' && (
     window.location.pathname.toLowerCase().includes('a432hz_admin') ||
@@ -1178,6 +1277,8 @@ export default function App() {
                   brainwaveMode={brainwaveMode}
                   brainwaveModeName={currentBrainwave?.name || BRAINWAVE_MODES[brainwaveMode]?.name || 'Alpha Harmonic'}
                   activeNatureSounds={Array.isArray(natureSounds) ? natureSounds : []}
+                  isMusicalMode={isMusicalMode}
+                  musicalVolume={musicalVolume}
                   currentUser={currentUser}
                   isLoggedIn={Boolean(currentUser) || isAdmin}
                   isAdmin={isAdmin}
@@ -1189,28 +1290,34 @@ export default function App() {
               </React.Suspense>
             </ErrorBoundary>
           )}
-          <TrustAndLegalModal
-            isOpen={isLegalModalOpen}
-            onClose={() => setIsLegalModalOpen(false)}
-            initialTab={legalInitialTab}
-            onNavigateContact={() => {
-              setIsLegalModalOpen(false);
-            }}
-            onOpenCookieSettings={() => {
-              setIsLegalModalOpen(false);
-              setIsCookieSettingsOpen(true);
-            }}
-          />
-          <CookieSettingsModal
-            isOpen={isCookieSettingsOpen}
-            onClose={() => setIsCookieSettingsOpen(false)}
-            onOpenCookiePolicy={() => openLegalModal('cookies')}
-          />
-          <SocialShareModal
-            isOpen={isShareModalOpen}
-            onClose={() => setIsShareModalOpen(false)}
-            baseFreq={baseFreq}
-          />
+          {isLegalModalOpen && (
+            <TrustAndLegalModal
+              isOpen={isLegalModalOpen}
+              onClose={() => setIsLegalModalOpen(false)}
+              initialTab={legalInitialTab}
+              onNavigateContact={() => {
+                setIsLegalModalOpen(false);
+              }}
+              onOpenCookieSettings={() => {
+                setIsLegalModalOpen(false);
+                setIsCookieSettingsOpen(true);
+              }}
+            />
+          )}
+          {isCookieSettingsOpen && (
+            <CookieSettingsModal
+              isOpen={isCookieSettingsOpen}
+              onClose={() => setIsCookieSettingsOpen(false)}
+              onOpenCookiePolicy={() => openLegalModal('cookies')}
+            />
+          )}
+          {isShareModalOpen && (
+            <SocialShareModal
+              isOpen={isShareModalOpen}
+              onClose={() => setIsShareModalOpen(false)}
+              baseFreq={baseFreq}
+            />
+          )}
         </React.Suspense>
         <CookieConsentBanner
           onOpenSettings={() => setIsCookieSettingsOpen(true)}
@@ -1774,9 +1881,7 @@ export default function App() {
           </div>
           <a
             href={getCanonicalTabPath('gear')}
-            onClick={(e) =>
-              handleRouteLinkClick(e, 'gear', () => window.scrollTo({ top: 0, behavior: 'smooth' }))
-            }
+            onClick={(e) => handleRouteLinkClick(e, 'gear')}
             className="px-3 py-1 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 text-amber-300 border border-amber-400/50 hover:border-amber-300 text-xs font-bold transition-all flex items-center gap-1 active:scale-95 cursor-pointer ml-auto shrink-0 shadow-sm"
           >
             <span>{activeTab === 'gear' ? 'You are here' : 'Explore Preview'}</span>
@@ -1786,9 +1891,9 @@ export default function App() {
       </div>
 
       {/* Main Layout Area with Right AdSense Gutter (Optimized for Left-to-Right users) */}
-      <div className={`flex-1 w-full max-w-7xl mx-auto px-2 sm:px-4 pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))] py-3 md:py-6 flex justify-center items-start gap-4 lg:gap-8 ${isPlaying || activeTab !== 'player' ? 'pb-28 sm:pb-32' : 'pb-12 md:pb-8'}`}>
+      <div className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-4 pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))] py-3 md:py-6 flex justify-center items-start gap-4 lg:gap-8 pb-28 sm:pb-32">
         {/* Central Sanctuary Content */}
-        <main className={`flex-1 max-w-5xl w-full min-w-0 ${isCompactView ? 'space-y-4' : 'space-y-6'}`}>
+        <main className={`flex-1 max-w-5xl w-full min-w-0 min-h-[calc(100dvh-140px)] ${isCompactView ? 'space-y-4' : 'space-y-6'}`}>
           <h1 className="sr-only">Aura 432Hz — Harmonic Resonance &amp; Ambient Meditation Sanctuary</h1>
           {/* Offline Banner when offline */}
         {!isOnline && (
@@ -2049,6 +2154,7 @@ export default function App() {
 
                   {/* Real-time Playing & Entrainment Status Badge + Volume Guidance */}
                   <div className="mt-3 flex flex-col items-center justify-center gap-1.5 text-center">
+                    <div className="min-h-[34px] flex items-center justify-center">
                     {isPlaying ? (
                       <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs shadow-sm flex-wrap justify-center">
                         <span className="relative flex h-2 w-2">
@@ -2078,6 +2184,7 @@ export default function App() {
                         <span className="text-slate-300">{currentBrainwave.name}</span>
                       </div>
                     )}
+                    </div>
 
                     <div className="text-[11px] text-slate-300 flex items-center gap-2 flex-wrap justify-center">
                       <span>Recommended volume: <strong className="text-white">40%–60%</strong></span>
@@ -2481,11 +2588,7 @@ export default function App() {
                         onClick={() => {
                           const found = BUILT_IN_MIX_PRESETS.find((p) => p.id === presetItem.id);
                           if (found) {
-                            if (isCurrent && isPlaying) {
-                              handleTogglePlay();
-                            } else {
-                              handleApplyPreset(found, true);
-                            }
+                            handleApplyPreset(found, false);
                           }
                         }}
                         className={`p-3 rounded-2xl border text-left transition-all group cursor-pointer relative ${
@@ -2597,11 +2700,7 @@ export default function App() {
                           <div
                             key={preset.id}
                             onClick={() => {
-                              if (isCurrent && isPlaying) {
-                                handleTogglePlay();
-                              } else {
-                                handleApplyPreset(preset, true);
-                              }
+                              handleApplyPreset(preset, false);
                             }}
                             className={`p-3 rounded-2xl border text-left transition-all group cursor-pointer relative ${
                               isCurrent
@@ -2699,11 +2798,11 @@ export default function App() {
 
         {/* VIEW 2: SOUNDSCAPES & 32 SACRED PRESETS MIXER */}
         {activeTab === 'mixer' && (
-          <React.Suspense fallback={null}>
+          <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-aurora-teal border-t-transparent rounded-full animate-spin" /></div>}>
             <NatureMixer
               sounds={natureSounds}
               onSoundChange={handleNatureSoundChange}
-              onApplyPreset={(preset) => handleApplyPreset(preset, true)}
+              onApplyPreset={(preset, autoStart = false) => handleApplyPreset(preset, autoStart)}
               currentPresetId={currentPresetId}
               isVolumeNormalized={isVolumeNormalized}
               onToggleVolumeNormalized={handleToggleVolumeNormalized}
@@ -2725,11 +2824,11 @@ export default function App() {
 
         {/* VIEW 3: BREATH PACER */}
         {activeTab === 'breath' && (
-          <React.Suspense fallback={<div className="min-h-[300px] flex items-center justify-center p-12 text-slate-500"><div className="w-6 h-6 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" /></div>}>
+          <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin" /></div>}>
             <BreathPacer
               initialPattern={recommendedBreathPattern}
               tuningHz={baseFreq}
-              onApplyPreset={(preset) => handleApplyPreset(preset, true)}
+              onApplyPreset={(preset) => handleApplyPreset(preset, false)}
               activePresetId={currentPresetId}
               isPlaying={isPlaying}
               onTogglePlay={handleTogglePlay}
@@ -2739,14 +2838,14 @@ export default function App() {
 
         {/* VIEW 4: MUSICAL SOUND HARP & CHORDS */}
         {activeTab === 'musical' && (
-          <React.Suspense fallback={<div className="min-h-[300px] flex items-center justify-center p-12 text-slate-500"><div className="w-6 h-6 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" /></div>}>
+          <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" /></div>}>
             <MusicalPlayground />
           </React.Suspense>
         )}
 
         {/* VIEW 5: SPIRITUAL SANCTUARY SHOP & SACRED AUDIO GEAR */}
         {activeTab === 'gear' && (
-          <React.Suspense fallback={<div className="min-h-[300px] flex items-center justify-center p-12 text-slate-500"><div className="w-6 h-6 border-2 border-amber-400 border-t-transparent rounded-full animate-spin" /></div>}>
+          <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-amber-400 border-t-transparent rounded-full animate-spin" /></div>}>
             <SpiritualShopSection
               isAdmin={currentUser?.role === 'admin'}
               highlightProductId={shopHighlightProductId}
@@ -2756,9 +2855,9 @@ export default function App() {
 
         {/* VIEW 6: RESEARCH & SCIENTIFIC BLOG */}
         {activeTab === 'blog' && (
-          <React.Suspense fallback={<div className="min-h-[300px] flex items-center justify-center p-12 text-slate-500"><div className="w-6 h-6 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" /></div>}>
+          <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" /></div>}>
             <BlogSection
-              onSelectPreset={(preset) => handleApplyPreset(preset, true)}
+              onSelectPreset={(preset) => handleApplyPreset(preset, false)}
               isAdmin={currentUser?.role === 'admin'}
               onOpenAdminLogin={() => setIsAdminLoginModalOpen(true)}
               onNavigateToAdminEditorial={() => setActiveTab('admin')}
@@ -2768,21 +2867,21 @@ export default function App() {
 
         {/* VIEW 6: COMMUNITY HUB (GRATITUDE & TESTIMONIAL STORIES) */}
         {activeTab === 'community' && (
-          <React.Suspense fallback={<div className="min-h-[300px] flex items-center justify-center p-12 text-slate-500"><div className="w-6 h-6 border-2 border-rose-400 border-t-transparent rounded-full animate-spin" /></div>}>
+          <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-rose-400 border-t-transparent rounded-full animate-spin" /></div>}>
             <CommunityHub isAdmin={currentUser?.role === 'admin'} />
           </React.Suspense>
         )}
 
         {/* VIEW 7: CONTACT US & LIVE CHAT CONCIERGE */}
         {activeTab === 'contact' && (
-          <React.Suspense fallback={<div className="min-h-[300px] flex items-center justify-center p-12 text-slate-500"><div className="w-6 h-6 border-2 border-sky-400 border-t-transparent rounded-full animate-spin" /></div>}>
-            <ContactSection currentUser={currentUser} onApplyPreset={(preset) => handleApplyPreset(preset, true)} />
+          <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-sky-400 border-t-transparent rounded-full animate-spin" /></div>}>
+            <ContactSection currentUser={currentUser} onApplyPreset={(preset) => handleApplyPreset(preset, false)} />
           </React.Suspense>
         )}
 
         {/* VIEW 8: ADMIN CONTROL PANEL & REPORTS */}
         {activeTab === 'admin' && (
-          <React.Suspense fallback={<div className="min-h-[300px] flex items-center justify-center p-12 text-slate-500"><div className="w-6 h-6 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" /></div>}>
+          <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" /></div>}>
             <AdminDashboard
               currentUser={currentUser}
               onOpenFullscreenPreview={() => setShowAdminPreview(true)}
@@ -2803,69 +2902,78 @@ export default function App() {
       <AdSenseBanner side="right" adSlot="5647382910" />
     </div>
 
-      {/* Modals & Fullscreen Overlays (Code-split with React.Suspense) */}
+      {/* Modals & Fullscreen Overlays (Code-split & mounted strictly on demand) */}
       <React.Suspense fallback={null}>
         {/* EULA Legal & Medical Disclaimer Modal */}
-        <EulaModal
-          isOpen={isEulaModalOpen}
-          onClose={() => setIsEulaModalOpen(false)}
-        />
+        {isEulaModalOpen && (
+          <EulaModal
+            isOpen={isEulaModalOpen}
+            onClose={() => setIsEulaModalOpen(false)}
+          />
+        )}
 
         {/* Unified Sanctuary Omnisearch Modal (Soundscapes, Acoustic Layers, Products, Science & Blog) */}
-        <SanctuarySearchModal
-          isOpen={isSearchModalOpen}
-          onClose={() => setIsSearchModalOpen(false)}
-          activeNatureSounds={natureSounds}
-          isPlaying={isPlaying}
-          currentPresetId={currentPresetId}
-          baseFreq={baseFreq}
-          brainwaveMode={brainwaveMode}
-          onApplyPreset={(preset) => handleApplyPreset(preset, true)}
-          onSelectFrequency={(freq, mode) => {
-            setBaseFreq(freq);
-            if (mode) setBrainwaveMode(mode);
-          }}
-          onToggleNatureSound={handleToggleNatureSound}
-          onNatureVolumeChange={(id, vol) => handleNatureSoundChange(id, true, vol)}
-          onOpenProduct={(productId) => handleOpenShopProduct(productId)}
-          onOpenArticle={(_article) => {
-            setActiveTab('blog');
-            window.scrollTo({ top: 380, behavior: 'smooth' });
-          }}
-          onOpenSafetyModal={() => setIsSafetyModalOpen(true)}
-          onNavigateToTab={(tab) => {
-            if (tab === 'gear') {
-              setActiveTab('gear');
-            } else if (tab === 'blog') {
+        {isSearchModalOpen && (
+          <SanctuarySearchModal
+            isOpen={isSearchModalOpen}
+            onClose={() => setIsSearchModalOpen(false)}
+            activeNatureSounds={natureSounds}
+            isPlaying={isPlaying}
+            currentPresetId={currentPresetId}
+            baseFreq={baseFreq}
+            brainwaveMode={brainwaveMode}
+            onApplyPreset={(preset) => handleApplyPreset(preset, false)}
+            onSelectFrequency={(freq, mode) => {
+              setBaseFreq(freq);
+              if (mode) setBrainwaveMode(mode);
+            }}
+            onToggleNatureSound={handleToggleNatureSound}
+            onNatureVolumeChange={(id, vol) => handleNatureSoundChange(id, true, vol)}
+            onOpenProduct={(productId) => handleOpenShopProduct(productId)}
+            onOpenArticle={(_article) => {
               setActiveTab('blog');
-            } else {
-              setActiveTab('player');
-            }
-          }}
-          onTogglePlay={handleTogglePlay}
-        />
+            }}
+            onOpenSafetyModal={() => setIsSafetyModalOpen(true)}
+            onNavigateToTab={(tab) => {
+              if (tab === 'gear') {
+                setActiveTab('gear');
+              } else if (tab === 'blog') {
+                setActiveTab('blog');
+              } else {
+                setActiveTab('player');
+              }
+            }}
+            onTogglePlay={handleTogglePlay}
+          />
+        )}
 
         {/* Acoustic Safety & Original Frequency Verification Modal */}
-        <FrequencySafetyModal
-          isOpen={isSafetyModalOpen}
-          onClose={() => setIsSafetyModalOpen(false)}
-          currentFreq={baseFreq}
-        />
+        {isSafetyModalOpen && (
+          <FrequencySafetyModal
+            isOpen={isSafetyModalOpen}
+            onClose={() => setIsSafetyModalOpen(false)}
+            currentFreq={baseFreq}
+          />
+        )}
 
         {/* Audio Engine Studio Diagnostics & Regression Test Suite */}
-        <AudioRegressionTestSuite
-          isOpen={isAudioTestSuiteOpen}
-          onClose={() => setIsAudioTestSuiteOpen(false)}
-        />
+        {isAudioTestSuiteOpen && (
+          <AudioRegressionTestSuite
+            isOpen={isAudioTestSuiteOpen}
+            onClose={() => setIsAudioTestSuiteOpen(false)}
+          />
+        )}
 
         {/* Sleep Timer Modal */}
-        <SleepTimerModal
-          isOpen={isTimerModalOpen}
-          onClose={() => setIsTimerModalOpen(false)}
-          activeSecondsRemaining={timerSecondsRemaining}
-          onStartTimer={handleStartTimer}
-          onCancelTimer={handleCancelTimer}
-        />
+        {isTimerModalOpen && (
+          <SleepTimerModal
+            isOpen={isTimerModalOpen}
+            onClose={() => setIsTimerModalOpen(false)}
+            activeSecondsRemaining={timerSecondsRemaining}
+            onStartTimer={handleStartTimer}
+            onCancelTimer={handleCancelTimer}
+          />
+        )}
 
         {/* Offline Export Modal (Member-Gated for Logged-In Users & Protected Presets) */}
         {isExportModalOpen && (
@@ -2881,6 +2989,8 @@ export default function App() {
                 brainwaveMode={brainwaveMode}
                 brainwaveModeName={currentBrainwave?.name || BRAINWAVE_MODES[brainwaveMode]?.name || 'Alpha Harmonic'}
                 activeNatureSounds={Array.isArray(natureSounds) ? natureSounds : []}
+                isMusicalMode={isMusicalMode}
+                musicalVolume={musicalVolume}
                 currentUser={currentUser}
                 isLoggedIn={Boolean(currentUser) || isAdmin}
                 isAdmin={isAdmin}
@@ -2894,137 +3004,163 @@ export default function App() {
         )}
 
         {/* Social Media Share Modal */}
-        <SocialShareModal
-          isOpen={isShareModalOpen}
-          onClose={() => setIsShareModalOpen(false)}
-          baseFreq={baseFreq}
-        />
+        {isShareModalOpen && (
+          <SocialShareModal
+            isOpen={isShareModalOpen}
+            onClose={() => setIsShareModalOpen(false)}
+            baseFreq={baseFreq}
+          />
+        )}
 
         {/* 1-Click Login & User Profile Modal */}
-        <LoginModal
-          isOpen={isLoginModalOpen}
-          onClose={() => setIsLoginModalOpen(false)}
-          currentUser={currentUser}
-          onUserChange={setCurrentUser}
-          onOpenAdmin={() => {
-            setActiveTab('admin');
-            if (typeof window !== 'undefined') {
-              window.history.pushState(null, '', '/admin');
-            }
-          }}
-          onOpenWelcomeLetter={() => setIsWelcomeLetterModalOpen(true)}
-        />
+        {isLoginModalOpen && (
+          <LoginModal
+            isOpen={isLoginModalOpen}
+            onClose={() => setIsLoginModalOpen(false)}
+            currentUser={currentUser}
+            onUserChange={setCurrentUser}
+            onOpenAdmin={() => {
+              setActiveTab('admin');
+              if (typeof window !== 'undefined') {
+                window.history.pushState(null, '', '/admin');
+              }
+            }}
+            onOpenWelcomeLetter={() => setIsWelcomeLetterModalOpen(true)}
+            pendingEmailLinkConfirm={pendingEmailLinkConfirm}
+            initialEmailLinkError={emailLinkError}
+            onClearEmailLinkState={() => {
+              setPendingEmailLinkConfirm(false);
+              setEmailLinkError(null);
+            }}
+          />
+        )}
 
         {/* 2FA Protected Master Admin Login Modal (Moreed) */}
-        <AdminLoginModal
-          isOpen={isAdminLoginModalOpen}
-          onClose={() => setIsAdminLoginModalOpen(false)}
-          onSuccess={(adminUser) => {
-            if (adminUser) setCurrentUser(adminUser);
-            setIsAdminLoginModalOpen(false);
-            setShowAdminPreview(false);
-            setForceVisitorMode(false);
-            setActiveTab('admin');
-            if (typeof window !== 'undefined') {
-              window.history.pushState(null, '', '/admin');
-            }
-          }}
-        />
+        {isAdminLoginModalOpen && (
+          <AdminLoginModal
+            isOpen={isAdminLoginModalOpen}
+            onClose={() => setIsAdminLoginModalOpen(false)}
+            onSuccess={(adminUser) => {
+              if (adminUser) setCurrentUser(adminUser);
+              setIsAdminLoginModalOpen(false);
+              setShowAdminPreview(false);
+              setForceVisitorMode(false);
+              setActiveTab('admin');
+              if (typeof window !== 'undefined') {
+                window.history.pushState(null, '', '/admin');
+              }
+            }}
+          />
+        )}
 
         {/* Monthly Sanctuary Bulletin Modal */}
-        <MonthlyNewsletterModal
-          isOpen={isNewsletterModalOpen}
-          onClose={() => setIsNewsletterModalOpen(false)}
-          onApplyPreset={(preset) => {
-            handleApplyPreset(preset, true);
-          }}
-          onOpenArticle={() => setActiveTab('blog')}
-          onOpenShop={() => setActiveTab('gear')}
-        />
+        {isNewsletterModalOpen && (
+          <MonthlyNewsletterModal
+            isOpen={isNewsletterModalOpen}
+            onClose={() => setIsNewsletterModalOpen(false)}
+            onApplyPreset={(preset) => {
+              handleApplyPreset(preset, false);
+            }}
+            onOpenArticle={() => setActiveTab('blog')}
+            onOpenShop={() => setActiveTab('gear')}
+          />
+        )}
 
         {/* Member Welcome Letter Modal */}
-        <WelcomeLetterModal
-          isOpen={isWelcomeLetterModalOpen}
-          onClose={() => setIsWelcomeLetterModalOpen(false)}
-          user={currentUser}
-          onStartListening={() => {
-            if (!isPlaying) {
-              handleTogglePlay();
-            }
-          }}
-        />
+        {isWelcomeLetterModalOpen && (
+          <WelcomeLetterModal
+            isOpen={isWelcomeLetterModalOpen}
+            onClose={() => setIsWelcomeLetterModalOpen(false)}
+            user={currentUser}
+            onStartListening={() => {
+              if (!isPlaying) {
+                handleTogglePlay();
+              }
+            }}
+          />
+        )}
 
         {/* How It Works 3-Step Guided Modal */}
-        <HowItWorksModal
-          isOpen={isHowItWorksOpen}
-          onClose={() => setIsHowItWorksOpen(false)}
-          onStartListening={() => {
-            setIsHowItWorksOpen(false);
-            if (!isPlaying) {
-              handleTogglePlay();
-            }
-          }}
-        />
+        {isHowItWorksOpen && (
+          <HowItWorksModal
+            isOpen={isHowItWorksOpen}
+            onClose={() => setIsHowItWorksOpen(false)}
+            onStartListening={() => {
+              setIsHowItWorksOpen(false);
+              if (!isPlaying) {
+                handleTogglePlay();
+              }
+            }}
+          />
+        )}
 
         {/* Comprehensive Trust & Legal Center Modal */}
-        <TrustAndLegalModal
-          isOpen={isLegalModalOpen}
-          onClose={() => setIsLegalModalOpen(false)}
-          initialTab={legalInitialTab}
-          onNavigateContact={() => {
-            setIsLegalModalOpen(false);
-            setActiveTab('contact');
-          }}
-          onOpenCookieSettings={() => setIsCookieSettingsOpen(true)}
-        />
+        {isLegalModalOpen && (
+          <TrustAndLegalModal
+            isOpen={isLegalModalOpen}
+            onClose={() => setIsLegalModalOpen(false)}
+            initialTab={legalInitialTab}
+            onNavigateContact={() => {
+              setIsLegalModalOpen(false);
+              setActiveTab('contact');
+            }}
+            onOpenCookieSettings={() => setIsCookieSettingsOpen(true)}
+          />
+        )}
 
         {/* Cookie & Storage Preferences Modal (Code-split) */}
-        <CookieSettingsModal
-          isOpen={isCookieSettingsOpen}
-          onClose={() => setIsCookieSettingsOpen(false)}
-          onOpenCookiePolicy={() => openLegalModal('cookies')}
-        />
+        {isCookieSettingsOpen && (
+          <CookieSettingsModal
+            isOpen={isCookieSettingsOpen}
+            onClose={() => setIsCookieSettingsOpen(false)}
+            onOpenCookiePolicy={() => openLegalModal('cookies')}
+          />
+        )}
 
         {/* Post-Session Listening Summary Modal */}
-        <SessionSummaryModal
-          isOpen={isSummaryModalOpen}
-          onClose={() => setIsSummaryModalOpen(false)}
-          durationSeconds={sessionListenSeconds}
-          baseFreq={baseFreq}
-          brainwaveName={currentBrainwave.name}
-          activeSoundscapes={activeNatureList.map((n) => n.name)}
-          timerCompleted={wasTimerCompleted}
-          onOpenGratitude={() => {
-            setIsSummaryModalOpen(false);
-            setActiveTab('community');
-          }}
-          onOpenBreathwork={() => {
-            setIsSummaryModalOpen(false);
-            setActiveTab('breath');
-          }}
-        />
+        {isSummaryModalOpen && (
+          <SessionSummaryModal
+            isOpen={isSummaryModalOpen}
+            onClose={() => setIsSummaryModalOpen(false)}
+            durationSeconds={sessionListenSeconds}
+            baseFreq={baseFreq}
+            brainwaveName={currentBrainwave.name}
+            activeSoundscapes={activeNatureList.map((n) => n.name)}
+            timerCompleted={wasTimerCompleted}
+            onOpenGratitude={() => {
+              setIsSummaryModalOpen(false);
+              setActiveTab('community');
+            }}
+            onOpenBreathwork={() => {
+              setIsSummaryModalOpen(false);
+              setActiveTab('breath');
+            }}
+          />
+        )}
 
         {/* Fullscreen Distraction-Free Ambient Sanctuary & Visualizer */}
-        <AmbientModeView
-          isOpen={isAmbientMode}
-          onClose={() => setIsAmbientMode(false)}
-          isPlaying={isPlaying}
-          onTogglePlay={handleTogglePlay}
-          baseFreq={baseFreq}
-          onSelectBaseFreq={(freq) => setBaseFreq(freq)}
-          brainwaveMode={brainwaveMode}
-          onSelectBrainwaveMode={(mode) => setBrainwaveMode(mode)}
-          natureSounds={natureSounds}
-          onToggleNatureSound={handleToggleNatureSound}
-          masterVolume={masterVolume}
-          onChangeMasterVolume={setMasterVolume}
-          timerSecondsRemaining={timerSecondsRemaining}
-          onOpenTimerModal={() => setIsTimerModalOpen(true)}
-          isVolumeNormalized={isVolumeNormalized}
-          onToggleVolumeNormalized={() => setIsVolumeNormalized(!isVolumeNormalized)}
-          visualizerMode={visualizerMode}
-          onVisualizerModeChange={setVisualizerMode}
-        />
+        {isAmbientMode && (
+          <AmbientModeView
+            isOpen={isAmbientMode}
+            onClose={() => setIsAmbientMode(false)}
+            isPlaying={isPlaying}
+            onTogglePlay={handleTogglePlay}
+            baseFreq={baseFreq}
+            onSelectBaseFreq={(freq) => setBaseFreq(freq)}
+            brainwaveMode={brainwaveMode}
+            onSelectBrainwaveMode={(mode) => setBrainwaveMode(mode)}
+            natureSounds={natureSounds}
+            onToggleNatureSound={handleToggleNatureSound}
+            masterVolume={masterVolume}
+            onChangeMasterVolume={setMasterVolume}
+            timerSecondsRemaining={timerSecondsRemaining}
+            onOpenTimerModal={() => setIsTimerModalOpen(true)}
+            isVolumeNormalized={isVolumeNormalized}
+            onToggleVolumeNormalized={() => setIsVolumeNormalized(!isVolumeNormalized)}
+            visualizerMode={visualizerMode}
+            onVisualizerModeChange={setVisualizerMode}
+          />
+        )}
       </React.Suspense>
 
       {/* Global Persistent Bottom Audio Player Bar: Appears on all tabs and pages, and on the main page only when scrolled away from visualizer section */}
@@ -3043,7 +3179,6 @@ export default function App() {
           onOpenTimer={() => setIsTimerModalOpen(true)}
           onNavigateHome={() => {
             setActiveTab('player');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           onOpenAmbient={() => setIsAmbientMode(true)}
           isFadingOut={isFadingOut}
@@ -3054,6 +3189,7 @@ export default function App() {
           onToggleMusicalMode={handleToggleMusicalMode}
           onOpenExportAudio={() => setIsExportModalOpen(true)}
           brainwavePulseDuration={brainwavePulseDuration}
+          animateEntrance={activeTab === 'player'}
         />
       )}
 
@@ -3076,7 +3212,7 @@ export default function App() {
       )}
 
       {/* Minimized, Focused & Attractive Sanctuary Footer (Zero-Scroll Responsive Grid) */}
-      <footer className={`border-t border-slate-800/80 bg-slate-950/80 backdrop-blur-md transition-all overflow-hidden cv-auto-footer ${shouldShowBottomPlayer ? 'mb-20 sm:mb-24' : ''}`}>
+      <footer className={`border-t border-slate-800/80 bg-slate-950/80 backdrop-blur-md overflow-hidden cv-auto-footer ${shouldShowBottomPlayer ? 'mb-20 sm:mb-24' : ''}`}>
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-7 space-y-5">
           {/* Top Bar: Brand, Tagline & Sacred Social Community */}
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pb-4 border-b border-slate-800/70">

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { sanitizeExternalUrl } from '../services/safeUrl';
 import {
   Download,
   ShoppingBag,
@@ -196,6 +197,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
       if (destination === 'shop') {
         const res = await fetch('/api/fetch-product-metadata', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             ...getAdminAuthHeaders(),
@@ -228,6 +230,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
         // Blog destination
         const res = await fetch('/api/fetch-article-metadata', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             ...getAdminAuthHeaders(),
@@ -1433,9 +1436,9 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                       </div>
 
                       <a
-                        href={draft.sourceUrl}
+                        href={sanitizeExternalUrl(draft.sourceUrl, '#')}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="text-[11px] text-sky-400 hover:text-sky-300 flex items-center gap-1 font-mono truncate max-w-xs"
                       >
                         <span className="truncate">{draft.sourceUrl}</span>

@@ -2,93 +2,288 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function isAuthenticated() {
+    // =========================================================================
+    // Aura 432Hz Sanctuary — Hardened Firestore Security Rules (Round 2)
+    // =========================================================================
+    // Default posture: deny all reads and writes unless explicitly authorized.
+    // Admin access requires a verified Firebase Auth token for the authorized
+    // sanctuary owner email (never self-assigned Firestore role fields).
+
+    function isSignedIn() {
       return request.auth != null;
     }
 
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
     }
 
     function isAdmin() {
-      return isAuthenticated() && (
-        request.auth.token.email == 'moreed.raouf@gmail.com' ||
-        (exists(/databases/{database}/documents/users/$(request.auth.uid)) &&
-         get(/databases/{database}/documents/users/$(request.auth.uid)).data.email == 'moreed.raouf@gmail.com' &&
-         get(/databases/{database}/documents/users/$(request.auth.uid)).data.role == 'admin')
-      );
+      return isVerifiedEmail() && request.auth.token.email == 'moreed.raouf@gmail.com';
     }
 
-    // User profiles: allow reading directory and profile creation/updates
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9._-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalBoundedNumber(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isValidUserSelfCreate(userId) {
+      return incoming().keys().hasOnly([
+               'uid', 'email', 'displayName', 'photoURL', 'role', 'status',
+               'totalVisits', 'totalDurationSeconds', 'createdAt', 'lastLoginAt',
+               'lifetimeWavTracksDownloaded', 'lifetimeWavMinutesDownloaded', 'lastWavDownloadAt'
+             ])
+          && incoming().uid == userId
+          && incoming().role == 'user'
+          && incoming().status == 'active'
+          && isBoundedString(incoming().email, 3, 254)
+          && isBoundedString(incoming().displayName, 1, 120)
+          && isOptionalBoundedString(incoming(), 'photoURL', 1024)
+          && isBoundedString(incoming().createdAt, 10, 64)
+          && isBoundedString(incoming().lastLoginAt, 10, 64)
+          && isOptionalBoundedNumber(incoming(), 'totalVisits', 0, 1000000)
+          && isOptionalBoundedNumber(incoming(), 'totalDurationSeconds', 0, 100000000)
+          && isOptionalBoundedNumber(incoming(), 'lifetimeWavTracksDownloaded', 0, 5)
+          && isOptionalBoundedNumber(incoming(), 'lifetimeWavMinutesDownloaded', 0, 50)
+          && isOptionalBoundedString(incoming(), 'lastWavDownloadAt', 64);
+    }
+
+    function isValidUserSelfUpdate(userId) {
+      return incoming().keys().hasOnly([
+               'uid', 'email', 'displayName', 'photoURL', 'role', 'permissions', 'status',
+               'totalVisits', 'totalDurationSeconds', 'createdAt', 'lastLoginAt', 'isGuest',
+               'lifetimeWavTracksDownloaded', 'lifetimeWavMinutesDownloaded', 'lastWavDownloadAt'
+             ])
+          && incoming().uid == existing().uid
+          && incoming().uid == userId
+          && incoming().role == existing().role
+          && (!('permissions' in incoming()) || ('permissions' in existing() && incoming().permissions == existing().permissions))
+          && incoming().status == existing().status
+          && incoming().createdAt == existing().createdAt
+          && (!('isGuest' in incoming()) || incoming().isGuest is bool)
+          && isBoundedString(incoming().email, 3, 254)
+          && isBoundedString(incoming().displayName, 1, 120)
+          && isOptionalBoundedString(incoming(), 'photoURL', 1024)
+          && isBoundedString(incoming().lastLoginAt, 10, 64)
+          && isOptionalBoundedNumber(incoming(), 'totalVisits', 0, 1000000)
+          && isOptionalBoundedNumber(incoming(), 'totalDurationSeconds', 0, 100000000)
+          && isOptionalBoundedNumber(incoming(), 'lifetimeWavTracksDownloaded', 0, 5)
+          && isOptionalBoundedNumber(incoming(), 'lifetimeWavMinutesDownloaded', 0, 50)
+          && isOptionalBoundedString(incoming(), 'lastWavDownloadAt', 64);
+    }
+
+    function isValidVisitLog() {
+      return incoming().keys().hasOnly([
+               'userId', 'userName', 'userEmail', 'role', 'action', 'feature',
+               'frequencyHz', 'brainwaveMode', 'durationSeconds', 'timestamp', 'userAgent'
+             ])
+          && isBoundedString(incoming().userId, 1, 128)
+          && isBoundedString(incoming().userName, 1, 120)
+          && isOptionalBoundedString(incoming(), 'userEmail', 254)
+          && isOptionalBoundedString(incoming(), 'role', 32)
+          && isBoundedString(incoming().action, 1, 80)
+          && isBoundedString(incoming().feature, 1, 80)
+          && isOptionalBoundedNumber(incoming(), 'frequencyHz', 0, 25000)
+          && isOptionalBoundedString(incoming(), 'brainwaveMode', 64)
+          && isOptionalBoundedNumber(incoming(), 'durationSeconds', 0, 86400)
+          && isBoundedString(incoming().timestamp, 10, 64)
+          && isOptionalBoundedString(incoming(), 'userAgent', 512);
+    }
+
+    function isValidContactMessage() {
+      return incoming().keys().hasOnly([
+               'name', 'email', 'subject', 'category', 'message',
+               'status', 'createdAt', 'userId'
+             ])
+          && isBoundedString(incoming().name, 1, 120)
+          && isBoundedString(incoming().email, 3, 254)
+          && isBoundedString(incoming().subject, 1, 200)
+          && isOptionalBoundedString(incoming(), 'category', 64)
+          && isBoundedString(incoming().message, 1, 5000)
+          && incoming().status == 'new'
+          && isBoundedString(incoming().createdAt, 10, 64)
+          && isOptionalBoundedString(incoming(), 'userId', 128);
+    }
+
+    function isValidChatMessage() {
+      return incoming().keys().hasOnly([
+               'channelId', 'senderId', 'senderName', 'senderRole',
+               'text', 'timestamp', 'suggestedPresetId'
+             ])
+          && isBoundedString(incoming().channelId, 1, 128)
+          && isBoundedString(incoming().senderId, 1, 128)
+          && isBoundedString(incoming().senderName, 1, 120)
+          && (incoming().senderRole in ['user', 'concierge'] || (isAdmin() && incoming().senderRole == 'agent'))
+          && isBoundedString(incoming().text, 1, 2000)
+          && isBoundedString(incoming().timestamp, 10, 64)
+          && isOptionalBoundedString(incoming(), 'suggestedPresetId', 128);
+    }
+
+    function isValidWelcomeEmail() {
+      return incoming().keys().hasOnly([
+               'id', 'recipientUid', 'recipientEmail', 'recipientName',
+               'subject', 'textContent', 'htmlContent', 'status', 'sentAt'
+             ])
+          && incoming().recipientUid == request.auth.uid
+          && isOptionalBoundedString(incoming(), 'id', 128)
+          && isBoundedString(incoming().recipientEmail, 3, 254)
+          && isOptionalBoundedString(incoming(), 'recipientName', 120)
+          && isBoundedString(incoming().subject, 1, 200)
+          && isOptionalBoundedString(incoming(), 'textContent', 16000)
+          && isOptionalBoundedString(incoming(), 'htmlContent', 32000)
+          && incoming().status in ['sent', 'delivered']
+          && isBoundedString(incoming().sentAt, 10, 64);
+    }
+
+    function isValidNewsletterSubscriber() {
+      return incoming().keys().hasOnly([
+               'id', 'email', 'name', 'status', 'subscribedAt', 'source'
+             ])
+          && isOptionalBoundedString(incoming(), 'id', 256)
+          && isBoundedString(incoming().email, 3, 254)
+          && isOptionalBoundedString(incoming(), 'name', 120)
+          && incoming().status == 'subscribed'
+          && isBoundedString(incoming().subscribedAt, 10, 64)
+          && isOptionalBoundedString(incoming(), 'source', 64);
+    }
+
+    function isValidConstructionSubscriber() {
+      return incoming().keys().hasOnly([
+               'id', 'email', 'name', 'timestamp', 'createdAt', 'subscribedAt', 'source', 'userAgent'
+             ])
+          && isOptionalBoundedString(incoming(), 'id', 256)
+          && isBoundedString(incoming().email, 3, 254)
+          && isOptionalBoundedString(incoming(), 'name', 120)
+          && isOptionalBoundedString(incoming(), 'timestamp', 64)
+          && isOptionalBoundedString(incoming(), 'createdAt', 64)
+          && isOptionalBoundedString(incoming(), 'subscribedAt', 64)
+          && isOptionalBoundedString(incoming(), 'source', 64)
+          && isOptionalBoundedString(incoming(), 'userAgent', 512);
+    }
+
+    // -------------------------------------------------------------------------
+    // User Profiles: strict owner-only read/write, no self role escalation
+    // -------------------------------------------------------------------------
     match /users/{userId} {
-      allow read: if true;
-      allow create, update: if true;
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && (isAdmin() || (isOwner(userId) && isValidUserSelfCreate(userId)));
+      allow update: if isValidId(userId) && (isAdmin() || (isOwner(userId) && isValidUserSelfUpdate(userId)));
       allow delete: if isAdmin();
     }
 
-    // Visit and usage event logs: allow audit trail reads and logging from any visitor
+    // -------------------------------------------------------------------------
+    // Visit & Usage Event Logs: append-only public telemetry, admin-only audit
+    // -------------------------------------------------------------------------
     match /visit_logs/{logId} {
-      allow read: if true;
-      allow create: if true;
+      allow create: if isValidVisitLog();
+      allow read, delete: if isAdmin();
       allow update: if false;
-      allow delete: if isAdmin();
     }
 
-    // System configuration settings
+    // -------------------------------------------------------------------------
+    // System Settings: public may read published site_content only;
+    // admin_auth, ga4_config, and all writes are strictly admin-only.
+    // -------------------------------------------------------------------------
     match /system_settings/{settingId} {
-      allow read, write: if true;
+      allow get: if settingId == 'site_content' || isAdmin();
+      allow list, write: if isAdmin();
     }
 
-    // Contact Us inquiries: allow anyone to create/send; admins can read & manage
+    // -------------------------------------------------------------------------
+    // Staged Content Drafts: strictly admin-only
+    // -------------------------------------------------------------------------
+    match /staged_content_drafts/{draftId} {
+      allow read, write: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Contact Inquiries: public create (bounded), admin-only inbox read/manage
+    // -------------------------------------------------------------------------
     match /contact_messages/{messageId} {
-      allow create: if true;
-      allow read: if true;
-      allow update, delete: if isAdmin();
+      allow create: if isValidContactMessage();
+      allow read, update, delete: if isAdmin();
     }
 
-    // Live Sanctuary Chat: allow participants to read & send messages
+    // -------------------------------------------------------------------------
+    // Live Sanctuary Chat: bounded message create; read restricted to channel
+    // owner (authenticated UID) or administrator.
+    // -------------------------------------------------------------------------
     match /chat_messages/{messageId} {
-      allow read, create: if true;
+      allow create: if isValidChatMessage();
+      allow read: if isAdmin() || (isSignedIn() && existing().channelId == request.auth.uid);
       allow update, delete: if isAdmin();
     }
 
-    // Welcome Emails delivered to new registered users
+    // -------------------------------------------------------------------------
+    // Welcome Emails: owner-scoped create/read, admin-only directory & manage
+    // -------------------------------------------------------------------------
     match /welcome_emails/{emailId} {
-      allow read: if true;
-      allow create: if true;
+      allow create: if isAdmin() || (isSignedIn() && isValidWelcomeEmail());
+      allow read: if isAdmin() || (isSignedIn() && existing().recipientUid == request.auth.uid);
       allow update, delete: if isAdmin();
     }
 
-    // Monthly Sanctuary Newsletter Subscribers
+    // -------------------------------------------------------------------------
+    // Newsletter & Construction Waitlist Subscribers: public create only,
+    // admin-only directory read/update/delete (prevents email harvesting).
+    // -------------------------------------------------------------------------
     match /newsletter_subscribers/{subscriberId} {
-      allow read: if true;
-      allow create, update: if true;
-      allow delete: if isAdmin();
+      allow create: if isValidNewsletterSubscriber();
+      allow read, update, delete: if isAdmin();
     }
 
-    // Construction waitlist subscribers
     match /construction_subscribers/{subscriberId} {
-      allow read: if true;
-      allow create, update: if true;
-      allow delete: if isAdmin();
+      allow create: if isValidConstructionSubscriber();
+      allow read, update, delete: if isAdmin();
     }
 
-    // Monthly Sanctuary Newsletters (Bulletins with updates, presets, products, articles)
+    // -------------------------------------------------------------------------
+    // Published Monthly Sanctuary Bulletins: public read, admin-only publish
+    // -------------------------------------------------------------------------
     match /monthly_newsletters/{newsletterId} {
       allow read: if true;
       allow write: if isAdmin();
     }
 
-    // Commission-based Earnings (affiliate gear, partner referrals, custom client commissions)
+    // -------------------------------------------------------------------------
+    // Private Financial Ledgers: strictly admin-only
+    // -------------------------------------------------------------------------
     match /commission_earnings/{earningId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow read, write: if isAdmin();
     }
 
-    // Operating Expenses (ads, hosting, domain fees, software, subscriptions)
     match /operating_expenses/{expenseId} {
-      allow read: if true;
-      allow write: if isAdmin();
+      allow read, write: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Default Deny Catch-All
+    // -------------------------------------------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

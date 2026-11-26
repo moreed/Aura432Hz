@@ -401,7 +401,7 @@ export default {
               Update Domain Registrar Nameservers
             </div>
             <p className="text-slate-300 leading-relaxed text-[11px]">
-              When moving from <span className="font-mono text-slate-400">moreed.raouf@gmail.com</span> to <span className="font-mono text-amber-300">Aura432Hz</span>, Cloudflare generates two NEW nameservers. Update your domain registrar (e.g., Namecheap or GoDaddy) to these nameservers so the domain becomes active in the new account.
+              When moving from <span className="font-mono text-slate-400">your previous Cloudflare account</span> to <span className="font-mono text-amber-300">Aura432Hz</span>, Cloudflare generates two NEW nameservers. Update your domain registrar (e.g., Namecheap or GoDaddy) to these nameservers so the domain becomes active in the new account.
             </p>
           </div>
 

@@ -743,14 +743,8 @@ class AudioEngine {
     this.stopToneNodes();
     this.stopAllNatureSounds();
     this.stopAmbientChords();
-    if (this.isMusicalModeEnabled) {
-      this.isMusicalModeEnabled = false;
-      this.musicalModeListeners.forEach((cb) => {
-        try {
-          cb(false);
-        } catch {}
-      });
-    }
+    // Preserve this.isMusicalModeEnabled across pause/stop (just like staged nature layers)
+    // so pausing before export or resuming playback keeps Musical Mode enabled.
 
     if (this.fadeInterval) {
       clearInterval(this.fadeInterval);
@@ -1829,7 +1823,9 @@ class AudioEngine {
       } catch {}
     });
     if (enabled) {
-      if (!this.isChordsPlaying) {
+      // Only start ambient chords immediately if main playback is already active;
+      // otherwise wait until the user explicitly presses Play.
+      if (this.isPlaying && !this.isChordsPlaying) {
         this.startAmbientChords();
       }
     } else {
@@ -3200,6 +3196,9 @@ class AudioEngine {
   // PROCEDURAL NATURE SOUND SYNTHESIS
   public updateNatureSound(id: string, enabled: boolean, volume: number, fadeDurationSeconds: number = 3.5) {
     this.stagedNatureLevels[id] = enabled ? volume : 0;
+    if (!this.isPlaying) {
+      return;
+    }
     if (!this.ctx || !this.masterGain) {
       this.initContext();
       return;
@@ -4139,16 +4138,1608 @@ class AudioEngine {
     this.setMasterVolume(this.masterVol);
   }
 
+  // =========================================================================
+  // OFFLINE SYNTHESIS HELPERS (Shared Buffers, All 18 Layers & Musical Mode)
+  // =========================================================================
+
+  private createSeamlessPinkNoiseBuffer(ctx: BaseAudioContext, durationSec: number): AudioBuffer {
+    const sampleRate = ctx.sampleRate;
+    const len = Math.max(128, Math.floor(sampleRate * durationSec));
+    const fadeLen = Math.min(Math.floor(sampleRate * 0.1), Math.floor(len / 4));
+    const totalGen = len + fadeLen;
+    const raw = new Float32Array(totalGen);
+
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+    for (let i = 0; i < totalGen; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      raw[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+      b6 = white * 0.115926;
+    }
+
+    const buffer = ctx.createBuffer(1, len, sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      if (i < fadeLen) {
+        const theta = (i / fadeLen) * (Math.PI / 2);
+        data[i] = raw[i] * Math.sin(theta) + raw[len + i] * Math.cos(theta);
+      } else {
+        data[i] = raw[i];
+      }
+    }
+    return buffer;
+  }
+
+  private createSeamlessBrownNoiseBuffer(ctx: BaseAudioContext, durationSec: number): AudioBuffer {
+    const sampleRate = ctx.sampleRate;
+    const len = Math.max(128, Math.floor(sampleRate * durationSec));
+    const fadeLen = Math.min(Math.floor(sampleRate * 0.1), Math.floor(len / 4));
+    const totalGen = len + fadeLen;
+    const raw = new Float32Array(totalGen);
+
+    let lastOut = 0;
+    let sum = 0;
+    for (let i = 0; i < totalGen; i++) {
+      const white = Math.random() * 2 - 1;
+      lastOut = (lastOut + 0.02 * white) / 1.02;
+      raw[i] = lastOut * 3.5;
+      sum += raw[i];
+    }
+    const mean = sum / totalGen;
+    for (let i = 0; i < totalGen; i++) {
+      raw[i] = Math.max(-1, Math.min(1, raw[i] - mean));
+    }
+
+    const buffer = ctx.createBuffer(1, len, sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      if (i < fadeLen) {
+        const theta = (i / fadeLen) * (Math.PI / 2);
+        data[i] = raw[i] * Math.sin(theta) + raw[len + i] * Math.cos(theta);
+      } else {
+        data[i] = raw[i];
+      }
+    }
+    return buffer;
+  }
+
+  private createRaindropTextureBuffer(ctx: BaseAudioContext, durationSec: number): AudioBuffer {
+    const sampleRate = ctx.sampleRate;
+    const len = Math.max(512, Math.floor(sampleRate * durationSec));
+    const buffer = ctx.createBuffer(2, len, sampleRate);
+    const chL = buffer.getChannelData(0);
+    const chR = buffer.getChannelData(1);
+
+    const dropCount = Math.max(6, Math.round(durationSec * 8.5));
+    for (let d = 0; d < dropCount; d++) {
+      const startSample = Math.floor(Math.random() * len);
+      const dropDur = 0.032 + Math.random() * 0.014;
+      const dropSamples = Math.max(64, Math.floor(dropDur * sampleRate));
+      const f0 = 2200 + Math.random() * 2800;
+      const f1 = f0 * 0.4;
+      const amp = 0.075 + Math.random() * 0.075;
+      const pan = Math.random() * 2 - 1;
+      const gL = Math.cos(((pan + 1) * Math.PI) / 4);
+      const gR = Math.sin(((pan + 1) * Math.PI) / 4);
+
+      let phase = 0;
+      for (let i = 0; i < dropSamples; i++) {
+        const progress = i / dropSamples;
+        const freq = f0 * Math.pow(f1 / f0, progress);
+        phase += (2 * Math.PI * freq) / sampleRate;
+        const attack = Math.min(1, i / (0.003 * sampleRate));
+        const decay = Math.exp(-progress * 6.5);
+        const sample = Math.sin(phase) * amp * attack * decay;
+        const idx = (startSample + i) % len;
+        chL[idx] += sample * gL;
+        chR[idx] += sample * gR;
+      }
+    }
+    return buffer;
+  }
+
+  private createFireCrackleTextureBuffer(ctx: BaseAudioContext, durationSec: number): AudioBuffer {
+    const sampleRate = ctx.sampleRate;
+    const len = Math.max(512, Math.floor(sampleRate * durationSec));
+    const buffer = ctx.createBuffer(2, len, sampleRate);
+    const chL = buffer.getChannelData(0);
+    const chR = buffer.getChannelData(1);
+
+    const popCount = Math.max(6, Math.round(durationSec * 7.5));
+    for (let p = 0; p < popCount; p++) {
+      const startSample = Math.floor(Math.random() * len);
+      const popLen = Math.min(480, Math.floor(sampleRate * 0.011));
+      const amp = 0.14 + Math.random() * 0.14;
+      const centerFreq = 1800 + Math.random() * 1600;
+      const pan = (Math.random() * 2 - 1) * 0.7;
+      const gL = Math.cos(((pan + 1) * Math.PI) / 4);
+      const gR = Math.sin(((pan + 1) * Math.PI) / 4);
+
+      // Simple resonant decay impulse mimicking bandpassed cedar spark pop
+      let y1 = 0;
+      let y2 = 0;
+      const w0 = (2 * Math.PI * centerFreq) / sampleRate;
+      const r = 0.88;
+      const c1 = 2 * r * Math.cos(w0);
+      const c2 = -(r * r);
+      for (let i = 0; i < popLen; i++) {
+        const x = (Math.random() * 2 - 1) * Math.exp(-i / 52);
+        const y = x * 0.25 + c1 * y1 + c2 * y2;
+        y2 = y1;
+        y1 = y;
+        const sample = Math.max(-1, Math.min(1, y * amp));
+        const idx = (startSample + i) % len;
+        chL[idx] += sample * gL;
+        chR[idx] += sample * gR;
+      }
+    }
+    return buffer;
+  }
+
+  private scheduleOfflineOcarinaNote(
+    ctx: BaseAudioContext,
+    startT: number,
+    maxEndT: number,
+    freq: number,
+    durationSec: number,
+    targetNode: AudioNode,
+    volume: number,
+    pan: number,
+    sharedPinkBuf: AudioBuffer
+  ) {
+    const dur = Math.min(durationSec, maxEndT - startT);
+    if (dur <= 0.06) return;
+    const safeFreq = Math.min(1150, Math.max(180, freq));
+
+    const noteGain = ctx.createGain();
+    const atkEnd = startT + Math.min(0.085, dur * 0.35);
+    const susEnd = startT + Math.max(Math.min(0.15, dur * 0.4), dur * 0.55);
+    noteGain.gain.setValueAtTime(0.0001, startT);
+    noteGain.gain.linearRampToValueAtTime(volume, atkEnd);
+    if (susEnd > atkEnd && susEnd < startT + dur) {
+      noteGain.gain.setValueAtTime(volume * 0.92, susEnd);
+    }
+    noteGain.gain.exponentialRampToValueAtTime(0.0001, startT + dur);
+
+    const clayFilter = ctx.createBiquadFilter();
+    clayFilter.type = 'lowpass';
+    clayFilter.frequency.setValueAtTime(Math.min(1800, safeFreq * 2.8), startT);
+    clayFilter.Q.setValueAtTime(0.8, startT);
+
+    if (ctx.createStereoPanner) {
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, pan)), startT);
+      clayFilter.connect(noteGain);
+      noteGain.connect(panner);
+      panner.connect(targetNode);
+    } else {
+      clayFilter.connect(noteGain);
+      noteGain.connect(targetNode);
+    }
+
+    const mainOsc = ctx.createOscillator();
+    mainOsc.type = 'sine';
+    mainOsc.frequency.setValueAtTime(safeFreq * 0.985, startT);
+    mainOsc.frequency.exponentialRampToValueAtTime(safeFreq, startT + Math.min(0.06, dur * 0.3));
+
+    const overtoneOsc = ctx.createOscillator();
+    overtoneOsc.type = 'sine';
+    overtoneOsc.frequency.setValueAtTime(safeFreq * 2, startT);
+    const overtoneGain = ctx.createGain();
+    overtoneGain.gain.setValueAtTime(0.075, startT);
+
+    const vibLfo = ctx.createOscillator();
+    vibLfo.type = 'sine';
+    vibLfo.frequency.setValueAtTime(4.2, startT);
+    const vibDepth = ctx.createGain();
+    vibDepth.gain.setValueAtTime(0.01, startT);
+    vibDepth.gain.linearRampToValueAtTime(safeFreq * 0.006, startT + Math.min(0.35, dur * 0.6));
+    vibLfo.connect(vibDepth);
+    vibDepth.connect(mainOsc.frequency);
+
+    const puffDur = Math.min(0.13, dur);
+    const puffSrc = ctx.createBufferSource();
+    puffSrc.buffer = sharedPinkBuf;
+    puffSrc.loop = true;
+    const puffFilter = ctx.createBiquadFilter();
+    puffFilter.type = 'bandpass';
+    puffFilter.frequency.setValueAtTime(Math.min(2000, safeFreq * 1.4), startT);
+    puffFilter.Q.setValueAtTime(2.6, startT);
+    const puffGain = ctx.createGain();
+    puffGain.gain.setValueAtTime(0.0001, startT);
+    puffGain.gain.linearRampToValueAtTime(0.06, startT + Math.min(0.025, puffDur * 0.4));
+    puffGain.gain.exponentialRampToValueAtTime(0.0001, startT + puffDur);
+
+    mainOsc.connect(clayFilter);
+    overtoneOsc.connect(overtoneGain);
+    overtoneGain.connect(clayFilter);
+    puffSrc.connect(puffFilter);
+    puffFilter.connect(puffGain);
+    puffGain.connect(clayFilter);
+
+    const stopAt = Math.min(maxEndT, startT + dur + 0.05);
+    mainOsc.start(startT);
+    overtoneOsc.start(startT);
+    vibLfo.start(startT);
+    puffSrc.start(startT, (startT * 0.37) % Math.max(0.1, sharedPinkBuf.duration - 0.1));
+
+    mainOsc.stop(stopAt);
+    overtoneOsc.stop(stopAt);
+    vibLfo.stop(stopAt);
+    puffSrc.stop(Math.min(maxEndT, startT + puffDur + 0.02));
+  }
+
+  private scheduleOfflineBassNativeFluteNote(
+    ctx: BaseAudioContext,
+    startT: number,
+    maxEndT: number,
+    freq: number,
+    durationSec: number,
+    targetNode: AudioNode,
+    volume: number,
+    pan: number,
+    withScoop: boolean,
+    sharedPinkBuf: AudioBuffer
+  ) {
+    const dur = Math.min(durationSec, maxEndT - startT);
+    if (dur <= 0.08) return;
+    const safeFreq = Math.min(520, Math.max(96, freq));
+
+    const noteGain = ctx.createGain();
+    const atkEnd = startT + Math.min(0.22, dur * 0.35);
+    const susEnd = startT + Math.max(Math.min(0.35, dur * 0.45), dur * 0.6);
+    noteGain.gain.setValueAtTime(0.0001, startT);
+    noteGain.gain.linearRampToValueAtTime(volume, atkEnd);
+    if (susEnd > atkEnd && susEnd < startT + dur) {
+      noteGain.gain.setValueAtTime(volume * 0.88, susEnd);
+    }
+    noteGain.gain.exponentialRampToValueAtTime(0.0001, startT + dur);
+
+    const cedarFilter = ctx.createBiquadFilter();
+    cedarFilter.type = 'lowpass';
+    cedarFilter.frequency.setValueAtTime(Math.min(1150, safeFreq * 4.2), startT);
+    cedarFilter.Q.setValueAtTime(1.3, startT);
+
+    if (ctx.createStereoPanner) {
+      const panner = ctx.createStereoPanner();
+      panner.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, pan)), startT);
+      cedarFilter.connect(noteGain);
+      noteGain.connect(panner);
+      panner.connect(targetNode);
+    } else {
+      cedarFilter.connect(noteGain);
+      noteGain.connect(targetNode);
+    }
+
+    const scoopDur = Math.min(0.085, dur * 0.3);
+    const oscFund = ctx.createOscillator();
+    oscFund.type = 'sine';
+    if (withScoop) {
+      oscFund.frequency.setValueAtTime(safeFreq * 0.92, startT);
+      oscFund.frequency.exponentialRampToValueAtTime(safeFreq, startT + scoopDur);
+    } else {
+      oscFund.frequency.setValueAtTime(safeFreq, startT);
+    }
+
+    const oscWood2 = ctx.createOscillator();
+    oscWood2.type = 'triangle';
+    if (withScoop) {
+      oscWood2.frequency.setValueAtTime(safeFreq * 2 * 0.92, startT);
+      oscWood2.frequency.exponentialRampToValueAtTime(safeFreq * 2, startT + scoopDur);
+    } else {
+      oscWood2.frequency.setValueAtTime(safeFreq * 2, startT);
+    }
+    const wood2Gain = ctx.createGain();
+    wood2Gain.gain.setValueAtTime(0.18, startT);
+
+    const oscWood3 = ctx.createOscillator();
+    oscWood3.type = 'sine';
+    oscWood3.frequency.setValueAtTime(safeFreq * 3, startT);
+    const wood3Gain = ctx.createGain();
+    wood3Gain.gain.setValueAtTime(0.045, startT);
+
+    const vibLfo = ctx.createOscillator();
+    vibLfo.type = 'sine';
+    vibLfo.frequency.setValueAtTime(3.4, startT);
+    const vibDepth = ctx.createGain();
+    vibDepth.gain.setValueAtTime(0.01, startT);
+    vibDepth.gain.linearRampToValueAtTime(safeFreq * 0.0085, startT + Math.min(0.5, dur * 0.6));
+    vibLfo.connect(vibDepth);
+    vibDepth.connect(oscFund.frequency);
+
+    const airSrc = ctx.createBufferSource();
+    airSrc.buffer = sharedPinkBuf;
+    airSrc.loop = true;
+    const airFilter = ctx.createBiquadFilter();
+    airFilter.type = 'bandpass';
+    airFilter.frequency.setValueAtTime(Math.min(950, safeFreq * 3.1), startT);
+    airFilter.Q.setValueAtTime(1.6, startT);
+    const airGain = ctx.createGain();
+    airGain.gain.setValueAtTime(0.0001, startT);
+    airGain.gain.linearRampToValueAtTime(0.095, startT + Math.min(0.18, dur * 0.35));
+    airGain.gain.exponentialRampToValueAtTime(0.018, startT + dur);
+
+    oscFund.connect(cedarFilter);
+    oscWood2.connect(wood2Gain);
+    wood2Gain.connect(cedarFilter);
+    oscWood3.connect(wood3Gain);
+    wood3Gain.connect(cedarFilter);
+    airSrc.connect(airFilter);
+    airFilter.connect(airGain);
+    airGain.connect(cedarFilter);
+
+    const stopAt = Math.min(maxEndT, startT + dur + 0.06);
+    oscFund.start(startT);
+    oscWood2.start(startT);
+    oscWood3.start(startT);
+    vibLfo.start(startT);
+    airSrc.start(startT, (startT * 0.53) % Math.max(0.1, sharedPinkBuf.duration - 0.1));
+
+    oscFund.stop(stopAt);
+    oscWood2.stop(stopAt);
+    oscWood3.stop(stopAt);
+    vibLfo.stop(stopAt);
+    airSrc.stop(stopAt);
+  }
+
+  private scheduleOfflineHuacaNote(
+    ctx: BaseAudioContext,
+    startT: number,
+    maxEndT: number,
+    melodyFreq: number,
+    droneFreq: number | null,
+    durationSec: number,
+    targetNode: AudioNode,
+    volume: number,
+    pan: number,
+    sharedPinkBuf: AudioBuffer
+  ) {
+    const dur = Math.min(durationSec, maxEndT - startT);
+    if (dur <= 0.08) return;
+    const safeMelody = Math.min(920, Math.max(140, melodyFreq));
+    const safeDrone = droneFreq ? Math.min(460, Math.max(96, droneFreq)) : null;
+
+    const createChamber = (freq: number, voiceGainAmt: number, voicePan: number, isDrone: boolean) => {
+      const gain = ctx.createGain();
+      const attack = Math.min(isDrone ? 0.34 : 0.16, dur * 0.35);
+      const susEnd = startT + Math.max(attack + 0.05, dur * 0.58);
+      gain.gain.setValueAtTime(0.0001, startT);
+      gain.gain.linearRampToValueAtTime(voiceGainAmt, startT + attack);
+      if (susEnd > startT + attack && susEnd < startT + dur) {
+        gain.gain.setValueAtTime(voiceGainAmt * 0.9, susEnd);
+      }
+      gain.gain.exponentialRampToValueAtTime(0.0001, startT + dur);
+
+      const clayBand = ctx.createBiquadFilter();
+      clayBand.type = 'lowpass';
+      clayBand.frequency.setValueAtTime(Math.min(1320, freq * (isDrone ? 2.4 : 2.9)), startT);
+      clayBand.Q.setValueAtTime(isDrone ? 1.5 : 1.2, startT);
+
+      if (ctx.createStereoPanner) {
+        const panner = ctx.createStereoPanner();
+        panner.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, voicePan)), startT);
+        clayBand.connect(gain);
+        gain.connect(panner);
+        panner.connect(targetNode);
+      } else {
+        clayBand.connect(gain);
+        gain.connect(targetNode);
+      }
+
+      const oscMain = ctx.createOscillator();
+      oscMain.type = 'sine';
+      if (!isDrone) {
+        oscMain.frequency.setValueAtTime(freq * 0.955, startT);
+        oscMain.frequency.exponentialRampToValueAtTime(freq, startT + Math.min(0.095, dur * 0.3));
+      } else {
+        oscMain.frequency.setValueAtTime(freq, startT);
+      }
+
+      const oscWarm = ctx.createOscillator();
+      oscWarm.type = 'triangle';
+      oscWarm.frequency.setValueAtTime(freq * 2, startT);
+      const warmGain = ctx.createGain();
+      warmGain.gain.setValueAtTime(isDrone ? 0.11 : 0.085, startT);
+
+      const vib = ctx.createOscillator();
+      vib.type = 'sine';
+      vib.frequency.setValueAtTime(isDrone ? 2.9 : 3.9, startT);
+      const vibDepth = ctx.createGain();
+      vibDepth.gain.setValueAtTime(0.01, startT);
+      vibDepth.gain.linearRampToValueAtTime(freq * (isDrone ? 0.003 : 0.0065), startT + Math.min(0.42, dur * 0.6));
+      vib.connect(vibDepth);
+      vibDepth.connect(oscMain.frequency);
+
+      const airSrc = ctx.createBufferSource();
+      airSrc.buffer = sharedPinkBuf;
+      airSrc.loop = true;
+      const airFilter = ctx.createBiquadFilter();
+      airFilter.type = 'bandpass';
+      airFilter.frequency.setValueAtTime(Math.min(1400, freq * 2.1), startT);
+      airFilter.Q.setValueAtTime(2.0, startT);
+      const airGain = ctx.createGain();
+      airGain.gain.setValueAtTime(0.0001, startT);
+      airGain.gain.linearRampToValueAtTime(isDrone ? 0.04 : 0.065, startT + Math.min(0.12, dur * 0.35));
+      airGain.gain.exponentialRampToValueAtTime(0.01, startT + dur);
+
+      oscMain.connect(clayBand);
+      oscWarm.connect(warmGain);
+      warmGain.connect(clayBand);
+      airSrc.connect(airFilter);
+      airFilter.connect(airGain);
+      airGain.connect(clayBand);
+
+      const stopAt = Math.min(maxEndT, startT + dur + 0.05);
+      oscMain.start(startT);
+      oscWarm.start(startT);
+      vib.start(startT);
+      airSrc.start(startT, (startT * 0.71) % Math.max(0.1, sharedPinkBuf.duration - 0.1));
+
+      oscMain.stop(stopAt);
+      oscWarm.stop(stopAt);
+      vib.stop(stopAt);
+      airSrc.stop(stopAt);
+    };
+
+    createChamber(safeMelody, volume * 0.72, pan, false);
+    if (safeDrone !== null) {
+      createChamber(safeDrone, volume * 0.48, -pan * 0.75, true);
+    }
+  }
+
+  private scheduleOfflineOcarinaPhrase(
+    ctx: BaseAudioContext,
+    phraseStartT: number,
+    maxEndT: number,
+    baseFreq: number,
+    mode: BrainwaveMode,
+    targetNode: AudioNode,
+    gainScale: number,
+    sharedPinkBuf: AudioBuffer,
+    phraseIdx: number
+  ) {
+    const profile = this.getWaveMusicProfile(mode);
+    const tempoScale = profile.tempoScale;
+    let root = Number.isFinite(baseFreq) && baseFreq > 0 ? baseFreq : 432;
+    while (root > 440) root /= 2;
+    while (root < 280) root *= 2;
+    const lullabyRoot = root > 390 ? root * 0.75 : root;
+
+    const CURATED_LULLABIES: Array<Array<{ ratio: number; dur: number; stepDelayMs: number }>> = [
+      [
+        { ratio: 1.0, dur: 1.05, stepDelayMs: 0 },
+        { ratio: 1.0, dur: 1.05, stepDelayMs: 920 },
+        { ratio: 1.5, dur: 1.15, stepDelayMs: 1840 },
+        { ratio: 1.5, dur: 1.15, stepDelayMs: 2780 },
+        { ratio: 1.667, dur: 1.1, stepDelayMs: 3720 },
+        { ratio: 1.667, dur: 1.05, stepDelayMs: 4620 },
+        { ratio: 1.5, dur: 2.2, stepDelayMs: 5520 },
+      ],
+      [
+        { ratio: 1.333, dur: 1.0, stepDelayMs: 0 },
+        { ratio: 1.333, dur: 1.0, stepDelayMs: 900 },
+        { ratio: 1.25, dur: 1.05, stepDelayMs: 1800 },
+        { ratio: 1.25, dur: 1.05, stepDelayMs: 2700 },
+        { ratio: 1.125, dur: 1.1, stepDelayMs: 3600 },
+        { ratio: 1.125, dur: 1.0, stepDelayMs: 4520 },
+        { ratio: 1.0, dur: 2.4, stepDelayMs: 5440 },
+      ],
+      [
+        { ratio: 1.0, dur: 1.2, stepDelayMs: 0 },
+        { ratio: 1.25, dur: 1.15, stepDelayMs: 1050 },
+        { ratio: 1.5, dur: 1.35, stepDelayMs: 2100 },
+        { ratio: 1.333, dur: 1.1, stepDelayMs: 3300 },
+        { ratio: 1.25, dur: 1.1, stepDelayMs: 4280 },
+        { ratio: 1.125, dur: 1.15, stepDelayMs: 5250 },
+        { ratio: 1.0, dur: 2.4, stepDelayMs: 6250 },
+      ],
+      [
+        { ratio: 1.25, dur: 1.15, stepDelayMs: 0 },
+        { ratio: 1.5, dur: 1.1, stepDelayMs: 1000 },
+        { ratio: 1.333, dur: 1.15, stepDelayMs: 1980 },
+        { ratio: 1.125, dur: 1.2, stepDelayMs: 3000 },
+        { ratio: 1.25, dur: 1.15, stepDelayMs: 4100 },
+        { ratio: 1.0, dur: 2.5, stepDelayMs: 5150 },
+      ],
+      [
+        { ratio: 1.5, dur: 1.2, stepDelayMs: 0 },
+        { ratio: 1.333, dur: 1.05, stepDelayMs: 1100 },
+        { ratio: 1.25, dur: 1.15, stepDelayMs: 2050 },
+        { ratio: 1.5, dur: 1.3, stepDelayMs: 3100 },
+        { ratio: 1.125, dur: 1.15, stepDelayMs: 4300 },
+        { ratio: 1.0, dur: 2.6, stepDelayMs: 5350 },
+      ],
+    ];
+
+    let phraseNotes: Array<{ ratio: number; dur: number; stepDelayMs: number }>;
+    if (phraseIdx % 2 === 0) {
+      phraseNotes = CURATED_LULLABIES[Math.floor(phraseIdx / 2) % CURATED_LULLABIES.length];
+    } else {
+      const scale = profile.ocarinaScale;
+      const noteCount = 6 + (phraseIdx % 2);
+      let scaleIdx = phraseIdx % 3 === 1 ? 0 : Math.min(scale.length - 1, 2 + (phraseIdx % 2));
+      let elapsedMs = 0;
+      phraseNotes = [];
+      for (let i = 0; i < noteCount; i++) {
+        const isFinal = i === noteCount - 1;
+        const ratio = isFinal ? scale[0] : scale[scaleIdx];
+        const baseDur = isFinal ? 2.3 : 0.95 + Math.random() * 0.4;
+        phraseNotes.push({ ratio, dur: baseDur, stepDelayMs: elapsedMs });
+        elapsedMs += Math.round(880 + Math.random() * 280);
+        const step = Math.random() < 0.25 ? 0 : Math.random() < 0.5 ? 1 : -1;
+        scaleIdx = Math.max(0, Math.min(scale.length - 1, scaleIdx + step));
+      }
+    }
+
+    phraseNotes.forEach((n, idx) => {
+      const noteStart = phraseStartT + (n.stepDelayMs / 1000) * tempoScale;
+      if (noteStart >= maxEndT - 0.08) return;
+      const scaledDur = n.dur * tempoScale;
+      const pan = Math.sin(idx * 0.7 + phraseIdx * 0.4) * 0.24;
+      const noteVol = gainScale * (0.92 + Math.random() * 0.14);
+      this.scheduleOfflineOcarinaNote(
+        ctx,
+        noteStart,
+        maxEndT,
+        lullabyRoot * n.ratio,
+        scaledDur,
+        targetNode,
+        noteVol,
+        pan,
+        sharedPinkBuf
+      );
+    });
+  }
+
+  private scheduleOfflineBassNativeFlutePhrase(
+    ctx: BaseAudioContext,
+    phraseStartT: number,
+    maxEndT: number,
+    baseFreq: number,
+    mode: BrainwaveMode,
+    targetNode: AudioNode,
+    gainScale: number,
+    sharedPinkBuf: AudioBuffer,
+    phraseIdx: number
+  ) {
+    const profile = this.getWaveMusicProfile(mode);
+    const tempoScale = profile.tempoScale;
+    let root = Number.isFinite(baseFreq) && baseFreq > 0 ? baseFreq : 432;
+    while (root > 220) root /= 2;
+    while (root < 110) root *= 2;
+    const bassRoot = root > 190 ? root * (2 / 3) : root;
+
+    const CURATED_NATIVE_PHRASES: Array<Array<{ ratio: number; dur: number; stepDelayMs: number; scoop: boolean }>> = [
+      [
+        { ratio: 1.0, dur: 2.0, stepDelayMs: 0, scoop: true },
+        { ratio: 1.2, dur: 1.3, stepDelayMs: 1750, scoop: false },
+        { ratio: 1.333, dur: 1.5, stepDelayMs: 2850, scoop: true },
+        { ratio: 1.5, dur: 2.3, stepDelayMs: 4150, scoop: true },
+        { ratio: 1.2, dur: 1.4, stepDelayMs: 6200, scoop: false },
+        { ratio: 1.0, dur: 2.8, stepDelayMs: 7400, scoop: false },
+      ],
+      [
+        { ratio: 1.5, dur: 1.7, stepDelayMs: 0, scoop: true },
+        { ratio: 1.8, dur: 1.4, stepDelayMs: 1500, scoop: true },
+        { ratio: 2.0, dur: 2.1, stepDelayMs: 2700, scoop: false },
+        { ratio: 1.5, dur: 1.5, stepDelayMs: 4650, scoop: false },
+        { ratio: 1.333, dur: 1.6, stepDelayMs: 5950, scoop: true },
+        { ratio: 1.0, dur: 3.1, stepDelayMs: 7350, scoop: false },
+      ],
+      [
+        { ratio: 1.0, dur: 1.8, stepDelayMs: 0, scoop: true },
+        { ratio: 1.5, dur: 1.8, stepDelayMs: 1650, scoop: true },
+        { ratio: 1.333, dur: 1.3, stepDelayMs: 3300, scoop: false },
+        { ratio: 1.2, dur: 1.6, stepDelayMs: 4450, scoop: true },
+        { ratio: 1.0, dur: 3.2, stepDelayMs: 5900, scoop: false },
+      ],
+      [
+        { ratio: 1.2, dur: 1.6, stepDelayMs: 0, scoop: true },
+        { ratio: 1.333, dur: 1.5, stepDelayMs: 1450, scoop: false },
+        { ratio: 1.5, dur: 1.9, stepDelayMs: 2800, scoop: true },
+        { ratio: 1.333, dur: 1.3, stepDelayMs: 4550, scoop: false },
+        { ratio: 1.2, dur: 1.4, stepDelayMs: 5750, scoop: false },
+        { ratio: 1.0, dur: 3.0, stepDelayMs: 7050, scoop: true },
+      ],
+      [
+        { ratio: 1.0, dur: 2.2, stepDelayMs: 0, scoop: true },
+        { ratio: 1.333, dur: 1.5, stepDelayMs: 2050, scoop: true },
+        { ratio: 1.8, dur: 1.6, stepDelayMs: 3400, scoop: true },
+        { ratio: 1.5, dur: 1.9, stepDelayMs: 4900, scoop: false },
+        { ratio: 1.0, dur: 3.1, stepDelayMs: 6650, scoop: false },
+      ],
+    ];
+
+    let phraseNotes: Array<{ ratio: number; dur: number; stepDelayMs: number; scoop: boolean }>;
+    if (phraseIdx % 2 === 0) {
+      phraseNotes = CURATED_NATIVE_PHRASES[Math.floor(phraseIdx / 2) % CURATED_NATIVE_PHRASES.length];
+    } else {
+      const scale = profile.fluteScale;
+      const noteCount = 5 + (phraseIdx % 2);
+      let scaleIdx = phraseIdx % 3 === 1 ? 0 : Math.min(scale.length - 1, 3);
+      let elapsedMs = 0;
+      phraseNotes = [];
+      for (let i = 0; i < noteCount; i++) {
+        const isFinal = i === noteCount - 1;
+        const ratio = isFinal ? scale[0] : scale[scaleIdx];
+        const baseDur = isFinal ? 3.0 : 1.35 + Math.random() * 0.75;
+        phraseNotes.push({
+          ratio,
+          dur: baseDur,
+          stepDelayMs: elapsedMs,
+          scoop: i === 0 || (!isFinal && Math.random() < 0.55),
+        });
+        elapsedMs += Math.round(1250 + Math.random() * 550);
+        const step = Math.random() < 0.2 ? 0 : Math.random() < 0.52 ? 1 : -1;
+        scaleIdx = Math.max(0, Math.min(scale.length - 1, scaleIdx + step));
+      }
+    }
+
+    phraseNotes.forEach((n, idx) => {
+      const noteStart = phraseStartT + (n.stepDelayMs / 1000) * tempoScale;
+      if (noteStart >= maxEndT - 0.1) return;
+      const scaledDur = n.dur * tempoScale;
+      const pan = Math.cos(idx * 0.8 + phraseIdx * 0.4) * 0.18;
+      const noteVol = gainScale * (0.92 + Math.random() * 0.14);
+      this.scheduleOfflineBassNativeFluteNote(
+        ctx,
+        noteStart,
+        maxEndT,
+        bassRoot * n.ratio,
+        scaledDur,
+        targetNode,
+        noteVol,
+        pan,
+        n.scoop,
+        sharedPinkBuf
+      );
+    });
+  }
+
+  private scheduleOfflineHuacaPhrase(
+    ctx: BaseAudioContext,
+    phraseStartT: number,
+    maxEndT: number,
+    baseFreq: number,
+    mode: BrainwaveMode,
+    targetNode: AudioNode,
+    gainScale: number,
+    sharedPinkBuf: AudioBuffer,
+    phraseIdx: number
+  ) {
+    const profile = this.getWaveMusicProfile(mode);
+    const tempoScale = profile.tempoScale;
+    let root = Number.isFinite(baseFreq) && baseFreq > 0 ? baseFreq : 432;
+    while (root > 360) root /= 2;
+    while (root < 180) root *= 2;
+    const huacaRoot = root > 320 ? root * 0.667 : root;
+
+    const CURATED_HUACA_PHRASES: Array<Array<{ ratio: number; droneRatio: number | null; dur: number; stepDelayMs: number }>> = [
+      [
+        { ratio: 1.0, droneRatio: 0.75, dur: 2.1, stepDelayMs: 0 },
+        { ratio: 1.2, droneRatio: 1.0, dur: 1.6, stepDelayMs: 1850 },
+        { ratio: 1.5, droneRatio: 1.0, dur: 2.0, stepDelayMs: 3250 },
+        { ratio: 1.333, droneRatio: 1.0, dur: 1.6, stepDelayMs: 5050 },
+        { ratio: 1.0, droneRatio: 0.75, dur: 3.0, stepDelayMs: 6500 },
+      ],
+      [
+        { ratio: 1.5, droneRatio: 1.0, dur: 1.8, stepDelayMs: 0 },
+        { ratio: 1.333, droneRatio: 1.0, dur: 1.5, stepDelayMs: 1650 },
+        { ratio: 1.2, droneRatio: 0.75, dur: 1.8, stepDelayMs: 2950 },
+        { ratio: 1.5, droneRatio: 1.0, dur: 1.9, stepDelayMs: 4550 },
+        { ratio: 1.0, droneRatio: 0.75, dur: 3.1, stepDelayMs: 6300 },
+      ],
+      [
+        { ratio: 1.0, droneRatio: 1.0, dur: 1.8, stepDelayMs: 0 },
+        { ratio: 1.125, droneRatio: 0.75, dur: 1.5, stepDelayMs: 1600 },
+        { ratio: 1.333, droneRatio: 1.0, dur: 1.8, stepDelayMs: 2950 },
+        { ratio: 1.667, droneRatio: 1.0, dur: 2.0, stepDelayMs: 4550 },
+        { ratio: 1.5, droneRatio: 1.0, dur: 1.6, stepDelayMs: 6350 },
+        { ratio: 1.0, droneRatio: 0.75, dur: 2.9, stepDelayMs: 7800 },
+      ],
+      [
+        { ratio: 1.333, droneRatio: 1.0, dur: 1.9, stepDelayMs: 0 },
+        { ratio: 1.5, droneRatio: 1.0, dur: 1.7, stepDelayMs: 1750 },
+        { ratio: 1.2, droneRatio: 0.75, dur: 1.6, stepDelayMs: 3250 },
+        { ratio: 1.333, droneRatio: 1.0, dur: 1.7, stepDelayMs: 4700 },
+        { ratio: 1.0, droneRatio: 1.0, dur: 3.0, stepDelayMs: 6250 },
+      ],
+      [
+        { ratio: 1.2, droneRatio: 0.75, dur: 1.7, stepDelayMs: 0 },
+        { ratio: 1.5, droneRatio: 1.0, dur: 1.8, stepDelayMs: 1550 },
+        { ratio: 1.667, droneRatio: 1.0, dur: 1.6, stepDelayMs: 3200 },
+        { ratio: 1.5, droneRatio: 1.0, dur: 1.6, stepDelayMs: 4650 },
+        { ratio: 1.2, droneRatio: 0.75, dur: 1.5, stepDelayMs: 6100 },
+        { ratio: 1.0, droneRatio: 0.75, dur: 2.9, stepDelayMs: 7450 },
+      ],
+    ];
+
+    let phraseNotes: Array<{ ratio: number; droneRatio: number | null; dur: number; stepDelayMs: number }>;
+    if (phraseIdx % 2 === 0) {
+      phraseNotes = CURATED_HUACA_PHRASES[Math.floor(phraseIdx / 2) % CURATED_HUACA_PHRASES.length];
+    } else {
+      const scale = profile.huacaScale;
+      const noteCount = 5 + (phraseIdx % 2);
+      let scaleIdx = phraseIdx % 3 === 1 ? 0 : Math.min(scale.length - 1, 2);
+      let elapsedMs = 0;
+      phraseNotes = [];
+      for (let i = 0; i < noteCount; i++) {
+        const isFinal = i === noteCount - 1;
+        const ratio = isFinal ? scale[0] : scale[scaleIdx];
+        const droneRatio = ratio > 1.3 ? 1.0 : 0.75;
+        const baseDur = isFinal ? 2.9 : 1.5 + Math.random() * 0.55;
+        phraseNotes.push({ ratio, droneRatio, dur: baseDur, stepDelayMs: elapsedMs });
+        elapsedMs += Math.round(1400 + Math.random() * 420);
+        const step = Math.random() < 0.25 ? 0 : Math.random() < 0.5 ? 1 : -1;
+        scaleIdx = Math.max(0, Math.min(scale.length - 1, scaleIdx + step));
+      }
+    }
+
+    phraseNotes.forEach((n, idx) => {
+      const noteStart = phraseStartT + (n.stepDelayMs / 1000) * tempoScale;
+      if (noteStart >= maxEndT - 0.1) return;
+      const scaledDur = n.dur * tempoScale;
+      const pan = Math.sin(idx * 0.85) * 0.22;
+      const noteVol = gainScale * (0.92 + Math.random() * 0.14);
+      this.scheduleOfflineHuacaNote(
+        ctx,
+        noteStart,
+        maxEndT,
+        huacaRoot * n.ratio,
+        n.droneRatio !== null ? huacaRoot * n.droneRatio : null,
+        scaledDur,
+        targetNode,
+        noteVol,
+        pan,
+        sharedPinkBuf
+      );
+    });
+  }
+
+  private scheduleOfflineAmbientChord(
+    ctx: BaseAudioContext,
+    startT: number,
+    maxEndT: number,
+    frequencies: number[],
+    targetNode: AudioNode,
+    peakScale: number,
+    filterPeakHz: number
+  ) {
+    const duration = Math.min(9.5, maxEndT - startT);
+    if (duration <= 0.08) return;
+
+    const atk = Math.min(2.6, duration * 0.35);
+    const sus = Math.min(6.2, duration * 0.7);
+
+    const padGain = ctx.createGain();
+    padGain.gain.setValueAtTime(0.0001, startT);
+    padGain.gain.linearRampToValueAtTime(peakScale, startT + atk);
+    if (sus > atk && sus < duration) {
+      padGain.gain.setValueAtTime(peakScale, startT + atk);
+      padGain.gain.linearRampToValueAtTime(peakScale * 0.85, startT + sus);
+    }
+    padGain.gain.exponentialRampToValueAtTime(0.0001, startT + duration);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(Math.min(1100, filterPeakHz * 0.5), startT);
+    filter.frequency.linearRampToValueAtTime(filterPeakHz, startT + atk);
+    if (sus > atk && sus < duration) {
+      filter.frequency.linearRampToValueAtTime(Math.max(950, filterPeakHz * 0.6), startT + sus);
+    }
+    filter.frequency.linearRampToValueAtTime(850, startT + duration);
+    filter.Q.setValueAtTime(1.1, startT);
+
+    padGain.connect(filter);
+    filter.connect(targetNode);
+
+    const stopAt = Math.min(maxEndT, startT + duration + 0.05);
+    frequencies.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(f, startT);
+      osc.detune.setValueAtTime((idx - 1.5) * 2.8, startT);
+
+      if (ctx.createStereoPanner) {
+        const panner = ctx.createStereoPanner();
+        panner.pan.setValueAtTime((idx - 1.5) * 0.45, startT);
+        osc.connect(panner);
+        panner.connect(padGain);
+      } else {
+        osc.connect(padGain);
+      }
+
+      osc.start(startT);
+      osc.stop(stopAt);
+    });
+  }
+
+  private renderOfflineMusicalMode(
+    ctx: BaseAudioContext,
+    safeDuration: number,
+    targetFreq: number,
+    targetMode: BrainwaveMode,
+    style: MusicalModeStyle,
+    musicalVol: number,
+    destination: AudioNode,
+    sharedPinkBuf: AudioBuffer
+  ) {
+    const profile = this.getWaveMusicProfile(targetMode);
+    const chordList = this.getSolfeggioHarmonicChords(targetFreq);
+
+    // Wave-synced amplitude modulation bus (identical to live startAmbientChords)
+    const waveModGain = ctx.createGain();
+    waveModGain.gain.setValueAtTime(1.0, 0);
+    waveModGain.connect(destination);
+
+    const waveLfo = ctx.createOscillator();
+    waveLfo.type = 'sine';
+    waveLfo.frequency.setValueAtTime(profile.lfoHz, 0);
+    const waveLfoDepth = ctx.createGain();
+    waveLfoDepth.gain.setValueAtTime(profile.lfoDepth, 0);
+    waveLfo.connect(waveLfoDepth);
+    waveLfoDepth.connect(waveModGain.gain);
+    waveLfo.start(0);
+    waveLfo.stop(safeDuration);
+
+    const chordsGain = ctx.createGain();
+    const targetChordsGain = Math.max(0.05, Math.min(1, musicalVol)) * 0.95;
+    chordsGain.gain.setValueAtTime(0.0001, 0);
+    chordsGain.gain.linearRampToValueAtTime(targetChordsGain, Math.min(1.0, safeDuration * 0.25));
+    chordsGain.connect(waveModGain);
+
+    // Determine resolved voice schedule per melody cycle
+    const melodyCycleSec = Math.max(4, 10.8 * profile.tempoScale);
+    const totalMelodyCycles = Math.max(1, Math.ceil(safeDuration / melodyCycleSec));
+    const voiceTimeline: Array<{ startT: number; voice: ResolvedMusicalVoice }> = [];
+
+    let lastVoice: ResolvedMusicalVoice | null = null;
+    for (let c = 0; c < totalMelodyCycles; c++) {
+      const cycleStartT = c === 0 ? Math.min(0.15, safeDuration * 0.05) : c * melodyCycleSec;
+      if (cycleStartT >= safeDuration - 0.1) break;
+
+      let resolved: ResolvedMusicalVoice;
+      if (style === 'wave_adaptive') {
+        const pool = profile.weightedVoices;
+        let pick = pool[c % pool.length];
+        if (pick === lastVoice && pool.length > 1) {
+          pick = pool[(c + 1) % pool.length];
+        }
+        resolved = pick;
+      } else {
+        resolved = style;
+      }
+      lastVoice = resolved;
+      voiceTimeline.push({ startT: cycleStartT, voice: resolved });
+
+      if (resolved === 'ocarina_lullaby' || resolved === 'pads_and_ocarina') {
+        this.scheduleOfflineOcarinaPhrase(
+          ctx,
+          cycleStartT,
+          safeDuration,
+          targetFreq,
+          targetMode,
+          chordsGain,
+          resolved === 'ocarina_lullaby' ? 0.3 : 0.22,
+          sharedPinkBuf,
+          c
+        );
+      } else if (resolved === 'native_bass_flute' || resolved === 'pads_and_bass_flute') {
+        this.scheduleOfflineBassNativeFlutePhrase(
+          ctx,
+          cycleStartT,
+          safeDuration,
+          targetFreq,
+          targetMode,
+          chordsGain,
+          resolved === 'native_bass_flute' ? 0.34 : 0.26,
+          sharedPinkBuf,
+          c
+        );
+      } else if (resolved === 'huaca' || resolved === 'pads_and_huaca') {
+        this.scheduleOfflineHuacaPhrase(
+          ctx,
+          cycleStartT,
+          safeDuration,
+          targetFreq,
+          targetMode,
+          chordsGain,
+          resolved === 'huaca' ? 0.32 : 0.24,
+          sharedPinkBuf,
+          c
+        );
+      }
+    }
+
+    // Helper to look up active voice at any chord timestamp
+    const getVoiceAt = (t: number): ResolvedMusicalVoice => {
+      let v: ResolvedMusicalVoice = voiceTimeline[0]?.voice || 'pads_and_ocarina';
+      for (let i = 0; i < voiceTimeline.length; i++) {
+        if (voiceTimeline[i].startT <= t) {
+          v = voiceTimeline[i].voice;
+        } else {
+          break;
+        }
+      }
+      return v;
+    };
+
+    // Schedule swelling Solfeggio harmonic ambient chords across the full duration
+    const chordStepSec = Math.max(3.5, profile.chordIntervalMs / 1000);
+    let chordStep = 0;
+    for (let t = 0; t < safeDuration - 0.08; t += chordStepSec) {
+      const activeVoice = getVoiceAt(t);
+      const useFullPad =
+        activeVoice === 'ethereal_pads' ||
+        activeVoice === 'pads_and_ocarina' ||
+        activeVoice === 'pads_and_bass_flute' ||
+        activeVoice === 'pads_and_huaca';
+      const notes = chordList[chordStep % chordList.length];
+      this.scheduleOfflineAmbientChord(
+        ctx,
+        t,
+        safeDuration,
+        notes,
+        chordsGain,
+        useFullPad ? 0.68 : 0.2,
+        useFullPad ? profile.filterCeiling : profile.filterCeiling * 0.85
+      );
+      chordStep++;
+    }
+  }
+
+  private renderOfflineNatureLayer(
+    ctx: BaseAudioContext,
+    safeDuration: number,
+    id: string,
+    volume: number,
+    targetFreq: number,
+    targetMode: BrainwaveMode,
+    destination: AudioNode,
+    getSharedPink: () => AudioBuffer,
+    getSharedBrown: () => AudioBuffer
+  ) {
+    const soundGain = ctx.createGain();
+    soundGain.gain.setValueAtTime(Math.max(0, Math.min(1, volume)) * 0.6, 0);
+    soundGain.connect(destination);
+
+    switch (id) {
+      case 'rain': {
+        const pinkSrc = ctx.createBufferSource();
+        pinkSrc.buffer = getSharedPink();
+        pinkSrc.loop = true;
+
+        const rainLp = ctx.createBiquadFilter();
+        rainLp.type = 'lowpass';
+        rainLp.frequency.setValueAtTime(1800, 0);
+
+        const rainHp = ctx.createBiquadFilter();
+        rainHp.type = 'highpass';
+        rainHp.frequency.setValueAtTime(320, 0);
+
+        pinkSrc.connect(rainLp);
+        rainLp.connect(rainHp);
+        rainHp.connect(soundGain);
+        pinkSrc.start(0);
+        pinkSrc.stop(safeDuration);
+
+        // Pre-baked stereo raindrop foliage pings (zero node explosion even on 30-min exports)
+        const dropTexLen = Math.min(8, Math.max(0.25, safeDuration));
+        const dropSrc = ctx.createBufferSource();
+        dropSrc.buffer = this.createRaindropTextureBuffer(ctx, dropTexLen);
+        dropSrc.loop = true;
+        const dropGain = ctx.createGain();
+        dropGain.gain.setValueAtTime(0.95, 0);
+        dropSrc.connect(dropGain);
+        dropGain.connect(soundGain);
+        dropSrc.start(0);
+        dropSrc.stop(safeDuration);
+        break;
+      }
+
+      case 'ocean': {
+        const brownSrc = ctx.createBufferSource();
+        brownSrc.buffer = getSharedBrown();
+        brownSrc.loop = true;
+
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(280, 0);
+        filter.Q.setValueAtTime(2.2, 0);
+
+        const foamSrc = ctx.createBufferSource();
+        foamSrc.buffer = getSharedPink();
+        foamSrc.loop = true;
+
+        const foamFilter = ctx.createBiquadFilter();
+        foamFilter.type = 'bandpass';
+        foamFilter.frequency.setValueAtTime(3200, 0);
+        foamFilter.Q.setValueAtTime(1.4, 0);
+
+        const foamGain = ctx.createGain();
+        foamGain.gain.setValueAtTime(0.08, 0);
+
+        // 11s tidal swell cycle
+        const lfo = ctx.createOscillator();
+        lfo.type = 'sine';
+        lfo.frequency.setValueAtTime(0.09, 0);
+        const lfoGain = ctx.createGain();
+        lfoGain.gain.setValueAtTime(420, 0);
+        lfo.connect(lfoGain);
+        lfoGain.connect(filter.frequency);
+
+        brownSrc.connect(filter);
+        filter.connect(soundGain);
+
+        foamSrc.connect(foamFilter);
+        foamFilter.connect(foamGain);
+        foamGain.connect(soundGain);
+
+        brownSrc.start(0);
+        foamSrc.start(0);
+        lfo.start(0);
+        brownSrc.stop(safeDuration);
+        foamSrc.stop(safeDuration);
+        lfo.stop(safeDuration);
+        break;
+      }
+
+      case 'birds': {
+        // Procedurally scheduled forest songbird phrases across the entire track
+        let t = Math.min(0.4, safeDuration * 0.1);
+        let phraseIdx = 0;
+        const minGap = safeDuration > 600 ? 3.8 : 2.6;
+        while (t < safeDuration - 0.15) {
+          const baseChirp = 2800 + Math.random() * 1400;
+          const notes = 3 + (phraseIdx % 3);
+          const phrasePan = Math.sin(phraseIdx * 1.37) * 0.55;
+          let noteOffset = 0;
+          for (let i = 0; i < notes; i++) {
+            const nt = t + noteOffset;
+            if (nt >= safeDuration - 0.05) break;
+            const noteDur = Math.min(0.085, safeDuration - nt);
+            const osc = ctx.createOscillator();
+            const bGain = ctx.createGain();
+            const targetF = baseChirp + (Math.random() - 0.5) * 800;
+
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(targetF, nt);
+            osc.frequency.exponentialRampToValueAtTime(
+              targetF * (Math.random() > 0.5 ? 1.3 : 0.8),
+              nt + noteDur
+            );
+
+            bGain.gain.setValueAtTime(0.0001, nt);
+            bGain.gain.linearRampToValueAtTime(0.11, nt + Math.min(0.015, noteDur * 0.3));
+            bGain.gain.exponentialRampToValueAtTime(0.0001, nt + noteDur);
+
+            if (ctx.createStereoPanner) {
+              const panner = ctx.createStereoPanner();
+              panner.pan.setValueAtTime(phrasePan, nt);
+              osc.connect(bGain);
+              bGain.connect(panner);
+              panner.connect(soundGain);
+            } else {
+              osc.connect(bGain);
+              bGain.connect(soundGain);
+            }
+
+            osc.start(nt);
+            osc.stop(Math.min(safeDuration, nt + noteDur + 0.015));
+            noteOffset += 0.095 + Math.random() * 0.06;
+          }
+          phraseIdx++;
+          t += minGap + Math.random() * 2.2;
+        }
+        break;
+      }
+
+      case 'wind': {
+        const pinkSrc = ctx.createBufferSource();
+        pinkSrc.buffer = getSharedPink();
+        pinkSrc.loop = true;
+
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(420, 0);
+        filter.Q.setValueAtTime(1.9, 0);
+
+        const filter2 = ctx.createBiquadFilter();
+        filter2.type = 'lowpass';
+        filter2.frequency.setValueAtTime(900, 0);
+
+        const windLfo = ctx.createOscillator();
+        windLfo.type = 'sine';
+        windLfo.frequency.setValueAtTime(0.12, 0);
+        const windLfoGain = ctx.createGain();
+        windLfoGain.gain.setValueAtTime(260, 0);
+
+        windLfo.connect(windLfoGain);
+        windLfoGain.connect(filter.frequency);
+
+        pinkSrc.connect(filter);
+        filter.connect(filter2);
+        filter2.connect(soundGain);
+
+        pinkSrc.start(0);
+        windLfo.start(0);
+        pinkSrc.stop(safeDuration);
+        windLfo.stop(safeDuration);
+        break;
+      }
+
+      case 'thunder': {
+        const sharedBrown = getSharedBrown();
+        let t = Math.min(1.0, safeDuration * 0.15);
+        while (t < safeDuration - 0.5) {
+          const dur = Math.min(4.5 + Math.random() * 2.0, safeDuration - t);
+          if (dur <= 0.3) break;
+
+          const nSrc = ctx.createBufferSource();
+          nSrc.buffer = sharedBrown;
+          nSrc.loop = true;
+
+          const tFilter = ctx.createBiquadFilter();
+          tFilter.type = 'lowpass';
+          tFilter.frequency.setValueAtTime(80, t);
+          tFilter.frequency.linearRampToValueAtTime(140, t + Math.min(1.2, dur * 0.35));
+          tFilter.frequency.exponentialRampToValueAtTime(45, t + dur);
+
+          const tGain = ctx.createGain();
+          tGain.gain.setValueAtTime(0.0001, t);
+          tGain.gain.linearRampToValueAtTime(0.32, t + Math.min(0.8, dur * 0.25));
+          tGain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+          nSrc.connect(tFilter);
+          tFilter.connect(tGain);
+          tGain.connect(soundGain);
+
+          nSrc.start(t, (t * 0.41) % Math.max(0.1, sharedBrown.duration - 0.1));
+          nSrc.stop(Math.min(safeDuration, t + dur + 0.08));
+
+          t += 8.5 + Math.random() * 5.5;
+        }
+        break;
+      }
+
+      case 'stream': {
+        const pinkSrc = ctx.createBufferSource();
+        pinkSrc.buffer = getSharedPink();
+        pinkSrc.loop = true;
+
+        const filter1 = ctx.createBiquadFilter();
+        filter1.type = 'bandpass';
+        filter1.frequency.setValueAtTime(680, 0);
+        filter1.Q.setValueAtTime(4.2, 0);
+
+        const filter2 = ctx.createBiquadFilter();
+        filter2.type = 'bandpass';
+        filter2.frequency.setValueAtTime(1480, 0);
+        filter2.Q.setValueAtTime(5.2, 0);
+
+        const flutterLfo = ctx.createOscillator();
+        flutterLfo.type = 'sine';
+        flutterLfo.frequency.setValueAtTime(3.8, 0);
+        const flutterGain = ctx.createGain();
+        flutterGain.gain.setValueAtTime(140, 0);
+        flutterLfo.connect(flutterGain);
+        flutterGain.connect(filter1.frequency);
+
+        pinkSrc.connect(filter1);
+        pinkSrc.connect(filter2);
+        filter1.connect(soundGain);
+        filter2.connect(soundGain);
+
+        pinkSrc.start(0);
+        flutterLfo.start(0);
+        pinkSrc.stop(safeDuration);
+        flutterLfo.stop(safeDuration);
+        break;
+      }
+
+      case 'fire': {
+        const brownSrc = ctx.createBufferSource();
+        brownSrc.buffer = getSharedBrown();
+        brownSrc.loop = true;
+
+        const rumbleFilter = ctx.createBiquadFilter();
+        rumbleFilter.type = 'lowpass';
+        rumbleFilter.frequency.setValueAtTime(170, 0);
+
+        brownSrc.connect(rumbleFilter);
+        rumbleFilter.connect(soundGain);
+        brownSrc.start(0);
+        brownSrc.stop(safeDuration);
+
+        // Pre-baked stereo cedar crackle spark pops
+        const crackleLen = Math.min(8, Math.max(0.25, safeDuration));
+        const crackleSrc = ctx.createBufferSource();
+        crackleSrc.buffer = this.createFireCrackleTextureBuffer(ctx, crackleLen);
+        crackleSrc.loop = true;
+        crackleSrc.connect(soundGain);
+        crackleSrc.start(0);
+        crackleSrc.stop(safeDuration);
+        break;
+      }
+
+      case 'crickets': {
+        // Authentic rhythmic night meadow crickets (trill + chirp cadence amplitude modulation)
+        const osc1 = ctx.createOscillator();
+        osc1.type = 'sine';
+        osc1.frequency.setValueAtTime(4600, 0);
+
+        const osc2 = ctx.createOscillator();
+        osc2.type = 'sine';
+        osc2.frequency.setValueAtTime(5150, 0);
+
+        // Fast wing-trill gate (~15Hz)
+        const trillGate = ctx.createGain();
+        trillGate.gain.setValueAtTime(0.5, 0);
+        const pulseLfo = ctx.createOscillator();
+        pulseLfo.type = 'triangle';
+        pulseLfo.frequency.setValueAtTime(15, 0);
+        const pulseDepth = ctx.createGain();
+        pulseDepth.gain.setValueAtTime(0.45, 0);
+        pulseLfo.connect(pulseDepth);
+        pulseDepth.connect(trillGate.gain);
+
+        // Slow chirp cadence (~0.75Hz rhythmic bursts)
+        const cadenceGate = ctx.createGain();
+        cadenceGate.gain.setValueAtTime(0.055, 0);
+        const cadenceLfo = ctx.createOscillator();
+        cadenceLfo.type = 'sine';
+        cadenceLfo.frequency.setValueAtTime(0.75, 0);
+        const cadenceDepth = ctx.createGain();
+        cadenceDepth.gain.setValueAtTime(0.05, 0);
+        cadenceLfo.connect(cadenceDepth);
+        cadenceDepth.connect(cadenceGate.gain);
+
+        osc1.connect(trillGate);
+        osc2.connect(trillGate);
+        trillGate.connect(cadenceGate);
+        cadenceGate.connect(soundGain);
+
+        osc1.start(0);
+        osc2.start(0);
+        pulseLfo.start(0);
+        cadenceLfo.start(0);
+        osc1.stop(safeDuration);
+        osc2.stop(safeDuration);
+        pulseLfo.stop(safeDuration);
+        cadenceLfo.stop(safeDuration);
+        break;
+      }
+
+      case 'brown_noise': {
+        const brownSrc = ctx.createBufferSource();
+        brownSrc.buffer = getSharedBrown();
+        brownSrc.loop = true;
+
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(380, 0);
+
+        brownSrc.connect(filter);
+        filter.connect(soundGain);
+        brownSrc.start(0);
+        brownSrc.stop(safeDuration);
+        break;
+      }
+
+      case 'bowls': {
+        // Dual harmonic Tibetan singing bowl drone tuned to 432Hz + gentle chorus bloom
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(432, 0);
+
+        const osc2 = ctx.createOscillator();
+        osc2.type = 'sine';
+        osc2.frequency.setValueAtTime(864, 0);
+
+        const chorusLfo = ctx.createOscillator();
+        chorusLfo.type = 'sine';
+        chorusLfo.frequency.setValueAtTime(0.22, 0);
+        const chorusGain = ctx.createGain();
+        chorusGain.gain.setValueAtTime(2.0, 0);
+        chorusLfo.connect(chorusGain);
+        chorusGain.connect(osc.frequency);
+
+        const bowlGain = ctx.createGain();
+        bowlGain.gain.setValueAtTime(0.18, 0);
+
+        osc.connect(bowlGain);
+        osc2.connect(bowlGain);
+        bowlGain.connect(soundGain);
+
+        osc.start(0);
+        osc2.start(0);
+        chorusLfo.start(0);
+        osc.stop(safeDuration);
+        osc2.stop(safeDuration);
+        chorusLfo.stop(safeDuration);
+        break;
+      }
+
+      case 'koshi': {
+        // Koshi Bamboo Wind Chimes in 432Hz Pentatonic across full duration
+        const koshiPitches = [432, 513.7, 576.7, 647.3, 769.8, 864];
+        let t = Math.min(0.3, safeDuration * 0.08);
+        let idx = 0;
+        while (t < safeDuration - 0.15) {
+          const f = koshiPitches[Math.floor(Math.random() * koshiPitches.length)];
+          const dur = Math.min(3.8, safeDuration - t);
+          const cOsc = ctx.createOscillator();
+          const cOsc2 = ctx.createOscillator();
+          const cGain = ctx.createGain();
+
+          cOsc.type = 'sine';
+          cOsc.frequency.setValueAtTime(f, t);
+          cOsc2.type = 'triangle';
+          cOsc2.frequency.setValueAtTime(f * 2.76, t);
+
+          const cOsc2Gain = ctx.createGain();
+          cOsc2Gain.gain.setValueAtTime(0.35, t);
+
+          cGain.gain.setValueAtTime(0.0001, t);
+          cGain.gain.linearRampToValueAtTime(0.15, t + Math.min(0.012, dur * 0.2));
+          cGain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+          cOsc.connect(cGain);
+          cOsc2.connect(cOsc2Gain);
+          cOsc2Gain.connect(cGain);
+
+          if (ctx.createStereoPanner) {
+            const panner = ctx.createStereoPanner();
+            panner.pan.setValueAtTime(Math.sin(idx * 1.1) * 0.45, t);
+            cGain.connect(panner);
+            panner.connect(soundGain);
+          } else {
+            cGain.connect(soundGain);
+          }
+
+          cOsc.start(t);
+          cOsc2.start(t);
+          const stopAt = Math.min(safeDuration, t + dur + 0.05);
+          cOsc.stop(stopAt);
+          cOsc2.stop(stopAt);
+
+          idx++;
+          t += 1.65 + Math.random() * 1.45;
+        }
+        break;
+      }
+
+      case 'flute': {
+        // Native Zen Bansuri Flute in 432Hz across full duration
+        const fluteNotes = [432, 484.9, 513.7, 576.7, 647.3];
+        let t = Math.min(0.5, safeDuration * 0.1);
+        let idx = 0;
+        while (t < safeDuration - 0.25) {
+          const f = fluteNotes[Math.floor(Math.random() * fluteNotes.length)];
+          const dur = Math.min(3.2 + Math.random() * 1.5, safeDuration - t);
+          const fOsc = ctx.createOscillator();
+          fOsc.type = 'sine';
+          fOsc.frequency.setValueAtTime(f, t);
+
+          const vLfo = ctx.createOscillator();
+          vLfo.type = 'sine';
+          vLfo.frequency.setValueAtTime(4.8, t);
+          const vGain = ctx.createGain();
+          vGain.gain.setValueAtTime(3.5, t);
+          vLfo.connect(vGain);
+          vGain.connect(fOsc.frequency);
+
+          const fGain = ctx.createGain();
+          fGain.gain.setValueAtTime(0.0001, t);
+          fGain.gain.linearRampToValueAtTime(0.16, t + Math.min(0.8, dur * 0.35));
+          fGain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+          if (ctx.createStereoPanner) {
+            const panner = ctx.createStereoPanner();
+            panner.pan.setValueAtTime(Math.cos(idx * 0.9) * 0.28, t);
+            fOsc.connect(fGain);
+            fGain.connect(panner);
+            panner.connect(soundGain);
+          } else {
+            fOsc.connect(fGain);
+            fGain.connect(soundGain);
+          }
+
+          fOsc.start(t);
+          vLfo.start(t);
+          const stopAt = Math.min(safeDuration, t + dur + 0.05);
+          fOsc.stop(stopAt);
+          vLfo.stop(stopAt);
+
+          idx++;
+          t += 4.2 + Math.random() * 2.2;
+        }
+        break;
+      }
+
+      case 'ocarina': {
+        const sharedPink = getSharedPink();
+        let phraseIdx = 0;
+        for (let t = Math.min(0.3, safeDuration * 0.08); t < safeDuration - 0.15; t += 10.0) {
+          this.scheduleOfflineOcarinaPhrase(
+            ctx,
+            t,
+            safeDuration,
+            targetFreq,
+            targetMode,
+            soundGain,
+            0.26,
+            sharedPink,
+            phraseIdx
+          );
+          phraseIdx++;
+        }
+        break;
+      }
+
+      case 'native_bass_flute': {
+        const sharedPink = getSharedPink();
+        let phraseIdx = 0;
+        for (let t = Math.min(0.35, safeDuration * 0.08); t < safeDuration - 0.15; t += 11.5) {
+          this.scheduleOfflineBassNativeFlutePhrase(
+            ctx,
+            t,
+            safeDuration,
+            targetFreq,
+            targetMode,
+            soundGain,
+            0.3,
+            sharedPink,
+            phraseIdx
+          );
+          phraseIdx++;
+        }
+        break;
+      }
+
+      case 'huaca': {
+        const sharedPink = getSharedPink();
+        let phraseIdx = 0;
+        for (let t = Math.min(0.32, safeDuration * 0.08); t < safeDuration - 0.15; t += 11.2) {
+          this.scheduleOfflineHuacaPhrase(
+            ctx,
+            t,
+            safeDuration,
+            targetFreq,
+            targetMode,
+            soundGain,
+            0.28,
+            sharedPink,
+            phraseIdx
+          );
+          phraseIdx++;
+        }
+        break;
+      }
+
+      case 'cello': {
+        const c1 = ctx.createOscillator();
+        c1.type = 'sawtooth';
+        c1.frequency.setValueAtTime(108, 0);
+
+        const c2 = ctx.createOscillator();
+        c2.type = 'triangle';
+        c2.frequency.setValueAtTime(216, 0);
+
+        const cFilter = ctx.createBiquadFilter();
+        cFilter.type = 'lowpass';
+        cFilter.frequency.setValueAtTime(340, 0);
+        cFilter.Q.setValueAtTime(1.8, 0);
+
+        const cGain = ctx.createGain();
+        cGain.gain.setValueAtTime(0.16, 0);
+
+        c1.connect(cFilter);
+        c2.connect(cFilter);
+        cFilter.connect(cGain);
+        cGain.connect(soundGain);
+
+        c1.start(0);
+        c2.start(0);
+        c1.stop(safeDuration);
+        c2.stop(safeDuration);
+        break;
+      }
+
+      case 'harp': {
+        const harpScale = [256.9, 288.3, 323.6, 384.9, 432, 513.7, 576.7];
+        let t = Math.min(0.4, safeDuration * 0.08);
+        let idx = 0;
+        while (t < safeDuration - 0.15) {
+          const f = harpScale[Math.floor(Math.random() * harpScale.length)];
+          const dur = Math.min(2.8, safeDuration - t);
+          const hOsc = ctx.createOscillator();
+          hOsc.type = 'triangle';
+          hOsc.frequency.setValueAtTime(f, t);
+
+          const hGain = ctx.createGain();
+          hGain.gain.setValueAtTime(0.0001, t);
+          hGain.gain.linearRampToValueAtTime(0.15, t + Math.min(0.008, dur * 0.2));
+          hGain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+          if (ctx.createStereoPanner) {
+            const panner = ctx.createStereoPanner();
+            panner.pan.setValueAtTime(Math.sin(idx * 0.85) * 0.4, t);
+            hOsc.connect(hGain);
+            hGain.connect(panner);
+            panner.connect(soundGain);
+          } else {
+            hOsc.connect(hGain);
+            hGain.connect(soundGain);
+          }
+
+          hOsc.start(t);
+          hOsc.stop(Math.min(safeDuration, t + dur + 0.05));
+
+          idx++;
+          t += 1.45 + Math.random() * 1.2;
+        }
+        break;
+      }
+
+      case 'tanpura': {
+        const strings = [324, 432, 432.5, 216];
+        const tGain = ctx.createGain();
+        tGain.gain.setValueAtTime(0.14, 0);
+
+        const tFilter = ctx.createBiquadFilter();
+        tFilter.type = 'lowpass';
+        tFilter.frequency.setValueAtTime(1100, 0);
+
+        strings.forEach((freq, i) => {
+          const osc = ctx.createOscillator();
+          osc.type = i === 3 ? 'sawtooth' : 'triangle';
+          osc.frequency.setValueAtTime(freq, 0);
+          osc.connect(tFilter);
+          osc.start(0);
+          osc.stop(safeDuration);
+        });
+
+        tFilter.connect(tGain);
+        tGain.connect(soundGain);
+        break;
+      }
+
+      default: {
+        // Fallback warm filtered pink noise for any custom/unknown layer ID
+        const pinkSrc = ctx.createBufferSource();
+        pinkSrc.buffer = getSharedPink();
+        pinkSrc.loop = true;
+        const f = ctx.createBiquadFilter();
+        f.type = 'lowpass';
+        f.frequency.setValueAtTime(900, 0);
+        pinkSrc.connect(f);
+        f.connect(soundGain);
+        pinkSrc.start(0);
+        pinkSrc.stop(safeDuration);
+        break;
+      }
+    }
+  }
+
   // OFFLINE AUDIO EXPORT (Dual-Format: Studio WAV 16-bit 44.1kHz or Compact MP3)
   public async renderOfflineAudio(
     durationSeconds: number,
-    activeNatureSounds: { id: string; volume: number }[],
+    activeNatureSounds?: { id: string; volume: number }[],
     onProgress?: (progress: number) => void,
     options?: {
       format?: 'wav' | 'mp3';
       baseFreq?: number;
       brainwaveMode?: BrainwaveMode;
       masterVol?: number;
+      musicalMode?: boolean;
+      musicalVolume?: number;
+      musicalModeStyle?: MusicalModeStyle;
     }
   ): Promise<{ blob: Blob; format: 'wav' | 'mp3'; mimeType: string; extension: string }> {
     const sampleRate = 44100;
@@ -4163,12 +5754,54 @@ class AudioEngine {
     }
     const offlineCtx = new OfflineCtx(2, totalFrames, sampleRate);
 
+    // Resolve active soundscape/nature layers (explicit array or fallback to staged levels)
+    const resolvedLayers: { id: string; volume: number }[] = Array.isArray(activeNatureSounds)
+      ? activeNatureSounds.filter((s) => s && typeof s.id === 'string' && Number.isFinite(s.volume) && s.volume > 0)
+      : Object.entries(this.stagedNatureLevels || {})
+          .filter(([, vol]) => Number.isFinite(vol) && vol > 0)
+          .map(([id, volume]) => ({ id, volume }));
+
+    // Resolve Musical Mode configuration (explicit option or live engine state)
+    const musicalEnabled =
+      options?.musicalMode !== undefined ? Boolean(options.musicalMode) : this.isMusicalModeEnabled;
+    const musicalVol = Math.max(
+      0,
+      Math.min(1, options?.musicalVolume ?? (this.chordsVolume > 0 ? this.chordsVolume : 0.6))
+    );
+    const musicalStyle: MusicalModeStyle =
+      options?.musicalModeStyle || this.musicalModeStyle || 'wave_adaptive';
+
+    // Summing headroom normalization (matches live engine recalculateNormalization)
+    const totalActiveSources = Math.max(1, 1 + resolvedLayers.length + (musicalEnabled ? 1 : 0));
+    const normGain = offlineCtx.createGain();
+    const normFactor =
+      totalActiveSources > 1
+        ? 1 / Math.sqrt(1 + (totalActiveSources - 1) * (this.isVolumeNormalized ? 0.55 : 0.42))
+        : 1.0;
+    normGain.gain.setValueAtTime(normFactor, 0);
+
+    // Master output bus with smooth anti-click fade-in and fade-out
     const master = offlineCtx.createGain();
-    const exportVol = options?.masterVol ?? (this.masterVol > 0 ? this.masterVol : 0.6);
-    master.gain.value = Math.max(0.1, Math.min(1.0, exportVol));
+    const exportVol = Math.max(
+      0.1,
+      Math.min(1.0, options?.masterVol ?? (this.masterVol > 0 ? this.masterVol : 0.6))
+    );
+    if (safeDuration >= 4) {
+      const fadeIn = Math.min(0.8, safeDuration * 0.1);
+      const fadeOut = Math.min(1.2, safeDuration * 0.12);
+      master.gain.setValueAtTime(0.0001, 0);
+      master.gain.linearRampToValueAtTime(exportVol, fadeIn);
+      master.gain.setValueAtTime(exportVol, safeDuration - fadeOut);
+      master.gain.linearRampToValueAtTime(0.0001, safeDuration);
+    } else {
+      const microFade = Math.min(0.015, safeDuration * 0.15);
+      master.gain.setValueAtTime(0.0001, 0);
+      master.gain.linearRampToValueAtTime(exportVol, microFade);
+      master.gain.setValueAtTime(exportVol, Math.max(microFade, safeDuration - microFade));
+      master.gain.linearRampToValueAtTime(0.0001, safeDuration);
+    }
 
     // Studio-Grade Dynamics Compressor & Ceiling Peak Limiter in Offline Render
-    // Prevents constructive multi-layer wave summation from ever hard-clipping or producing destructive distortion
     const limiter = offlineCtx.createDynamicsCompressor();
     limiter.threshold.value = -1.5;
     limiter.knee.value = 6.0;
@@ -4176,17 +5809,17 @@ class AudioEngine {
     limiter.attack.value = 0.002;
     limiter.release.value = 0.15;
 
+    normGain.connect(master);
     master.connect(limiter);
     limiter.connect(offlineCtx.destination);
 
-    // Tone Synth in Offline context (2 inputs: Left: 0, Right: 1)
+    // Carrier Tone Bus (matched to live startToneNodes gain = 0.36 so soundscapes & musical mode are clearly heard)
     const merger = offlineCtx.createChannelMerger(2);
     const targetMode = options?.brainwaveMode || this.brainwaveMode || 'alpha_healing';
     const modeConfig = BRAINWAVE_MODES[targetMode] || BRAINWAVE_MODES.alpha_healing;
     const beatHz = modeConfig?.beatHz ?? 10.0;
     const targetFreq = options?.baseFreq ?? this.baseFreq ?? 432;
 
-    // Left Osc
     const oscL = offlineCtx.createOscillator();
     oscL.type = 'sine';
     oscL.frequency.value = targetFreq;
@@ -4195,7 +5828,6 @@ class AudioEngine {
     oscL.connect(gainL);
     gainL.connect(merger, 0, 0);
 
-    // Right Osc
     const oscR = offlineCtx.createOscillator();
     oscR.type = 'sine';
     oscR.frequency.value = this.headphoneBinaural && beatHz > 0 ? targetFreq + beatHz : targetFreq;
@@ -4204,15 +5836,19 @@ class AudioEngine {
     oscR.connect(gainR);
     gainR.connect(merger, 0, 1);
 
-    // Sub bass
+    // Sub bass with warm low-pass filter (matching live startToneNodes)
     const sub = offlineCtx.createOscillator();
     sub.type = 'triangle';
     sub.frequency.value = targetFreq / 4;
+    const subFilter = offlineCtx.createBiquadFilter();
+    subFilter.type = 'lowpass';
+    subFilter.frequency.value = Math.min(350, Math.max(120, (targetFreq / 4) * 1.6));
     const subGain = offlineCtx.createGain();
-    subGain.gain.value = (this.subDroneVol || 0.4) * 0.28;
-    sub.connect(subGain);
+    subGain.gain.value = (this.subDroneVol ?? 0.4) * 0.28;
+    sub.connect(subFilter);
+    subFilter.connect(subGain);
 
-    // Harmonics
+    // Upper harmonic shimmer
     const harm = offlineCtx.createOscillator();
     harm.type = 'sine';
     harm.frequency.value = targetFreq * 2;
@@ -4227,154 +5863,91 @@ class AudioEngine {
     filter.frequency.value = Math.min(2400, Math.max(1200, targetFreq * 2.2));
     filter.Q.value = 0.707;
 
+    // Isochronic pulse modulator (matching live brainwave pulse depth)
+    const isochronicGain = offlineCtx.createGain();
+    isochronicGain.channelCount = 2;
+    isochronicGain.channelCountMode = 'explicit';
+    if (beatHz > 0 && this.pulseDepth > 0) {
+      const modDepth = this.pulseDepth * 0.22;
+      isochronicGain.gain.setValueAtTime(1.0 - modDepth, 0);
+      const isoLfo = offlineCtx.createOscillator();
+      isoLfo.type = 'sine';
+      isoLfo.frequency.setValueAtTime(beatHz, 0);
+      const isoDepthGain = offlineCtx.createGain();
+      isoDepthGain.gain.setValueAtTime(modDepth, 0);
+      isoLfo.connect(isoDepthGain);
+      isoDepthGain.connect(isochronicGain.gain);
+      isoLfo.start(0);
+      isoLfo.stop(safeDuration);
+    } else {
+      isochronicGain.gain.setValueAtTime(1.0, 0);
+    }
+
+    const toneGain = offlineCtx.createGain();
+    toneGain.channelCount = 2;
+    toneGain.channelCountMode = 'explicit';
+    toneGain.gain.setValueAtTime(0.36, 0);
+
     merger.connect(filter);
     subGain.connect(filter);
     harmGain.connect(filter);
-    filter.connect(master);
+    filter.connect(isochronicGain);
+    isochronicGain.connect(toneGain);
+    toneGain.connect(normGain);
 
     oscL.start(0);
     oscR.start(0);
     sub.start(0);
     harm.start(0);
+    oscL.stop(safeDuration);
+    oscR.stop(safeDuration);
+    sub.stop(safeDuration);
+    harm.stop(safeDuration);
 
-    // Simulate active nature & acoustic tool sounds with balanced gain into offline master
-    if (Array.isArray(activeNatureSounds)) {
-      activeNatureSounds.forEach(({ id, volume }) => {
-        if (!volume || volume <= 0) return;
-        const soundGain = offlineCtx.createGain();
-        soundGain.gain.value = volume * 0.42;
-        soundGain.connect(master);
+    // Lazily allocated shared seamless noise buffers (fast & memory-safe for up to 30-min renders)
+    let sharedPinkBuf: AudioBuffer | null = null;
+    let sharedBrownBuf: AudioBuffer | null = null;
+    const noiseDur = Math.min(4.0, Math.max(0.25, safeDuration));
+    const getSharedPink = () => {
+      if (!sharedPinkBuf) {
+        sharedPinkBuf = this.createSeamlessPinkNoiseBuffer(offlineCtx, noiseDur);
+      }
+      return sharedPinkBuf;
+    };
+    const getSharedBrown = () => {
+      if (!sharedBrownBuf) {
+        sharedBrownBuf = this.createSeamlessBrownNoiseBuffer(offlineCtx, noiseDur);
+      }
+      return sharedBrownBuf;
+    };
 
-        if (id === 'ocarina' || id === 'native_bass_flute' || id === 'huaca') {
-          let root = Number.isFinite(targetFreq) && targetFreq > 0 ? targetFreq : 432;
-          if (id === 'ocarina') {
-            while (root > 440) root /= 2;
-            while (root < 280) root *= 2;
-            const lullabyRoot = root > 390 ? root * 0.75 : root;
-            const ratios = [1.0, 1.5, 1.667, 1.5, 1.333, 1.25, 1.125, 1.0];
-            const stepDur = 1.4;
-            const totalNotes = Math.min(240, Math.ceil(safeDuration / stepDur));
-            for (let n = 0; n < totalNotes; n++) {
-              const startT = n * stepDur;
-              if (startT >= safeDuration) break;
-              const noteDur = Math.min(stepDur * 0.9, safeDuration - startT);
-              if (noteDur <= 0.08) break;
-              const osc = offlineCtx.createOscillator();
-              osc.type = 'sine';
-              osc.frequency.value = lullabyRoot * ratios[n % ratios.length];
-              const env = offlineCtx.createGain();
-              env.gain.setValueAtTime(0.0001, startT);
-              env.gain.linearRampToValueAtTime(0.28, startT + 0.09);
-              env.gain.exponentialRampToValueAtTime(0.0001, startT + noteDur);
-              osc.connect(env);
-              env.connect(soundGain);
-              osc.start(startT);
-              osc.stop(startT + noteDur + 0.02);
-            }
-          } else if (id === 'huaca') {
-            while (root > 360) root /= 2;
-            while (root < 180) root *= 2;
-            const huacaRoot = root > 320 ? root * 0.667 : root;
-            const ratios = [1.0, 1.2, 1.5, 1.333, 1.0];
-            const stepDur = 1.85;
-            const totalNotes = Math.min(200, Math.ceil(safeDuration / stepDur));
-            for (let n = 0; n < totalNotes; n++) {
-              const startT = n * stepDur;
-              if (startT >= safeDuration) break;
-              const noteDur = Math.min(stepDur * 0.92, safeDuration - startT);
-              if (noteDur <= 0.1) break;
-              const melodyFreq = huacaRoot * ratios[n % ratios.length];
-              const droneFreq = huacaRoot * (ratios[n % ratios.length] > 1.3 ? 1.0 : 0.75);
-              const oscM = offlineCtx.createOscillator();
-              oscM.type = 'sine';
-              oscM.frequency.value = melodyFreq;
-              const oscD = offlineCtx.createOscillator();
-              oscD.type = 'sine';
-              oscD.frequency.value = droneFreq;
-              const gD = offlineCtx.createGain();
-              gD.gain.value = 0.55;
-              const env = offlineCtx.createGain();
-              env.gain.setValueAtTime(0.0001, startT);
-              env.gain.linearRampToValueAtTime(0.26, startT + 0.24);
-              env.gain.exponentialRampToValueAtTime(0.0001, startT + noteDur);
-              oscM.connect(env);
-              oscD.connect(gD);
-              gD.connect(env);
-              env.connect(soundGain);
-              oscM.start(startT);
-              oscD.start(startT);
-              oscM.stop(startT + noteDur + 0.03);
-              oscD.stop(startT + noteDur + 0.03);
-            }
-          } else {
-            while (root > 220) root /= 2;
-            while (root < 110) root *= 2;
-            const bassRoot = root > 190 ? root * (2 / 3) : root;
-            const ratios = [1.0, 1.2, 1.333, 1.5, 1.8, 1.5, 1.333, 1.0];
-            const stepDur = 2.0;
-            const totalNotes = Math.min(200, Math.ceil(safeDuration / stepDur));
-            for (let n = 0; n < totalNotes; n++) {
-              const startT = n * stepDur;
-              if (startT >= safeDuration) break;
-              const noteDur = Math.min(stepDur * 0.92, safeDuration - startT);
-              if (noteDur <= 0.1) break;
-              const freq = bassRoot * ratios[n % ratios.length];
-              const osc1 = offlineCtx.createOscillator();
-              osc1.type = 'sine';
-              osc1.frequency.value = freq;
-              const osc2 = offlineCtx.createOscillator();
-              osc2.type = 'triangle';
-              osc2.frequency.value = freq * 2;
-              const g2 = offlineCtx.createGain();
-              g2.gain.value = 0.14;
-              const env = offlineCtx.createGain();
-              env.gain.setValueAtTime(0.0001, startT);
-              env.gain.linearRampToValueAtTime(0.32, startT + 0.22);
-              env.gain.exponentialRampToValueAtTime(0.0001, startT + noteDur);
-              osc1.connect(env);
-              osc2.connect(g2);
-              g2.connect(env);
-              env.connect(soundGain);
-              osc1.start(startT);
-              osc2.start(startT);
-              osc1.stop(startT + noteDur + 0.03);
-              osc2.stop(startT + noteDur + 0.03);
-            }
-          }
-          return;
-        }
+    // Render ALL active Soundscape Preset / Nature / Acoustic / Sacred layers faithfully
+    resolvedLayers.forEach(({ id, volume }) => {
+      this.renderOfflineNatureLayer(
+        offlineCtx,
+        safeDuration,
+        id,
+        volume,
+        targetFreq,
+        targetMode,
+        normGain,
+        getSharedPink,
+        getSharedBrown
+      );
+    });
 
-        // Seamless looped Pink/Brown noise generator for offline
-        const noiseBuffer = offlineCtx.createBuffer(1, sampleRate * 5, sampleRate);
-        const data = noiseBuffer.getChannelData(0);
-        let lastOut = 0;
-        for (let i = 0; i < data.length; i++) {
-          const white = Math.random() * 2 - 1;
-          data[i] = (lastOut + 0.02 * white) / 1.02;
-          lastOut = data[i];
-          data[i] *= 2.0;
-        }
-
-        // Apply smooth cosine window to loop boundaries to eliminate DC clicks
-        const fadeLen = Math.min(512, Math.floor(data.length / 2));
-        for (let i = 0; i < fadeLen; i++) {
-          const windowFactor = 0.5 * (1 - Math.cos((Math.PI * i) / fadeLen));
-          data[i] *= windowFactor;
-          data[data.length - 1 - i] *= windowFactor;
-        }
-
-        const noise = offlineCtx.createBufferSource();
-        noise.buffer = noiseBuffer;
-        noise.loop = true;
-
-        const f = offlineCtx.createBiquadFilter();
-        f.type = id === 'rain' ? 'lowpass' : 'bandpass';
-        f.frequency.value = id === 'rain' ? 1400 : 500;
-        f.Q.value = 1.0;
-        noise.connect(f);
-        f.connect(soundGain);
-        noise.start(0);
-      });
+    // Render Musical Mode (Harmonic Solfeggio Pads + Procedural Melody Voices + Wave Modulation)
+    if (musicalEnabled && musicalVol > 0) {
+      this.renderOfflineMusicalMode(
+        offlineCtx,
+        safeDuration,
+        targetFreq,
+        targetMode,
+        musicalStyle,
+        musicalVol,
+        normGain,
+        getSharedPink()
+      );
     }
 
     if (onProgress) onProgress(20);
@@ -4387,7 +5960,8 @@ class AudioEngine {
     } else {
       renderedBuffer = await new Promise<AudioBuffer>((resolve, reject) => {
         offlineCtx.oncomplete = (e: OfflineAudioCompletionEvent) => resolve(e.renderedBuffer);
-        (offlineCtx as any).onerror = (e: any) => reject(new Error('Offline audio render failed: ' + (e?.message || 'unknown error')));
+        (offlineCtx as any).onerror = (e: any) =>
+          reject(new Error('Offline audio render failed: ' + (e?.message || 'unknown error')));
       });
     }
 
@@ -4418,12 +5992,15 @@ class AudioEngine {
   // Backwards-compatible convenience wrapper
   public async renderOfflineWav(
     durationSeconds: number,
-    activeNatureSounds: { id: string; volume: number }[],
+    activeNatureSounds?: { id: string; volume: number }[],
     onProgress?: (progress: number) => void,
     options?: {
       baseFreq?: number;
       brainwaveMode?: BrainwaveMode;
       masterVol?: number;
+      musicalMode?: boolean;
+      musicalVolume?: number;
+      musicalModeStyle?: MusicalModeStyle;
     }
   ): Promise<Blob> {
     const res = await this.renderOfflineAudio(durationSeconds, activeNatureSounds, onProgress, {

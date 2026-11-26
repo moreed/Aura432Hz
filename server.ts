@@ -15,16 +15,16 @@ import {
   Ga4ApiError,
 } from './src/server/ga4Service.ts';
 import {
-  authenticateAdminLogin,
   authenticateAdminWithFirebase,
-  changeAdminPassword,
+  buildAdminSessionCookieHeader,
+  buildClearAdminSessionCookieHeader,
   getAdminAuthStatus,
   getAdminSecurityDetails,
+  isValidCookieCsrfHeaders,
   regenerateAdminRecoveryCodes,
-  revokeAdminBearerToken,
+  revokeAdminRequestSession,
   setAdminTwoFactor,
-  setupInitialAdminCredentials,
-  verifyAdminBearerToken,
+  verifyAdminRequestSession,
 } from './src/server/adminAuthService.ts';
 import {
   ROUTE_CONFIG,
@@ -73,8 +73,17 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-// Deployment & Cloudflare Connection Status Endpoint
+// Deployment & Cloudflare Connection Status Endpoint (Admin only)
 app.get(['/api/deployment/status', '/api/cloudflare/status'], (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const verified = verifyAdminRequestSession(req.headers.authorization, req.headers.cookie);
+  if (!verified) {
+    return res.status(403).json({
+      ok: false,
+      error: 'Forbidden: Active sanctuary administrator session required.',
+    });
+  }
+
   const cfRay = req.headers['cf-ray'] as string | undefined;
   const cfConnectingIp = req.headers['cf-connecting-ip'] as string | undefined;
   const cfVisitor = req.headers['cf-visitor'] as string | undefined;
@@ -190,41 +199,62 @@ app.use((req, res, next) => {
   next();
 });
 
-// Server-Verified Admin Authentication & Session Endpoints
+function isHttpsRequest(req: express.Request): boolean {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (forwardedProto === 'https') return true;
+  if (forwardedProto === 'http') return false;
+  const cfVisitor = String(req.headers['cf-visitor'] || '');
+  if (cfVisitor.includes('"scheme":"https"')) return true;
+  return Boolean(req.secure || req.protocol === 'https');
+}
+
+function checkCookieCsrf(req: express.Request): boolean {
+  return isValidCookieCsrfHeaders({
+    origin: req.headers.origin as string | undefined,
+    host: req.headers.host as string | undefined,
+    xForwardedHost: req.headers['x-forwarded-host'] as string | undefined,
+    xRequestedWith: req.headers['x-requested-with'] as string | undefined,
+  });
+}
+
+function verifyAdminMutationAuth(req: express.Request): {
+  ok: boolean;
+  statusCode: number;
+  error?: string;
+} {
+  const verified = verifyAdminRequestSession(req.headers.authorization, req.headers.cookie);
+  if (!verified) {
+    return { ok: false, statusCode: 401, error: 'Active administrator session required.' };
+  }
+  if (verified.source === 'cookie' && !checkCookieCsrf(req)) {
+    return { ok: false, statusCode: 403, error: 'Forbidden: Cross-origin CSRF verification failed.' };
+  }
+  return { ok: true, statusCode: 200 };
+}
+
+// Server-Verified Admin Authentication & Session Endpoints (Google OAuth Required)
 app.get('/api/admin/auth/status', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json({ success: true, ...getAdminAuthStatus() });
 });
 
-app.post('/api/admin/auth/setup', (req, res) => {
+app.post('/api/admin/auth/setup', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const { email, password, enable2FA } = req.body || {};
-  const result = setupInitialAdminCredentials(email, password, Boolean(enable2FA));
-  if (!result.success) {
-    return res.status(result.statusCode).json({ success: false, error: result.error });
-  }
-  return res.status(result.statusCode).json({
-    success: true,
-    session: result.session,
-    totpSecret: result.totpSecret,
-    otpauthUri: result.otpauthUri,
-    recoveryCodes: result.recoveryCodes,
-    totpEnabled: result.totpEnabled,
+  return res.status(403).json({
+    success: false,
+    error: 'Administrator access requires verified Google Sign-In.',
   });
 });
 
-app.post('/api/admin/auth/login', (req, res) => {
+app.post('/api/admin/auth/login', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const { email, password, twoFactorCode } = req.body || {};
-  const clientIp =
-    (req.headers['cf-connecting-ip'] as string | undefined) ||
-    req.ip ||
-    'unknown';
-  const result = authenticateAdminLogin(email, password, twoFactorCode, clientIp);
-  if (!result.success) {
-    return res.status(result.statusCode).json({ success: false, error: result.error });
-  }
-  return res.status(200).json({ success: true, session: result.session });
+  return res.status(403).json({
+    success: false,
+    error: 'Administrator access requires verified Google Sign-In.',
+  });
 });
 
 app.post('/api/admin/auth/firebase-login', async (req, res) => {
@@ -235,50 +265,75 @@ app.post('/api/admin/auth/firebase-login', async (req, res) => {
     req.ip ||
     'unknown';
   const result = await authenticateAdminWithFirebase(idToken, twoFactorCode, clientIp);
-  if (!result.success) {
+  if (!result.success || !result.session) {
     return res.status(result.statusCode).json({ success: false, error: result.error });
   }
+  res.setHeader('Set-Cookie', buildAdminSessionCookieHeader(result.session.token, isHttpsRequest(req)));
   return res.status(200).json({ success: true, session: result.session });
 });
 
 app.get('/api/admin/auth/session', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const session = verifyAdminBearerToken(req.headers.authorization);
-  if (!session) {
+  const verified = verifyAdminRequestSession(req.headers.authorization, req.headers.cookie);
+  if (!verified) {
     return res.status(401).json({ success: false, authenticated: false });
   }
-  return res.json({ success: true, authenticated: true, session });
+  // Never expose raw HttpOnly cookie token back into client JS
+  const safeSession =
+    verified.source === 'bearer'
+      ? verified.session
+      : {
+          email: verified.session.email,
+          verifiedAt: verified.session.verifiedAt,
+          expiresAt: verified.session.expiresAt,
+          token: '',
+          cookieAuthenticated: true,
+        };
+  return res.json({ success: true, authenticated: true, session: safeSession });
 });
 
 app.post('/api/admin/auth/logout', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  revokeAdminBearerToken(req.headers.authorization);
+  const verified = verifyAdminRequestSession(req.headers.authorization, req.headers.cookie);
+  if (verified?.source === 'cookie' && !checkCookieCsrf(req)) {
+    return res.status(403).json({ success: false, error: 'Forbidden: Cross-origin CSRF verification failed.' });
+  }
+  revokeAdminRequestSession(req.headers.authorization, req.headers.cookie);
+  res.setHeader('Set-Cookie', buildClearAdminSessionCookieHeader(isHttpsRequest(req)));
   return res.json({ success: true });
 });
 
 app.get('/api/admin/auth/security', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const details = getAdminSecurityDetails(req.headers.authorization);
+  const details = getAdminSecurityDetails(req.headers.authorization, req.headers.cookie);
   if (!details) {
     return res.status(401).json({ success: false, error: 'Active administrator session required.' });
   }
   return res.json({ success: true, security: details });
 });
 
-app.post('/api/admin/auth/change-password', (req, res) => {
+// Password mutation is disabled — Administrator access requires verified Google Sign-In only
+app.post('/api/admin/auth/change-password', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const { currentPassword, newPassword } = req.body || {};
-  const result = changeAdminPassword(req.headers.authorization, currentPassword, newPassword);
-  if (!result.success) {
-    return res.status(result.statusCode).json({ success: false, error: result.error });
-  }
-  return res.json({ success: true });
+  return res.status(403).json({
+    success: false,
+    error: 'Administrator access requires verified Google Sign-In.',
+  });
 });
 
 app.post('/api/admin/auth/2fa', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const { enabled } = req.body || {};
-  const result = setAdminTwoFactor(req.headers.authorization, Boolean(enabled));
+  const authCheck = verifyAdminMutationAuth(req);
+  if (!authCheck.ok) {
+    return res.status(authCheck.statusCode).json({ success: false, error: authCheck.error });
+  }
+  const { enabled, rotateSecret } = req.body || {};
+  const result = setAdminTwoFactor(
+    req.headers.authorization,
+    Boolean(enabled),
+    Boolean(rotateSecret),
+    req.headers.cookie
+  );
   if (!result.success) {
     return res.status(result.statusCode).json({ success: false, error: result.error });
   }
@@ -287,16 +342,20 @@ app.post('/api/admin/auth/2fa', (req, res) => {
 
 app.post('/api/admin/auth/recovery-codes/regenerate', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  const result = regenerateAdminRecoveryCodes(req.headers.authorization);
+  const authCheck = verifyAdminMutationAuth(req);
+  if (!authCheck.ok) {
+    return res.status(authCheck.statusCode).json({ success: false, error: authCheck.error });
+  }
+  const result = regenerateAdminRecoveryCodes(req.headers.authorization, req.headers.cookie);
   if (!result.success) {
     return res.status(result.statusCode).json({ success: false, error: result.error });
   }
   return res.json({ success: true, recoveryCodes: result.recoveryCodes });
 });
 
-// Strict Server-Verified Admin Gate: Requires active cryptographic Bearer session token
+// Strict Server-Verified Admin Gate: Requires active cryptographic Bearer token or CSRF-validated HttpOnly session cookie
 function isAuthorizedAdminRequest(req: express.Request): boolean {
-  return Boolean(verifyAdminBearerToken(req.headers.authorization));
+  return verifyAdminMutationAuth(req).ok;
 }
 
 // Affiliate Product metadata fetch endpoint (Admin only)
@@ -455,9 +514,43 @@ app.all('/api/usage-event', (req, res) => {
   return res.status(200).json({ ok: true, accepted: true });
 });
 
-// GET /api/ga4/properties: Discover accessible GA4 properties using client's OAuth Bearer token
+function verifyGa4AdminGate(req: express.Request): { ok: boolean; statusCode: number; error?: string } {
+  const adminHeader = typeof req.headers['x-admin-session'] === 'string'
+    ? `Bearer ${req.headers['x-admin-session'].trim()}`
+    : undefined;
+  const verified = verifyAdminRequestSession(adminHeader, req.headers.cookie);
+  if (!verified) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error: 'Forbidden: Active sanctuary administrator session required.',
+    };
+  }
+  if (verified.source === 'cookie' && req.method === 'POST') {
+    const csrfOk = isValidCookieCsrfHeaders({
+      origin: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+      host: typeof req.headers.host === 'string' ? req.headers.host : undefined,
+      xForwardedHost: typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : undefined,
+      xRequestedWith: typeof req.headers['x-requested-with'] === 'string' ? req.headers['x-requested-with'] : undefined,
+    });
+    if (!csrfOk) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: 'Forbidden: Cross-origin CSRF verification failed.',
+      };
+    }
+  }
+  return { ok: true, statusCode: 200 };
+}
+
+// GET /api/ga4/properties: Discover accessible GA4 properties using admin's OAuth Bearer token
 app.get('/api/ga4/properties', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
+  const gate = verifyGa4AdminGate(req);
+  if (!gate.ok) {
+    return res.status(gate.statusCode).json({ success: false, error: gate.error });
+  }
   const authHeader = req.headers['authorization'] || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) {
@@ -479,6 +572,10 @@ app.get('/api/ga4/properties', async (req, res) => {
 // Shared handler for POST and GET /api/ga4/sync (Bearer token via Authorization header only)
 const handleGa4SyncRequest = async (req: express.Request, res: express.Response) => {
   res.setHeader('Cache-Control', 'no-store');
+  const gate = verifyGa4AdminGate(req);
+  if (!gate.ok) {
+    return res.status(gate.statusCode).json({ success: false, error: gate.error });
+  }
   const authHeader = req.headers['authorization'] || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) {
@@ -514,37 +611,112 @@ const handleGa4SyncRequest = async (req: express.Request, res: express.Response)
 app.post('/api/ga4/sync', handleGa4SyncRequest);
 app.get('/api/ga4/sync', handleGa4SyncRequest);
 
+const MAX_SITE_CONTENT_BYTES = 64 * 1024;
+const ALLOWED_SITE_CONTENT_TOP_KEYS = new Set([
+  'social',
+  'socialVisibility',
+  'flags',
+  'underConstruction',
+  'announcementEnabled',
+  'announcementBadge',
+  'announcementText',
+  'heroBadge',
+  'heroTitle',
+  'heroSubtitle',
+  'brandName',
+  'footerTagline',
+  'dailyAffirmation',
+  'contactEmail',
+  'updatedAt',
+  'lastUpdatedBy',
+]);
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizePlainRecord(input: unknown, allowedKeys?: Set<string>): Record<string, any> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return {};
+  }
+  const clean: Record<string, any> = {};
+  for (const [key, value] of Object.entries(input as Record<string, any>)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
+    if (allowedKeys && !allowedKeys.has(key)) continue;
+    clean[key] = value;
+  }
+  return clean;
+}
+
+function sanitizeSafeUrlField(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
+    }
+  } catch {}
+  return '';
+}
+
+function sanitizeSocialRecord(input: unknown): Record<string, any> {
+  const raw = sanitizePlainRecord(input);
+  const urlKeys = ['facebookUrl', 'instagramUrl', 'tiktokUrl', 'youtubeUrl', 'twitterUrl', 'telegramUrl'];
+  for (const k of urlKeys) {
+    if (k in raw) {
+      raw[k] = sanitizeSafeUrlField(raw[k]);
+    }
+  }
+  if (Array.isArray(raw.customLinks)) {
+    raw.customLinks = raw.customLinks
+      .slice(0, 20)
+      .filter((item: any) => item && typeof item === 'object')
+      .map((item: any) => ({
+        id: typeof item.id === 'string' ? item.id.slice(0, 80) : '',
+        label: typeof item.label === 'string' ? item.label.slice(0, 100) : '',
+        url: sanitizeSafeUrlField(item.url),
+        visible: item.visible !== false,
+      }))
+      .filter((item: any) => item.label && item.url);
+  }
+  return raw;
+}
+
 // POST /api/site-content: Updates and persists site configuration across all devices and visitors (Admin only)
 app.post('/api/site-content', (req, res) => {
   if (!isAuthorizedAdminRequest(req)) {
     return res.status(403).json({
-      error: 'Forbidden: Only the sanctuary administrator (moreed.raouf@gmail.com) can modify site settings.',
+      error: 'Forbidden: Active sanctuary administrator session required.',
     });
   }
   try {
-    const updates = req.body;
-    if (!updates || typeof updates !== 'object') {
+    const rawUpdates = req.body;
+    if (!rawUpdates || typeof rawUpdates !== 'object' || Array.isArray(rawUpdates)) {
       return res.status(400).json({ error: 'Valid site content payload required' });
     }
+    const serializedBytes = Buffer.byteLength(JSON.stringify(rawUpdates), 'utf8');
+    if (serializedBytes > MAX_SITE_CONTENT_BYTES) {
+      return res.status(413).json({ error: 'Site content payload exceeds 64 KB limit.' });
+    }
+    const updates = sanitizePlainRecord(rawUpdates, ALLOWED_SITE_CONTENT_TOP_KEYS);
     const current = readPersistedSiteContent() || {};
     const merged = {
       ...current,
       ...updates,
       social: {
         ...(current.social || {}),
-        ...(updates.social || {}),
+        ...sanitizeSocialRecord(updates.social),
       },
       socialVisibility: {
         ...(current.socialVisibility || {}),
-        ...(updates.socialVisibility || {}),
+        ...sanitizePlainRecord(updates.socialVisibility),
       },
       flags: {
         ...(current.flags || {}),
-        ...(updates.flags || {}),
+        ...sanitizePlainRecord(updates.flags),
       },
       underConstruction: {
         ...(current.underConstruction || {}),
-        ...(updates.underConstruction || {}),
+        ...sanitizePlainRecord(updates.underConstruction),
       },
       updatedAt: new Date().toISOString(),
     };
@@ -560,7 +732,7 @@ app.post('/api/site-content', (req, res) => {
 app.post('/api/site-content/toggle-construction', (req, res) => {
   if (!isAuthorizedAdminRequest(req)) {
     return res.status(403).json({
-      error: 'Forbidden: Only the sanctuary administrator (moreed.raouf@gmail.com) can modify site settings.',
+      error: 'Forbidden: Active sanctuary administrator session required.',
     });
   }
   try {
@@ -687,7 +859,7 @@ async function startServer() {
       immutable: true,
     }));
     app.use(express.static(distPath, {
-      dotfiles: 'allow',
+      dotfiles: 'ignore',
       index: false,
       redirect: false,
       maxAge: '1d',

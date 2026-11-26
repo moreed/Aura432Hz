@@ -1,26 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import {
   ShieldCheck,
-  Key,
   Smartphone,
-  Eye,
-  EyeOff,
   X,
   AlertCircle,
-  CheckCircle2,
   RefreshCw,
-  Copy,
-  Check,
-  Lock,
 } from 'lucide-react';
 import {
-  AUTHORIZED_ADMIN_EMAIL,
   AdminAuthStatusResponse,
-  AdminSetupResult,
   fetchAdminAuthStatus,
-  setupAdminAccount,
   verifyAdminFirebaseLogin,
-  verifyAdminLogin,
 } from '../services/adminAuth';
 import { UserProfile, auth, signInWithGoogleOneClick } from '../services/firebase';
 import { FlatLogo } from './FlatLogo';
@@ -39,41 +28,22 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const [authStatus, setAuthStatus] = useState<AdminAuthStatusResponse | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
 
-  const [curatorEmail, setCuratorEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [enable2FAOnSetup, setEnable2FAOnSetup] = useState(false);
   const [twoFactorCode, setTwoFactorCode] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-
-  // One-time setup completion view (shows freshly generated recovery codes & TOTP secret once)
-  const [setupCompleteData, setSetupCompleteData] = useState<{
-    profile: UserProfile;
-    result: AdminSetupResult;
-  } | null>(null);
-  const [copiedBackup, setCopiedBackup] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
 
     let cancelled = false;
-    setCuratorEmail(AUTHORIZED_ADMIN_EMAIL);
-    setPassword('');
-    setConfirmPassword('');
-    setEnable2FAOnSetup(false);
     setTwoFactorCode('');
     setError(null);
-    setSetupCompleteData(null);
-    setCopiedBackup(false);
     setStatusLoading(true);
 
     fetchAdminAuthStatus()
       .then((status) => {
         if (!cancelled) {
           setAuthStatus(status);
-          if (status.adminEmail) setCuratorEmail(status.adminEmail);
         }
       })
       .catch((err) => {
@@ -106,7 +76,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     uid: auth.currentUser?.uid || 'admin_sanctuary_master',
     email: email.toLowerCase(),
     displayName: 'Sanctuary Lead',
-    photoURL: 'https://api.dicebear.com/7.x/bottts/svg?seed=admin-sanctuary',
+    photoURL: auth.currentUser?.photoURL || 'https://api.dicebear.com/7.x/bottts/svg?seed=admin-sanctuary',
     role: 'admin',
     status: 'active',
     totalVisits: 1,
@@ -115,79 +85,10 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     lastLoginAt: new Date().toISOString(),
   });
 
-  const handleSetupSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGoogleAdminLogin = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setError(null);
 
-    const emailTrimmed = curatorEmail.trim();
-    if (!emailTrimmed) {
-      setError('Please enter your curator email.');
-      return;
-    }
-    if (password.trim().length < 8) {
-      setError('Choose a master password with at least 8 characters.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setError('Passwords do not match.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const result = await setupAdminAccount(emailTrimmed, password, enable2FAOnSetup);
-      if (!result.success || !result.session) {
-        setError(result.error || 'Could not complete admin setup.');
-        return;
-      }
-
-      const profile = buildAdminProfile(result.session.email);
-      setSetupCompleteData({ profile, result });
-    } catch (err: any) {
-      setError(err?.message || 'Setup failed.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    const emailTrimmed = curatorEmail.trim();
-    if (!emailTrimmed) {
-      setError('Please enter your curator email.');
-      return;
-    }
-    if (!password.trim()) {
-      setError('Please enter your master password.');
-      return;
-    }
-    if (authStatus?.require2FA && !twoFactorCode.trim()) {
-      setError('Please enter your 6-digit Authenticator code or an unused recovery code.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const result = await verifyAdminLogin(emailTrimmed, password, twoFactorCode);
-      if (!result.success || !result.session) {
-        setError(result.error || 'Administrator verification failed.');
-        return;
-      }
-
-      const adminProfile = buildAdminProfile(result.session.email);
-      onSuccess(adminProfile);
-      onClose();
-    } catch (err: any) {
-      setError(err?.message || 'Authentication error.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleOwnerLogin = async () => {
-    setError(null);
     if (authStatus?.require2FA && !twoFactorCode.trim()) {
       setError('Please enter your 6-digit Authenticator code or an unused recovery code first.');
       return;
@@ -195,15 +96,8 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
     setLoading(true);
     try {
-      let firebaseUser = auth.currentUser;
-      if (
-        !firebaseUser ||
-        !firebaseUser.email ||
-        firebaseUser.email.toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()
-      ) {
-        await signInWithGoogleOneClick();
-        firebaseUser = auth.currentUser;
-      }
+      await signInWithGoogleOneClick('admin');
+      const firebaseUser = auth.currentUser;
 
       if (!firebaseUser) {
         setError('Google sign-in did not return an active account. Please try again.');
@@ -213,7 +107,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       const idToken = await firebaseUser.getIdToken(true);
       const result = await verifyAdminFirebaseLogin(idToken, twoFactorCode);
       if (!result.success || !result.session) {
-        setError(result.error || 'Google owner verification failed.');
+        setError(result.error || 'Administrator Google verification failed.');
         return;
       }
 
@@ -221,42 +115,22 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       onSuccess(adminProfile);
       onClose();
     } catch (err: any) {
+      if (err?.code === 'auth/redirect-initiated') {
+        return;
+      }
       if (err?.code === 'auth/popup-closed-by-user') {
         setError('Google sign-in popup was closed before completing.');
       } else if (err?.code === 'auth/unauthorized-domain') {
         setError(
-          `Google Sign-In is not authorized on "${window.location.hostname}". Use your server ADMIN_PASSCODE master password instead.`
+          `Google Sign-In is not authorized on "${window.location.hostname}". Add this domain in Firebase Console Authorized Domains.`
         );
       } else {
-        setError(err?.message || 'Google owner sign-in failed.');
+        setError(err?.message || 'Google administrator sign-in failed.');
       }
     } finally {
       setLoading(false);
     }
   };
-
-  const handleCopyRecoveryBundle = () => {
-    if (!setupCompleteData?.result) return;
-    const { totpSecret, recoveryCodes } = setupCompleteData.result;
-    const bundle = [
-      'Aura 432Hz Sanctuary — Admin Recovery Backup',
-      totpSecret ? `2FA Secret (Base32): ${totpSecret}` : '',
-      recoveryCodes?.length ? `One-Time Recovery Codes:\n${recoveryCodes.join('\n')}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-    navigator.clipboard.writeText(bundle);
-    setCopiedBackup(true);
-    setTimeout(() => setCopiedBackup(false), 2500);
-  };
-
-  const handleFinishSetup = () => {
-    if (!setupCompleteData) return;
-    onSuccess(setupCompleteData.profile);
-    onClose();
-  };
-
-  const isSetupMode = authStatus?.mode === 'setup' && !authStatus.configured;
 
   return (
     <div
@@ -264,7 +138,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       aria-modal="true"
       className="fixed inset-0 z-[90] flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto overscroll-contain animate-in fade-in duration-200"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !loading && !setupCompleteData) onClose();
+        if (e.target === e.currentTarget && !loading) onClose();
       }}
     >
       <div className="bg-slate-900 border border-indigo-500/40 rounded-2xl sm:rounded-3xl w-full max-w-md p-4 sm:p-6 landscape:p-4 shadow-2xl space-y-4 sm:space-y-5 relative overflow-y-auto overscroll-contain text-slate-100 max-h-[92dvh] landscape:max-h-[94dvh] my-auto">
@@ -276,37 +150,25 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             <FlatLogo size={44} showText={false} />
             <div>
               <h3 className="text-base font-semibold text-slate-100 flex items-center gap-1.5">
-                <span>
-                  {setupCompleteData
-                    ? 'Save Recovery Credentials'
-                    : isSetupMode
-                    ? 'Set Up Admin Access'
-                    : 'Sanctuary Portal Login'}
-                </span>
+                <span>Sanctuary Portal Login</span>
                 <span className="text-[10px] bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 px-2 py-0.5 rounded-full font-mono">
-                  {isSetupMode ? 'First-Run Setup' : 'Server Verified'}
+                  Google Verified
                 </span>
               </h3>
               <p className="text-xs text-slate-400">
-                {setupCompleteData
-                  ? 'Store these credentials offline before continuing'
-                  : isSetupMode
-                  ? 'Create a server-hashed master password for this sanctuary'
-                  : 'Restricted Sanctuary Curator & Administrator Access'}
+                Restricted Sanctuary Curator &amp; Administrator Access
               </p>
             </div>
           </div>
-          {!setupCompleteData && (
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={loading}
-              className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 inline-flex items-center justify-center shrink-0 transition-colors disabled:opacity-40 cursor-pointer"
-              aria-label="Close modal"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={loading}
+            className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800 inline-flex items-center justify-center shrink-0 transition-colors disabled:opacity-40 cursor-pointer"
+            aria-label="Close modal"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
         {error && (
@@ -321,196 +183,13 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             <RefreshCw className="w-5 h-5 text-indigo-400 animate-spin" />
             <span>Checking server security state...</span>
           </div>
-        ) : setupCompleteData ? (
-          <div className="space-y-4">
-            <div className="p-3.5 rounded-2xl bg-emerald-950/40 border border-emerald-500/40 text-xs text-emerald-200 flex items-start gap-2.5">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              <span>
-                Master password hashed and stored on the server. Save your unique 2FA secret and one-time recovery codes now — recovery codes are not shown again.
-              </span>
-            </div>
-
-            {setupCompleteData.result.totpSecret && (
-              <div className="space-y-1.5">
-                <span className="text-[11px] font-medium text-slate-300 block">
-                  Authenticator Secret (Base32)
-                </span>
-                <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 font-mono text-xs text-sky-300 break-all">
-                  {setupCompleteData.result.totpSecret}
-                </div>
-              </div>
-            )}
-
-            {setupCompleteData.result.recoveryCodes && setupCompleteData.result.recoveryCodes.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-slate-300">
-                    One-Time Emergency Recovery Codes
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCopyRecoveryBundle}
-                    className="inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200 cursor-pointer"
-                  >
-                    {copiedBackup ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedBackup ? 'Copied' : 'Copy All'}</span>
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {setupCompleteData.result.recoveryCodes.map((code) => (
-                    <div
-                      key={code}
-                      className="p-2 rounded-xl bg-slate-950 border border-slate-800 font-mono text-[11px] text-indigo-300 text-center"
-                    >
-                      {code}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleFinishSetup}
-              className="w-full py-3 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
-            >
-              <ShieldCheck className="w-4 h-4" />
-              <span>Continue to Sanctuary Console</span>
-            </button>
-          </div>
-        ) : isSetupMode ? (
-          <form onSubmit={handleSetupSubmit} className="space-y-4">
-            <div className="p-3 rounded-xl bg-indigo-950/40 border border-indigo-500/30 text-[11px] text-indigo-200 leading-relaxed">
-              No administrator password has been claimed on this server yet. Set your master password once below to lock down admin controls.
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="setup_email_input" className="text-xs font-medium text-slate-300">
-                Curator Identity
-              </label>
-              <input
-                id="setup_email_input"
-                type="email"
-                required
-                value={curatorEmail}
-                onChange={(e) => setCuratorEmail(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 text-xs focus:outline-none focus:border-indigo-400 transition-colors font-mono"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="setup_password_input" className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                <Key className="w-3.5 h-3.5 text-indigo-400" />
-                <span>Create Master Password</span>
-              </label>
-              <div className="relative">
-                <input
-                  id="setup_password_input"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  minLength={8}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 8 characters"
-                  className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 text-xs focus:outline-none focus:border-indigo-400 pr-10 transition-colors"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 p-1 cursor-pointer"
-                  title={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="setup_confirm_password" className="text-xs font-medium text-slate-300">
-                Confirm Master Password
-              </label>
-              <input
-                id="setup_confirm_password"
-                type={showPassword ? 'text' : 'password'}
-                required
-                minLength={8}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Re-enter master password"
-                className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 text-xs focus:outline-none focus:border-indigo-400 transition-colors"
-              />
-            </div>
-
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-950/70 border border-slate-800 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={enable2FAOnSetup}
-                onChange={(e) => setEnable2FAOnSetup(e.target.checked)}
-                className="mt-0.5 rounded border-slate-600 text-indigo-500 focus:ring-indigo-500"
-              />
-              <span className="text-[11px] text-slate-300 leading-relaxed">
-                Require 2FA Authenticator code on future sign-ins (you can also enable or disable this anytime in the Security tab).
-              </span>
-            </label>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-xs shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
-            >
-              {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
-              <span>{loading ? 'Securing Admin Vault...' : 'Claim & Lock Admin Access'}</span>
-            </button>
-          </form>
         ) : (
-          <form onSubmit={handleLogin} className="space-y-4">
-            {authStatus?.mode === 'env' && (
-              <div className="p-3 rounded-xl bg-indigo-950/40 border border-indigo-500/30 text-[11px] text-indigo-200 leading-relaxed">
-                Server <code className="font-mono text-indigo-100">ADMIN_PASSCODE</code> secret is active. Enter your configured passcode below, or unlock directly with your verified Google owner account.
-              </div>
-            )}
-
-            {/* Curator Identity Email field */}
-            <div className="space-y-1.5">
-              <label htmlFor="curator_email_input" className="text-xs font-medium text-slate-300">
-                Curator Identity
-              </label>
-              <input
-                id="curator_email_input"
-                type="email"
-                required
-                value={curatorEmail}
-                onChange={(e) => setCuratorEmail(e.target.value)}
-                placeholder="Enter authorized curator email"
-                className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 text-xs focus:outline-none focus:border-indigo-400 transition-colors font-mono cursor-text"
-              />
-            </div>
-
-            {/* Master Password Input */}
-            <div className="space-y-1.5">
-              <label htmlFor="curator_password_input" className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                <Key className="w-3.5 h-3.5 text-indigo-400" />
-                <span>Master Password</span>
-              </label>
-              <div className="relative">
-                <input
-                  id="curator_password_input"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter master password"
-                  className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 text-xs focus:outline-none focus:border-indigo-400 pr-10 transition-colors"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 p-1 cursor-pointer"
-                  title={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
+          <form onSubmit={handleGoogleAdminLogin} className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-indigo-950/40 border border-indigo-500/30 text-xs text-indigo-200 leading-relaxed flex items-start gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+              <span>
+                Administrator access is secured exclusively with verified Google Authentication. Sign in with your authorized Google administrator account to continue.
+              </span>
             </div>
 
             {/* Two-Factor Authentication (2FA) Input (only shown when enabled on server) */}
@@ -531,7 +210,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 text-xs font-mono tracking-widest focus:outline-none focus:border-indigo-400 transition-colors text-center uppercase"
                 />
                 <p className="text-[10px] text-slate-400">
-                  Enter the rotating 6-digit code from your authenticator app or an unused one-time recovery code.
+                  Enter the rotating 6-digit code from your authenticator app or an unused one-time recovery code before signing in.
                 </p>
               </div>
             )}
@@ -539,39 +218,37 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-3 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-xs shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2 transition-all active:scale-98 cursor-pointer"
+              className="w-full py-3.5 px-4 rounded-2xl bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-900 font-semibold text-xs transition-all shadow-md flex items-center justify-center gap-3 active:scale-98 cursor-pointer"
             >
               {loading ? (
-                <RefreshCw className="w-4 h-4 animate-spin" />
+                <RefreshCw className="w-4 h-4 animate-spin text-slate-700" />
               ) : (
-                <ShieldCheck className="w-4 h-4" />
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+                  <path
+                    fill="#4285F4"
+                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
+                  />
+                </svg>
               )}
-              <span>{loading ? 'Verifying Credentials...' : 'Unlock Sanctuary Console'}</span>
+              <span>{loading ? 'Verifying with Google...' : 'Sign in with Google'}</span>
             </button>
-
-            {authStatus?.googleOwnerAuthAvailable !== false && (
-              <div className="space-y-3 pt-1">
-                <div className="flex items-center gap-2 text-[10px] text-slate-400 uppercase tracking-wider">
-                  <span className="h-px flex-1 bg-slate-800" />
-                  <span>or</span>
-                  <span className="h-px flex-1 bg-slate-800" />
-                </div>
-                <button
-                  type="button"
-                  onClick={handleGoogleOwnerLogin}
-                  disabled={loading}
-                  className="w-full py-2.5 px-4 rounded-2xl bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-slate-100 font-medium text-xs border border-slate-700 hover:border-indigo-400/60 flex items-center justify-center gap-2 transition-all cursor-pointer"
-                >
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                  <span>Sign in with Google ({AUTHORIZED_ADMIN_EMAIL})</span>
-                </button>
-              </div>
-            )}
           </form>
         )}
 
         <div className="text-[10px] text-slate-400 text-center leading-relaxed">
-          Server-Verified Access &bull; In-Memory Session Token &bull; Salted Scrypt Protection
+          Server-Verified Access &bull; Google OAuth &bull; HttpOnly Session
         </div>
       </div>
     </div>

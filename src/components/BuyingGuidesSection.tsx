@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { sanitizeExternalUrl } from '../services/safeUrl';
 import {
   BookOpen,
   Headphones,
@@ -578,7 +579,7 @@ export const BuyingGuidesSection: React.FC = () => {
                 <li key={idx}>
                   {s.url ? (
                     <a
-                      href={s.url}
+                      href={sanitizeExternalUrl(s.url, '#')}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-sky-400 hover:underline inline-flex items-center gap-1"

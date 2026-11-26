@@ -79,7 +79,7 @@ export const SacredLotusBreathVisualizer: React.FC<SacredLotusBreathVisualizerPr
   const [showGuideMenu, setShowGuideMenu] = useState(false);
 
   // Animation & breath playback state
-  const [isPlaying, setIsPlaying] = useState(true);
+  const [isPlaying, setIsPlaying] = useState(false);
   const [phase, setPhase] = useState<BreathPhase>('Inhale');
   const [phaseProgress, setPhaseProgress] = useState(0); // 0 to 1
   const [scale, setScale] = useState(0.8);
@@ -162,7 +162,6 @@ export const SacredLotusBreathVisualizer: React.FC<SacredLotusBreathVisualizerPr
     phaseStartTimeRef.current = Date.now();
     setPhaseProgress(0);
     setCycleCount(1);
-    setIsPlaying(true);
   };
 
   // Main high-performance animation loop

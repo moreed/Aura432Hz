@@ -109,6 +109,7 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
     try {
       const res = await fetch('/api/research/daily-auto-fetch', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...getAdminAuthHeaders(),
@@ -141,6 +142,7 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
     try {
       const response = await fetch('/api/fetch-article-metadata', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...getAdminAuthHeaders(),

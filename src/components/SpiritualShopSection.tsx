@@ -39,16 +39,9 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
   });
   const [subscribeMessage, setSubscribeMessage] = useState<string | null>(null);
 
-  // Apply SEO on mount
+  // Apply SEO on mount (without auto-scrolling the page)
   React.useEffect(() => {
     applyPageSeo('gear', false);
-    if (!highlightProductId) {
-      window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-      if (document.documentElement) document.documentElement.scrollTop = 0;
-      if (document.body) document.body.scrollTop = 0;
-    } else {
-      window.scrollTo({ top: 380, behavior: 'smooth' });
-    }
   }, [highlightProductId]);
 
   // Handle Notify Me Submission

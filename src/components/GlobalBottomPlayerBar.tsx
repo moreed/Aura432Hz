@@ -34,6 +34,7 @@ interface GlobalBottomPlayerBarProps {
   onOpenExportAudio?: () => void;
   onOpenExportModal?: () => void;
   brainwavePulseDuration?: number;
+  animateEntrance?: boolean;
 }
 
 export const GlobalBottomPlayerBar: React.FC<GlobalBottomPlayerBarProps> = ({
@@ -56,6 +57,7 @@ export const GlobalBottomPlayerBar: React.FC<GlobalBottomPlayerBarProps> = ({
   onOpenExportAudio,
   onOpenExportModal,
   brainwavePulseDuration = 5.5,
+  animateEntrance = false,
 }) => {
   const handleOpenExport = onOpenExportModal || onOpenExportAudio;
   const isMuted = masterVolume === 0;
@@ -79,7 +81,7 @@ export const GlobalBottomPlayerBar: React.FC<GlobalBottomPlayerBarProps> = ({
     <aside
       role="region"
       aria-label="Persistent bottom audio player controls"
-      className="fixed bottom-0 left-0 right-0 z-50 bg-slate-950/95 backdrop-blur-2xl border-t border-slate-800 shadow-[0_-8px_30px_rgba(0,0,0,0.6)] py-2 landscape:py-1.5 sm:py-2.5 md:py-3 px-2.5 landscape:px-3 sm:px-4 md:px-6 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] pl-[max(0.625rem,env(safe-area-inset-left,0px))] pr-[max(0.625rem,env(safe-area-inset-right,0px))] animate-in slide-in-from-bottom-5 duration-200"
+      className={`fixed bottom-0 left-0 right-0 z-50 min-h-[60px] sm:min-h-[68px] bg-slate-950/95 backdrop-blur-2xl border-t border-slate-800 shadow-[0_-8px_30px_rgba(0,0,0,0.6)] py-2 landscape:py-1.5 sm:py-2.5 md:py-3 px-2.5 landscape:px-3 sm:px-4 md:px-6 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] pl-[max(0.625rem,env(safe-area-inset-left,0px))] pr-[max(0.625rem,env(safe-area-inset-right,0px))] ${animateEntrance ? 'animate-in slide-in-from-bottom-5 duration-200' : ''}`}
     >
       <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 sm:gap-3 md:gap-4 lg:gap-6">
         {/* Left: Current Track / Soundscape Information */}

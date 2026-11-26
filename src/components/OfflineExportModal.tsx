@@ -49,6 +49,8 @@ interface OfflineExportModalProps {
   brainwaveMode?: BrainwaveMode;
   brainwaveModeName?: string;
   activeNatureSounds?: NatureSoundState[];
+  isMusicalMode?: boolean;
+  musicalVolume?: number;
   currentUser?: UserProfile | null;
   isLoggedIn?: boolean;
   isAdmin?: boolean;
@@ -65,6 +67,8 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
   brainwaveMode = 'alpha_healing',
   brainwaveModeName = 'Alpha Harmonic',
   activeNatureSounds = [],
+  isMusicalMode,
+  musicalVolume,
   currentUser,
   isLoggedIn = false,
   isAdmin = false,
@@ -329,6 +333,12 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
   const safeActiveNatureSounds = Array.isArray(activeNatureSounds)
     ? activeNatureSounds.filter((s) => s && typeof s === 'object')
     : [];
+  const effectiveMusicalMode =
+    typeof isMusicalMode === 'boolean' ? isMusicalMode : audioEngine.isMusicalModeConfigured();
+  const effectiveMusicalVolume =
+    typeof musicalVolume === 'number' && !isNaN(musicalVolume)
+      ? musicalVolume
+      : audioEngine.getMusicalModeVolume();
 
   if (!isOpen) return null;
 
@@ -380,6 +390,9 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
           format: exportFormat,
           baseFreq: safeBaseFreq,
           brainwaveMode,
+          musicalMode: effectiveMusicalMode,
+          musicalVolume: effectiveMusicalVolume,
+          musicalModeStyle: audioEngine.getMusicalModeStyle(),
         }
       );
 
@@ -527,7 +540,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
       }
     }
 
-    // Tier 3: Sandboxed iframe postMessage
+    // Tier 3: Same-origin iframe postMessage
     const isInsideIframe = typeof window !== 'undefined' && window.self !== window.top;
     if (isInsideIframe) {
       try {
@@ -541,7 +554,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                 fileType: mime,
                 fileName,
               },
-              '*'
+              window.location.origin
             );
             setHasDownloaded(true);
           } catch {}
@@ -1206,6 +1219,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                       <span className="text-slate-400">Composition:</span>
                       <span className="font-semibold text-aurora-teal">
                         {safeBaseFreq}Hz &bull; {safeBrainwaveModeName}
+                        {effectiveMusicalMode ? ' • Musical Mode' : ''}
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-slate-300">

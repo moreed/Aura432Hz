@@ -17,13 +17,7 @@ import {
   Bot,
   Zap,
 } from 'lucide-react';
-import {
-  sendContactMessage,
-  sendChatMessage,
-  subscribeToChatMessages,
-  ChatMessage,
-  UserProfile,
-} from '../services/firebase';
+import type { ChatMessage, UserProfile } from '../services/firebase';
 import { MixPreset, BUILT_IN_MIX_PRESETS } from '../services/storage';
 
 interface ContactSectionProps {
@@ -49,6 +43,7 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
   const [newChatText, setNewChatText] = useState('');
   const [isSendingChat, setIsSendingChat] = useState(false);
   const [isConciergeTyping, setIsConciergeTyping] = useState(false);
+  const [hasRemoteChatActivity, setHasRemoteChatActivity] = useState<boolean>(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   // Active channel ID for the session
@@ -59,7 +54,7 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
   // FAQs state
   const [expandedFaq, setExpandedFaq] = useState<number | null>(null);
 
-  // Subscribe to live chat messages
+  // Render initial welcome message immediately without downloading Firebase SDK on cold /contact load
   useEffect(() => {
     const initialWelcome: ChatMessage = {
       id: 'welcome_1',
@@ -73,22 +68,40 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
     };
 
     setChatMessages([initialWelcome]);
+  }, [channelId]);
 
-    const unsubscribe = subscribeToChatMessages(channelId, (remoteMessages) => {
-      if (remoteMessages && remoteMessages.length > 0) {
-        setChatMessages((prev) => {
-          // Merge unique messages
-          const existingIds = new Set(prev.map((m) => m.id));
-          const toAdd = remoteMessages.filter((m) => m.id && !existingIds.has(m.id));
-          return [...prev, ...toAdd];
+  // Connect live Firestore chat listener lazily only for signed-in users or after the visitor sends a chat message
+  useEffect(() => {
+    const shouldConnectRemote = Boolean(
+      hasRemoteChatActivity || (currentUser?.uid && !currentUser.isGuest && !currentUser.uid.startsWith('guest_'))
+    );
+    if (!shouldConnectRemote) return;
+
+    let isCancelled = false;
+    let unsubscribe: (() => void) | null = null;
+
+    import('../services/firebase')
+      .then(({ subscribeToChatMessages }) => {
+        if (isCancelled) return;
+        unsubscribe = subscribeToChatMessages(channelId, (remoteMessages) => {
+          if (remoteMessages && remoteMessages.length > 0) {
+            setChatMessages((prev) => {
+              const existingIds = new Set(prev.map((m) => m.id));
+              const toAdd = remoteMessages.filter((m) => m.id && !existingIds.has(m.id));
+              return [...prev, ...toAdd];
+            });
+          }
         });
-      }
-    });
+      })
+      .catch((err) => {
+        console.debug('Deferred live chat listener notice:', err);
+      });
 
     return () => {
-      unsubscribe();
+      isCancelled = true;
+      if (unsubscribe) unsubscribe();
     };
-  }, [channelId]);
+  }, [channelId, hasRemoteChatActivity, currentUser?.uid, currentUser?.isGuest]);
 
   // Ref for chat container
   const chatContainerRef = useRef<HTMLDivElement | null>(null);
@@ -118,23 +131,28 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
     setIsSubmitting(true);
     setErrorMessage(null);
 
-    const result = await sendContactMessage({
-      name: name.trim(),
-      email: email.trim(),
-      subject: subject.trim(),
-      category,
-      message: message.trim(),
-      userId: currentUser?.uid,
-    });
+    try {
+      const { sendContactMessage } = await import('../services/firebase');
+      const result = await sendContactMessage({
+        name: name.trim(),
+        email: email.trim(),
+        subject: subject.trim(),
+        category,
+        message: message.trim(),
+        userId: currentUser?.uid,
+      });
 
-    setIsSubmitting(false);
-
-    if (result.success) {
-      setSubmissionSuccess(result.id || `TICKET-${Math.floor(100000 + Math.random() * 900000)}`);
-      setSubject('');
-      setMessage('');
-    } else {
-      setErrorMessage(result.error || 'Unable to send message. Please try again or use live chat.');
+      if (result.success) {
+        setSubmissionSuccess(result.id || `TICKET-${Math.floor(100000 + Math.random() * 900000)}`);
+        setSubject('');
+        setMessage('');
+      } else {
+        setErrorMessage(result.error || 'Unable to send message. Please try again or use live chat.');
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Unable to send message. Please try again or use live chat.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -156,15 +174,21 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
     setChatMessages((prev) => [...prev, userMsg]);
     setNewChatText('');
     setIsSendingChat(true);
+    setHasRemoteChatActivity(true);
 
-    // Save to Firestore
-    await sendChatMessage({
-      channelId,
-      senderId: userMsg.senderId,
-      senderName: userMsg.senderName,
-      senderRole: 'user',
-      text: userMsg.text,
-    });
+    // Save to Firestore lazily on first chat interaction
+    try {
+      const { sendChatMessage } = await import('../services/firebase');
+      await sendChatMessage({
+        channelId,
+        senderId: userMsg.senderId,
+        senderName: userMsg.senderName,
+        senderRole: 'user',
+        text: userMsg.text,
+      });
+    } catch (err) {
+      console.debug('Chat send notice:', err);
+    }
 
     setIsSendingChat(false);
 
@@ -211,14 +235,19 @@ export const ContactSection: React.FC<ContactSectionProps> = ({ currentUser, onA
       setChatMessages((prev) => [...prev, conciergeReply]);
       setIsConciergeTyping(false);
 
-      await sendChatMessage({
-        channelId,
-        senderId: 'concierge_aura',
-        senderName: 'Aura Sanctuary Concierge',
-        senderRole: 'concierge',
-        text: replyText,
-        suggestedPresetId: presetId,
-      });
+      try {
+        const { sendChatMessage } = await import('../services/firebase');
+        await sendChatMessage({
+          channelId,
+          senderId: 'concierge_aura',
+          senderName: 'Aura Sanctuary Concierge',
+          senderRole: 'concierge',
+          text: replyText,
+          suggestedPresetId: presetId,
+        });
+      } catch (err) {
+        console.debug('Concierge chat sync notice:', err);
+      }
     }, 1200);
   };
 

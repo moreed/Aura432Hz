@@ -13,11 +13,15 @@
  */
 
 import routesConfig from '../src/config/routes.json' with { type: 'json' };
+import defaultSiteContent from '../data/site_content.json' with { type: 'json' };
 import { resolveSitePath } from '../src/config/htmlMetadata.mjs';
+import { handleEdgeAdminAuth, verifyEdgeAdminRequestSession } from './edge-admin-auth.mjs';
 
 const PRIMARY_HOST = 'aura432hz.com';
 const ALT_HOST = 'www.aura432hz.com';
 const MAX_USAGE_EVENT_BYTES = 16 * 1024;
+const MAX_SITE_CONTENT_BYTES = 64 * 1024;
+const SITE_CONTENT_KV_KEY = 'site_content';
 
 const ALLOWED_CORS_ORIGINS = new Set([
   'https://aura432hz.com',
@@ -66,8 +70,9 @@ function getCorsHeaders(request) {
     return {
       'Access-Control-Allow-Origin': origin,
       Vary: 'Origin',
+      'Access-Control-Allow-Credentials': 'true',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With',
       'Access-Control-Max-Age': '86400',
     };
   }
@@ -228,36 +233,396 @@ async function handleUsageEvent(request) {
   );
 }
 
-async function handleApiRequest(request, url) {
-  const pathname = url.pathname;
+async function computeWeakEtag(serializedJson) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(serializedJson));
+  const bytes = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < 8; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return `W/"${hex}"`;
+}
+
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ALLOWED_SITE_CONTENT_TOP_KEYS = new Set([
+  'social',
+  'socialVisibility',
+  'flags',
+  'underConstruction',
+  'announcementEnabled',
+  'announcementBadge',
+  'announcementText',
+  'heroBadge',
+  'heroTitle',
+  'heroSubtitle',
+  'brandName',
+  'footerTagline',
+  'dailyAffirmation',
+  'contactEmail',
+  'updatedAt',
+  'lastUpdatedBy',
+]);
+
+function sanitizePlainObject(input, allowedKeys = null) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const clean = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
+    if (allowedKeys && !allowedKeys.has(key)) continue;
+    clean[key] = value;
+  }
+  return clean;
+}
+
+function sanitizeHttpUrl(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
+    }
+  } catch {}
+  return '';
+}
+
+function sanitizeSocialUpdates(input) {
+  const clean = sanitizePlainObject(input);
+  for (const key of ['facebookUrl', 'instagramUrl', 'tiktokUrl', 'youtubeUrl', 'twitterUrl', 'telegramUrl']) {
+    if (key in clean) {
+      clean[key] = sanitizeHttpUrl(clean[key]);
+    }
+  }
+  if (Array.isArray(clean.customLinks)) {
+    clean.customLinks = clean.customLinks
+      .slice(0, 20)
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({
+        id: typeof item.id === 'string' ? item.id.slice(0, 80) : '',
+        label: typeof item.label === 'string' ? item.label.slice(0, 100) : '',
+        url: sanitizeHttpUrl(item.url),
+        visible: item.visible !== false,
+      }))
+      .filter((item) => item.label && item.url);
+  }
+  return clean;
+}
+
+function mergeSiteContentObjects(base, updates) {
+  const safeBase = sanitizePlainObject(base, ALLOWED_SITE_CONTENT_TOP_KEYS);
+  const safeUpdates = sanitizePlainObject(updates, ALLOWED_SITE_CONTENT_TOP_KEYS);
+  return {
+    ...safeBase,
+    ...safeUpdates,
+    social: {
+      ...sanitizePlainObject(safeBase.social),
+      ...sanitizeSocialUpdates(safeUpdates.social),
+    },
+    socialVisibility: {
+      ...sanitizePlainObject(safeBase.socialVisibility),
+      ...sanitizePlainObject(safeUpdates.socialVisibility),
+    },
+    flags: {
+      ...sanitizePlainObject(safeBase.flags),
+      ...sanitizePlainObject(safeUpdates.flags),
+    },
+    underConstruction: {
+      ...sanitizePlainObject(safeBase.underConstruction),
+      ...sanitizePlainObject(safeUpdates.underConstruction),
+    },
+  };
+}
+
+async function readEdgeSiteContent(env) {
+  const kv = env?.SITE_CONTENT_KV;
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const stored = await kv.get(SITE_CONTENT_KV_KEY, 'json');
+      if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+        return { content: mergeSiteContentObjects(defaultSiteContent, stored), fromKv: true };
+      }
+    } catch (err) {
+      console.error('[SiteWorker] Failed reading SITE_CONTENT_KV:', err);
+    }
+  }
+  return { content: defaultSiteContent, fromKv: false };
+}
+
+async function handleSiteContent(request, env, corsHeaders) {
   const method = request.method.toUpperCase();
+
+  if (method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...corsHeaders,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  if (method === 'GET' || method === 'HEAD') {
+    const { content, fromKv } = await readEdgeSiteContent(env);
+    const bodyText = JSON.stringify({ success: true, content });
+    const etag = await computeWeakEtag(bodyText);
+    const cacheControl = fromKv
+      ? 'public, max-age=0, must-revalidate'
+      : 'public, max-age=60, stale-while-revalidate=300';
+
+    const headers = new Headers({
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': cacheControl,
+      ETag: etag,
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      ...corsHeaders,
+    });
+
+    const ifNoneMatch = request.headers.get('If-None-Match');
+    if (ifNoneMatch && ifNoneMatch.trim() === etag) {
+      return new Response(null, { status: 304, headers });
+    }
+
+    return new Response(method === 'HEAD' ? null : bodyText, { status: 200, headers });
+  }
+
+  if (method === 'POST') {
+    const verified = await verifyEdgeAdminRequestSession(request, env, {
+      requireCsrfOnCookie: true,
+    });
+    if (!verified?.session) {
+      return jsonResponse(
+        {
+          success: false,
+          error: verified?.csrfFailed
+            ? 'Forbidden: Cross-origin CSRF verification failed.'
+            : 'Forbidden: Active sanctuary administrator session required.',
+        },
+        403,
+        corsHeaders
+      );
+    }
+
+    const contentLengthHeader = request.headers.get('Content-Length');
+    if (contentLengthHeader) {
+      const parsedLength = Number(contentLengthHeader);
+      if (Number.isFinite(parsedLength) && parsedLength > MAX_SITE_CONTENT_BYTES) {
+        return jsonResponse({ success: false, error: 'Site content payload too large.' }, 413, corsHeaders);
+      }
+    }
+
+    let rawBody = '';
+    try {
+      rawBody = await request.text();
+    } catch {
+      return jsonResponse({ success: false, error: 'Unable to read request body.' }, 400, corsHeaders);
+    }
+
+    const byteLength = new TextEncoder().encode(rawBody).byteLength;
+    if (byteLength === 0) {
+      return jsonResponse({ success: false, error: 'Valid site content payload required.' }, 400, corsHeaders);
+    }
+    if (byteLength > MAX_SITE_CONTENT_BYTES) {
+      return jsonResponse({ success: false, error: 'Site content payload exceeds 64 KB limit.' }, 413, corsHeaders);
+    }
+
+    let updates;
+    try {
+      updates = JSON.parse(rawBody);
+    } catch {
+      return jsonResponse({ success: false, error: 'Malformed JSON payload.' }, 400, corsHeaders);
+    }
+
+    if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
+      return jsonResponse({ success: false, error: 'Valid site content JSON object required.' }, 400, corsHeaders);
+    }
+
+    const kv = env?.SITE_CONTENT_KV;
+    if (!kv || typeof kv.put !== 'function') {
+      return jsonResponse(
+        {
+          success: false,
+          error:
+            'Persistent edge CMS writes require a Cloudflare KV namespace bound as SITE_CONTENT_KV in wrangler.toml.',
+        },
+        501,
+        corsHeaders
+      );
+    }
+
+    const { content: current } = await readEdgeSiteContent(env);
+    const merged = {
+      ...mergeSiteContentObjects(current, updates),
+      updatedAt: new Date().toISOString(),
+    };
+    await kv.put(SITE_CONTENT_KV_KEY, JSON.stringify(merged));
+    return jsonResponse({ success: true, content: merged }, 200, corsHeaders);
+  }
+
+  return jsonResponse(
+    { ok: false, error: 'Method Not Allowed. Use GET, HEAD, or POST.' },
+    405,
+    { ...corsHeaders, Allow: 'GET, HEAD, POST, OPTIONS' }
+  );
+}
+
+async function handleToggleConstruction(request, env, corsHeaders) {
+  const method = request.method.toUpperCase();
+  if (method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: { ...corsHeaders, 'Cache-Control': 'no-store' },
+    });
+  }
+  if (method !== 'POST') {
+    return jsonResponse(
+      { ok: false, error: 'Method Not Allowed. Use POST.' },
+      405,
+      { ...corsHeaders, Allow: 'POST, OPTIONS' }
+    );
+  }
+
+  const verified = await verifyEdgeAdminRequestSession(request, env, {
+    requireCsrfOnCookie: true,
+  });
+  if (!verified?.session) {
+    return jsonResponse(
+      {
+        success: false,
+        error: verified?.csrfFailed
+          ? 'Forbidden: Cross-origin CSRF verification failed.'
+          : 'Forbidden: Active sanctuary administrator session required.',
+      },
+      403,
+      corsHeaders
+    );
+  }
+
+  let parsed = null;
+  try {
+    const raw = await request.text();
+    parsed = raw ? JSON.parse(raw) : {};
+  } catch {
+    return jsonResponse({ success: false, error: 'Malformed JSON payload.' }, 400, corsHeaders);
+  }
+
+  const kv = env?.SITE_CONTENT_KV;
+  if (!kv || typeof kv.put !== 'function') {
+    return jsonResponse(
+      {
+        success: false,
+        error:
+          'Persistent edge CMS writes require a Cloudflare KV namespace bound as SITE_CONTENT_KV in wrangler.toml.',
+      },
+      501,
+      corsHeaders
+    );
+  }
+
+  const { content: current } = await readEdgeSiteContent(env);
+  const updated = {
+    ...current,
+    underConstruction: {
+      ...(current.underConstruction || {}),
+      enabled: Boolean(parsed?.enabled),
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  await kv.put(SITE_CONTENT_KV_KEY, JSON.stringify(updated));
+  return jsonResponse(
+    { success: true, enabled: updated.underConstruction.enabled, content: updated },
+    200,
+    corsHeaders
+  );
+}
+
+async function handleApiRequest(request, url, env) {
+  const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
+  const method = request.method.toUpperCase();
+  const corsHeaders = getCorsHeaders(request);
 
   if (pathname === '/api/health') {
     if (method !== 'GET' && method !== 'HEAD') {
       return jsonResponse(
         { ok: false, error: 'Method Not Allowed' },
         405,
-        { Allow: 'GET, HEAD' }
+        { ...corsHeaders, Allow: 'GET, HEAD' }
       );
     }
-    const res = jsonResponse({
-      status: 'ok',
-      runtime: 'cloudflare-worker',
-      time: new Date().toISOString(),
-    });
+    const res = jsonResponse(
+      {
+        status: 'ok',
+        runtime: 'cloudflare-worker',
+        time: new Date().toISOString(),
+      },
+      200,
+      corsHeaders
+    );
     return method === 'HEAD'
       ? new Response(null, { status: res.status, headers: res.headers })
       : res;
+  }
+
+  if (pathname === '/api/deployment/status' || pathname === '/api/cloudflare/status') {
+    if (method !== 'GET' && method !== 'HEAD') {
+      return jsonResponse(
+        { ok: false, error: 'Method Not Allowed' },
+        405,
+        { ...corsHeaders, Allow: 'GET, HEAD' }
+      );
+    }
+    const verified = await verifyEdgeAdminRequestSession(request, env, { url });
+    if (!verified?.session) {
+      return jsonResponse(
+        { ok: false, error: 'Forbidden: Active sanctuary administrator session required.' },
+        403,
+        corsHeaders
+      );
+    }
+    const res = jsonResponse(
+      {
+        ok: true,
+        status: 'healthy',
+        runtime: 'cloudflare-worker',
+        domain: PRIMARY_HOST,
+        isCloudflareEdge: true,
+        rayId: request.headers.get('CF-Ray') || null,
+        clientIp: request.headers.get('CF-Connecting-IP') || null,
+        host: url.host,
+        protocol: url.protocol.replace(':', ''),
+        timestamp: new Date().toISOString(),
+        message: 'Cloudflare Workers edge runtime healthy.',
+      },
+      200,
+      corsHeaders
+    );
+    return method === 'HEAD'
+      ? new Response(null, { status: res.status, headers: res.headers })
+      : res;
+  }
+
+  if (pathname === '/api/site-content') {
+    return handleSiteContent(request, env, corsHeaders);
+  }
+
+  if (pathname === '/api/site-content/toggle-construction') {
+    return handleToggleConstruction(request, env, corsHeaders);
   }
 
   if (pathname === '/api/usage-event') {
     return handleUsageEvent(request);
   }
 
+  if (pathname.startsWith('/api/admin/auth/')) {
+    const authRes = await handleEdgeAdminAuth(request, url, env, jsonResponse, corsHeaders);
+    if (authRes) return authRes;
+  }
+
   return jsonResponse(
     { ok: false, error: 'API endpoint not found.' },
     404,
-    getCorsHeaders(request)
+    corsHeaders
   );
 }
 
@@ -324,7 +689,7 @@ export default {
 
     // 2. API routes (never return SPA HTML or public-cached responses)
     if (isApiRoute) {
-      return handleApiRequest(request, url);
+      return handleApiRequest(request, url, env);
     }
 
     // 3. Restrict static/page routes to GET and HEAD

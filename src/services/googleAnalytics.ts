@@ -6,6 +6,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db, auth } from './firebase';
+import { getActiveAdminSession } from './adminAuth';
 import {
   fetchGa4Properties as fetchGa4PropertiesDirect,
   fetchGa4SyncReport as fetchGa4SyncReportDirect,
@@ -280,10 +281,14 @@ export async function discoverGa4Properties(accessToken: string): Promise<Ga4Pro
   let shouldFallbackToDirect = false;
 
   try {
+    const adminSession = getActiveAdminSession();
     const res = await fetch('/api/ga4/properties', {
       method: 'GET',
+      credentials: 'include',
       headers: {
         Authorization: `Bearer ${accessToken}`,
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(adminSession?.token ? { 'X-Admin-Session': adminSession.token } : {}),
       },
     });
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -327,11 +332,15 @@ export async function syncGa4Statistics(
   let shouldFallbackToDirect = false;
 
   try {
+    const adminSession = getActiveAdminSession();
     const res = await fetch('/api/ga4/sync', {
       method: 'POST',
+      credentials: 'include',
       headers: {
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(adminSession?.token ? { 'X-Admin-Session': adminSession.token } : {}),
       },
       body: JSON.stringify({ propertyId, range }),
     });

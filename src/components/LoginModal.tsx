@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
   X,
-  LogIn,
   LogOut,
   ShieldCheck,
   UserCheck,
@@ -21,9 +20,11 @@ import {
   signInWithGoogleOneClick,
   signInAsGuestOneClick,
   signInAsRegisteredMember,
+  sendEmailSignInLink,
+  completeEmailLinkSignIn,
   logOut,
 } from '../services/firebase';
-import { isAuthorizedAdminEmail, AUTHORIZED_ADMIN_EMAIL } from '../services/adminAuth';
+import { isAuthorizedAdminEmail } from '../services/adminAuth';
 import { AdminLoginModal } from './AdminLoginModal';
 import {
   getLocalUserWavQuota,
@@ -42,6 +43,9 @@ interface LoginModalProps {
   onUserChange: (user: UserProfile | null) => void;
   onOpenAdmin?: () => void;
   onOpenWelcomeLetter?: () => void;
+  pendingEmailLinkConfirm?: boolean;
+  initialEmailLinkError?: string | null;
+  onClearEmailLinkState?: () => void;
 }
 
 export const LoginModal: React.FC<LoginModalProps> = ({
@@ -51,18 +55,44 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   onUserChange,
   onOpenAdmin,
   onOpenWelcomeLetter,
+  pendingEmailLinkConfirm = false,
+  initialEmailLinkError = null,
+  onClearEmailLinkState,
 }) => {
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialEmailLinkError);
   const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [userQuota, setUserQuota] = useState<UserWavQuota | null>(null);
 
   // Active sub-tab in Login Modal
-  const [activeTab, setActiveTab] = useState<'options' | 'email'>('options');
+  const [activeTab, setActiveTab] = useState<'options' | 'email'>(
+    pendingEmailLinkConfirm || initialEmailLinkError ? 'email' : 'options'
+  );
   const [memberEmail, setMemberEmail] = useState('');
   const [memberName, setMemberName] = useState('');
+  const [emailLinkSentMessage, setEmailLinkSentMessage] = useState<string | null>(null);
+  const [resendCooldownSeconds, setResendCooldownSeconds] = useState<number>(0);
+
+  // Sync external Email Link state when opened from an incoming link
+  useEffect(() => {
+    if (pendingEmailLinkConfirm || initialEmailLinkError) {
+      setActiveTab('email');
+    }
+    if (initialEmailLinkError) {
+      setError(initialEmailLinkError);
+    }
+  }, [pendingEmailLinkConfirm, initialEmailLinkError]);
+
+  // Countdown timer for Email Link resend throttling (60s)
+  useEffect(() => {
+    if (resendCooldownSeconds <= 0) return;
+    const id = window.setInterval(() => {
+      setResendCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [resendCooldownSeconds]);
 
   // Lock body scroll while modal is active to prevent background bleed and scroll trapping
   useEffect(() => {
@@ -115,6 +145,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         onOpenWelcomeLetter();
       }
     } catch (err: any) {
+      if (err?.code === 'auth/redirect-initiated') {
+        return;
+      }
       console.error('Google login error:', err);
       if (
         err?.code === 'auth/unauthorized-domain' ||
@@ -123,6 +156,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         setUnauthorizedDomain(err?.hostname || currentHostname);
         setError(
           `Domain authorization required: "${err?.hostname || currentHostname}" is not yet listed in Firebase Console's Authorized Domains.`
+        );
+      } else if (err?.code === 'auth/account-exists-with-different-credential') {
+        setError(
+          err?.message ||
+            'An account already exists with this email using a different sign-in method. Please sign in with your original method.'
         );
       } else if (
         err?.code === 'auth/popup-blocked' ||
@@ -134,6 +172,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         setActiveTab('email');
       } else if (err?.code === 'auth/popup-closed-by-user') {
         setError('Sign-in cancelled (popup was closed).');
+      } else if (
+        err?.code === 'auth/argument-error' ||
+        (err?.message && err.message.includes('auth/argument-error'))
+      ) {
+        setError(
+          'Authentication session parameters could not be initialized. Please refresh the page or use Instant Sanctuary Member below.'
+        );
       } else {
         setError(err?.message || 'Google Sign-In failed. Please try email login or guest mode.');
       }
@@ -143,10 +188,20 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   };
 
   const handleRegisteredLogin = async (customEmail?: string, customName?: string) => {
+    const normalizedEmail = typeof customEmail === 'string' ? customEmail.trim() : undefined;
+    const normalizedName = typeof customName === 'string' ? customName.trim() : undefined;
+
+    if (customEmail !== undefined) {
+      if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+        setError('Please enter a valid email address to continue.');
+        return;
+      }
+    }
+
     setLoading(true);
     setError(null);
     try {
-      const user = await signInAsRegisteredMember(customEmail, customName);
+      const user = await signInAsRegisteredMember(normalizedEmail, normalizedName);
       onUserChange(user);
       onClose();
       if (user.totalVisits <= 1 && onOpenWelcomeLetter) {
@@ -155,6 +210,54 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     } catch (err: any) {
       console.error('Registered login error:', err);
       setError(err?.message || 'Failed to establish registered member session.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSendEmailLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalizedEmail = memberEmail.trim();
+    if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setError('Please enter a valid email address to receive a sign-in link.');
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    setEmailLinkSentMessage(null);
+    try {
+      if (pendingEmailLinkConfirm) {
+        const res = await completeEmailLinkSignIn(normalizedEmail, memberName.trim() || undefined);
+        if (res.status === 'completed') {
+          onClearEmailLinkState?.();
+          onUserChange(res.user);
+          onClose();
+          if (res.user.totalVisits <= 1 && onOpenWelcomeLetter) {
+            onOpenWelcomeLetter();
+          }
+        } else if (res.status === 'error') {
+          onClearEmailLinkState?.();
+          setError(res.error);
+        } else {
+          onClearEmailLinkState?.();
+          setError('Please enter your email address to request a fresh single-use sign-in link.');
+        }
+        return;
+      }
+
+      const result = await sendEmailSignInLink(normalizedEmail, memberName.trim() || undefined);
+      if (result.success) {
+        setEmailLinkSentMessage(result.message);
+        setResendCooldownSeconds(result.cooldownRemainingSeconds || 60);
+      } else {
+        setError(result.message);
+        if (result.cooldownRemainingSeconds) {
+          setResendCooldownSeconds(result.cooldownRemainingSeconds);
+        }
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Unable to send sign-in link right now. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -392,7 +495,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   className="w-full py-2.5 px-4 rounded-xl bg-indigo-950/40 hover:bg-indigo-900/60 text-indigo-300 font-medium text-xs border border-indigo-800/60 transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Lock className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Verify Admin 2FA (Moreed)</span>
+                  <span>Verify Administrator Access</span>
                 </button>
               )}
 
@@ -519,17 +622,32 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   </button>
                 </>
               ) : (
-                /* EMAIL LOGIN FORM */
+                /* PASSWORDLESS EMAIL LINK SIGN-IN FORM */
                 <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleRegisteredLogin(memberEmail, memberName);
-                  }}
+                  onSubmit={handleSendEmailLink}
                   className="space-y-3 p-3.5 bg-slate-950/60 border border-slate-800 rounded-2xl animate-in fade-in"
                 >
+                  {pendingEmailLinkConfirm && (
+                    <div className="p-2.5 bg-sky-950/40 border border-sky-500/40 rounded-xl text-[11px] text-sky-200 leading-relaxed">
+                      Confirm the email address that requested this single-use sign-in link to complete sign-in on this device.
+                    </div>
+                  )}
+
+                  {emailLinkSentMessage && !pendingEmailLinkConfirm && (
+                    <div className="p-3 bg-emerald-950/40 border border-emerald-500/40 rounded-xl text-xs text-emerald-200 space-y-1.5">
+                      <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                        <span>Check your inbox</span>
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-emerald-200/90">
+                        {emailLinkSentMessage}
+                      </p>
+                    </div>
+                  )}
+
                   <div className="space-y-1">
                     <label htmlFor="member_name_input" className="text-xs font-medium text-slate-300">
-                      Your Name
+                      Your Name (optional)
                     </label>
                     <input
                       id="member_name_input"
@@ -549,6 +667,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       id="member_email_input"
                       type="email"
                       required
+                      autoComplete="email"
                       placeholder="e.g., sarah.jenkins@example.com"
                       value={memberEmail}
                       onChange={(e) => setMemberEmail(e.target.value)}
@@ -556,29 +675,41 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     />
                   </div>
 
-                  {memberEmail.trim().toLowerCase() === AUTHORIZED_ADMIN_EMAIL.toLowerCase() && (
-                    <div className="p-2 bg-indigo-950/40 border border-indigo-500/40 rounded-xl text-[11px] text-indigo-300 flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                      <span>Sanctuary Lead email detected. 2FA verification available.</span>
-                    </div>
-                  )}
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    {pendingEmailLinkConfirm
+                      ? 'Your single-use verification link will be consumed immediately upon confirmation.'
+                      : 'We will email you a single-use passwordless sign-in link—no password required.'}
+                  </p>
 
                   <div className="flex items-center gap-2 pt-1">
                     <button
                       type="submit"
-                      disabled={loading || !memberEmail.trim()}
+                      disabled={loading || !memberEmail.trim() || (!pendingEmailLinkConfirm && resendCooldownSeconds > 0)}
                       className="flex-1 min-h-[38px] py-2 px-4 rounded-xl bg-sky-500 hover:bg-sky-450 disabled:opacity-50 text-slate-950 font-semibold text-xs transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
                       {loading ? (
                         <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                       ) : (
-                        <LogIn className="w-3.5 h-3.5" />
+                        <Mail className="w-3.5 h-3.5" />
                       )}
-                      <span>Sign In with Email (50m Quota)</span>
+                      <span>
+                        {pendingEmailLinkConfirm
+                          ? 'Complete Email Sign-In'
+                          : resendCooldownSeconds > 0
+                          ? `Resend Link in ${resendCooldownSeconds}s`
+                          : emailLinkSentMessage
+                          ? 'Resend Sign-In Link'
+                          : 'Email Me a Sign-In Link'}
+                      </span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => setActiveTab('options')}
+                      onClick={() => {
+                        setEmailLinkSentMessage(null);
+                        setError(null);
+                        onClearEmailLinkState?.();
+                        setActiveTab('options');
+                      }}
                       className="min-h-[38px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium inline-flex items-center justify-center whitespace-nowrap transition-colors cursor-pointer"
                     >
                       Back
@@ -587,7 +718,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 </form>
               )}
 
-              {/* Sanctuary Owner Portal (Restricted to Moreed with 2FA) */}
+              {/* Sanctuary Administrator Portal (Google Auth Required) */}
               <div className="pt-2 border-t border-slate-800/80">
                 <button
                   type="button"
@@ -596,7 +727,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   className="w-full py-2.5 px-4 rounded-xl bg-slate-950 hover:bg-indigo-950/50 text-slate-300 hover:text-indigo-200 font-medium text-xs border border-indigo-900/40 transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm"
                 >
                   <Lock className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Sanctuary Admin Console (Moreed)</span>
+                  <span>Sanctuary Admin Console</span>
                 </button>
               </div>
 

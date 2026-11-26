@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getActiveAdminSession, isAuthorizedAdminEmail, AUTHORIZED_ADMIN_EMAIL } from './adminAuth';
+import { getActiveAdminSession, getAdminAuthHeaders, isAuthorizedAdminEmail, AUTHORIZED_ADMIN_EMAIL } from './adminAuth';
 
 export interface CustomSocialLink {
   id: string;
@@ -294,12 +294,10 @@ export async function updateSiteContent(
 ): Promise<SiteContentConfig> {
   const current = getLocalSiteContent();
 
-  // Strict Admin Gate: Require an active, server-verified in-memory admin session
+  // Strict Admin Gate: Require an active, server-verified admin session (Bearer or HttpOnly cookie)
   const activeSession = getActiveAdminSession();
   const isAuthorized = Boolean(
-    activeSession &&
-      activeSession.token &&
-      isAuthorizedAdminEmail(activeSession.email)
+    activeSession && isAuthorizedAdminEmail(activeSession.email)
   );
 
   if (!isAuthorized || !activeSession) {
@@ -360,13 +358,14 @@ export async function updateSiteContent(
     );
   }
 
-  // 3. Persist to Server API with strict Bearer token authorization
+  // 3. Persist to Server API with strict Bearer / HttpOnly cookie + CSRF authorization
   try {
     const res = await fetch('/api/site-content', {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${activeSession.token}`,
+        ...getAdminAuthHeaders(),
       },
       body: JSON.stringify(merged),
     });

@@ -21,7 +21,12 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signOut,
+  sendSignInLinkToEmail,
+  isSignInWithEmailLink,
+  signInWithEmailLink,
   User as FirebaseUser,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -55,14 +60,14 @@ export const ALL_PERMISSIONS: { id: UserPermission; label: string; desc: string 
 
 export function hasUserPermission(user: UserProfile | null | undefined, permission: UserPermission): boolean {
   if (!user) return false;
-  if (user.role === 'admin' || isAuthorizedAdminEmail(user.email)) return true;
+  if (user.role === 'admin' && Boolean(getActiveAdminSession())) return true;
   if (user.role === 'team' && Array.isArray(user.permissions) && user.permissions.includes(permission)) return true;
   return false;
 }
 
 export function isUserAdminOrTeam(user: UserProfile | null | undefined): boolean {
   if (!user) return false;
-  if (user.role === 'admin' || isAuthorizedAdminEmail(user.email)) return true;
+  if (user.role === 'admin' && Boolean(getActiveAdminSession())) return true;
   if (user.role === 'team') return true;
   return false;
 }
@@ -155,17 +160,128 @@ export async function validateFirestoreConnection(): Promise<boolean> {
   }
 }
 
-// 1-Click Google Sign-In with explicit unauthorized-domain error diagnostics
-export async function signInWithGoogleOneClick(): Promise<UserProfile> {
+// Lightweight non-secret presence marker so returning Firebase users rehydrate across refreshes
+// (Firebase JS v12 persists auth tokens in IndexedDB rather than localStorage)
+export const FIREBASE_SESSION_HINT_KEY = 'aura_fb_session_hint';
+export const GOOGLE_REDIRECT_PENDING_KEY = 'aura_google_redirect_pending';
+const GOOGLE_REDIRECT_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+export function markFirebaseSessionActive(): void {
+  if (typeof localStorage === 'undefined') return;
   try {
-    const result = await signInWithPopup(auth, googleProvider);
+    localStorage.setItem(FIREBASE_SESSION_HINT_KEY, '1');
+  } catch {}
+}
+
+export function clearFirebaseSessionHint(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(FIREBASE_SESSION_HINT_KEY);
+  } catch {}
+}
+
+interface PendingGoogleRedirectRecord {
+  mode: 'member' | 'admin';
+  startedAt: number;
+}
+
+function writePendingGoogleRedirect(mode: 'member' | 'admin'): void {
+  const payload = JSON.stringify({ mode, startedAt: Date.now() } satisfies PendingGoogleRedirectRecord);
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, payload);
+    }
+  } catch {}
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, payload);
+    }
+  } catch {}
+}
+
+function clearPendingGoogleRedirect(): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+    }
+  } catch {}
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+    }
+  } catch {}
+}
+
+export function hasPendingGoogleRedirect(): PendingGoogleRedirectRecord | null {
+  const readFrom = (storage: Storage | undefined): PendingGoogleRedirectRecord | null => {
+    if (!storage) return null;
+    try {
+      const raw = storage.getItem(GOOGLE_REDIRECT_PENDING_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<PendingGoogleRedirectRecord>;
+      if (
+        (parsed?.mode === 'member' || parsed?.mode === 'admin') &&
+        typeof parsed?.startedAt === 'number' &&
+        Date.now() - parsed.startedAt < GOOGLE_REDIRECT_TTL_MS
+      ) {
+        return { mode: parsed.mode, startedAt: parsed.startedAt };
+      }
+      storage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+    } catch {}
+    return null;
+  };
+  return (
+    readFrom(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined) ||
+    readFrom(typeof localStorage !== 'undefined' ? localStorage : undefined)
+  );
+}
+
+// 1-Click Google Sign-In with explicit parameter validation, mobile/popup-blocked redirect fallback,
+// account-collision handling, and unauthorized-domain diagnostics
+export async function signInWithGoogleOneClick(
+  redirectMode: 'member' | 'admin' = 'member'
+): Promise<UserProfile> {
+  const activeAuth = getSanctuaryAuth();
+  const activeProvider = getGoogleProvider();
+
+  if (!activeAuth || typeof activeAuth !== 'object' || !('app' in activeAuth)) {
+    throw new Error('Firebase authentication service is not initialized. Please reload and try again.');
+  }
+  if (!(activeProvider instanceof GoogleAuthProvider)) {
+    throw new Error('Google authentication provider is invalid. Please reload and try again.');
+  }
+
+  try {
+    const result = await signInWithPopup(activeAuth, activeProvider);
+    if (!result?.user) {
+      throw new Error('Google sign-in completed without returning a user profile.');
+    }
+    markFirebaseSessionActive();
     clearActiveGuestUser();
     const profile = await syncUserProfile(result.user);
     notifyAuthStateListeners(profile as any);
     return profile;
   } catch (err: any) {
+    const code = typeof err?.code === 'string' ? err.code : '';
     if (
-      err?.code === 'auth/unauthorized-domain' ||
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      writePendingGoogleRedirect(redirectMode);
+      await signInWithRedirect(activeAuth, activeProvider);
+      const redirectErr: any = new Error('Redirecting to Google Sign-In...');
+      redirectErr.code = 'auth/redirect-initiated';
+      throw redirectErr;
+    }
+    if (code === 'auth/account-exists-with-different-credential') {
+      const collisionErr: any = new Error(
+        'An account already exists with this email using a different sign-in method (such as Email Link). Please sign in with that method first.'
+      );
+      collisionErr.code = 'auth/account-exists-with-different-credential';
+      throw collisionErr;
+    }
+    if (
+      code === 'auth/unauthorized-domain' ||
       (err?.message && err.message.includes('unauthorized-domain'))
     ) {
       const hostname = typeof window !== 'undefined' ? window.location.hostname : 'current preview domain';
@@ -180,8 +296,335 @@ export async function signInWithGoogleOneClick(): Promise<UserProfile> {
   }
 }
 
+export async function completeGoogleRedirectSignIn(): Promise<
+  | { status: 'completed'; mode: 'member' | 'admin'; user: UserProfile; idToken?: string }
+  | { status: 'none' }
+  | { status: 'error'; mode: 'member' | 'admin'; error: string; code?: string }
+> {
+  const pending = hasPendingGoogleRedirect();
+  if (!pending) return { status: 'none' };
+
+  const activeAuth = getSanctuaryAuth();
+  if (!activeAuth || typeof activeAuth !== 'object' || !('app' in activeAuth)) {
+    clearPendingGoogleRedirect();
+    return { status: 'none' };
+  }
+
+  try {
+    const result = await getRedirectResult(activeAuth);
+    if (!result?.user) {
+      return { status: 'none' };
+    }
+    markFirebaseSessionActive();
+    clearActiveGuestUser();
+    const profile = await syncUserProfile(result.user);
+    notifyAuthStateListeners(profile as any);
+    const idToken = pending.mode === 'admin' ? await result.user.getIdToken(true) : undefined;
+    return { status: 'completed', mode: pending.mode, user: profile, idToken };
+  } catch (err: any) {
+    const code = typeof err?.code === 'string' ? err.code : 'auth/unknown';
+    if (code === 'auth/account-exists-with-different-credential') {
+      return {
+        status: 'error',
+        mode: pending.mode,
+        code,
+        error:
+          'An account already exists with this email using a different sign-in method (such as Email Link). Please sign in with that method first.',
+      };
+    }
+    return {
+      status: 'error',
+      mode: pending.mode,
+      code,
+      error: err?.message || 'Google sign-in redirect could not be completed. Please try again.',
+    };
+  } finally {
+    clearPendingGoogleRedirect();
+  }
+}
+
+// ==========================================
+// Firebase Email Link (Passwordless) Sign-In
+// ==========================================
+const EMAIL_LINK_STORAGE_KEY = 'aura_email_link_pending';
+const EMAIL_LINK_RESEND_COOLDOWN_MS = 60_000;
+const EMAIL_LINK_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+interface PendingEmailLinkRecord {
+  email: string;
+  displayName?: string;
+  sentAt: number;
+}
+
+function readPendingEmailLink(): PendingEmailLinkRecord | null {
+  const readFrom = (storage: Storage | undefined): PendingEmailLinkRecord | null => {
+    if (!storage) return null;
+    try {
+      const raw = storage.getItem(EMAIL_LINK_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<PendingEmailLinkRecord>;
+      const sentAt = typeof parsed?.sentAt === 'number' ? parsed.sentAt : 0;
+      if (sentAt > 0 && Date.now() - sentAt > EMAIL_LINK_TTL_MS) {
+        storage.removeItem(EMAIL_LINK_STORAGE_KEY);
+        return null;
+      }
+      if (typeof parsed?.email === 'string' && parsed.email.includes('@')) {
+        return {
+          email: parsed.email,
+          displayName: typeof parsed.displayName === 'string' ? parsed.displayName : undefined,
+          sentAt,
+        };
+      }
+    } catch {}
+    return null;
+  };
+  return (
+    readFrom(typeof localStorage !== 'undefined' ? localStorage : undefined) ||
+    readFrom(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined)
+  );
+}
+
+function writePendingEmailLink(record: PendingEmailLinkRecord): void {
+  const serialized = JSON.stringify(record);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(EMAIL_LINK_STORAGE_KEY, serialized);
+    }
+  } catch {}
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(EMAIL_LINK_STORAGE_KEY, serialized);
+    }
+  } catch {}
+}
+
+function clearPendingEmailLink(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(EMAIL_LINK_STORAGE_KEY);
+    }
+  } catch {}
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(EMAIL_LINK_STORAGE_KEY);
+    }
+  } catch {}
+}
+
+export function getPendingEmailLinkAddress(): { email: string; displayName?: string; sentAt: number } | null {
+  return readPendingEmailLink();
+}
+
+export function stripEmailLinkParamsFromUrl(): void {
+  if (typeof window === 'undefined' || !window.history?.replaceState) return;
+  try {
+    const current = new URL(window.location.href);
+    const sensitiveParams = ['apiKey', 'oobCode', 'mode', 'lang', 'continueUrl', 'tenantId'];
+    let changed = false;
+    for (const param of sensitiveParams) {
+      if (current.searchParams.has(param)) {
+        current.searchParams.delete(param);
+        changed = true;
+      }
+    }
+    if (changed) {
+      const cleanPath = `${current.pathname}${current.searchParams.toString() ? `?${current.searchParams.toString()}` : ''}${current.hash}`;
+      window.history.replaceState(null, '', cleanPath);
+    }
+  } catch {}
+}
+
+function buildSafeEmailLinkContinueUrl(): string {
+  if (typeof window === 'undefined') return 'https://aura432hz.com/';
+  // Strictly lock continuation target to the current application origin root (prevents open redirects)
+  return `${window.location.origin}/`;
+}
+
+export function isIncomingEmailSignInLink(url?: string): boolean {
+  if (typeof window === 'undefined') return false;
+  const activeAuth = getSanctuaryAuth();
+  if (!activeAuth || typeof activeAuth !== 'object' || !('app' in activeAuth)) return false;
+  try {
+    return isSignInWithEmailLink(activeAuth, url || window.location.href);
+  } catch {
+    return false;
+  }
+}
+
+export async function sendEmailSignInLink(
+  email: string,
+  displayName?: string
+): Promise<{
+  success: boolean;
+  message: string;
+  cooldownRemainingSeconds?: number;
+  code?: string;
+}> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || cleanEmail.length > 254) {
+    return {
+      success: false,
+      message: 'Please enter a valid email address.',
+      code: 'auth/invalid-email',
+    };
+  }
+
+  const pending = readPendingEmailLink();
+  if (pending && pending.sentAt > 0) {
+    const elapsed = Date.now() - pending.sentAt;
+    if (elapsed < EMAIL_LINK_RESEND_COOLDOWN_MS) {
+      const remaining = Math.max(1, Math.ceil((EMAIL_LINK_RESEND_COOLDOWN_MS - elapsed) / 1000));
+      return {
+        success: false,
+        message: `Please wait ${remaining} seconds before requesting another sign-in link.`,
+        cooldownRemainingSeconds: remaining,
+        code: 'auth/cooldown',
+      };
+    }
+  }
+
+  const activeAuth = getSanctuaryAuth();
+  if (!activeAuth || typeof activeAuth !== 'object' || !('app' in activeAuth)) {
+    return {
+      success: false,
+      message: 'Authentication service is unavailable right now. Please reload and try again.',
+      code: 'auth/not-initialized',
+    };
+  }
+
+  const cleanName = typeof displayName === 'string' ? displayName.trim().slice(0, 80) : undefined;
+  const actionCodeSettings = {
+    url: buildSafeEmailLinkContinueUrl(),
+    handleCodeInApp: true,
+  };
+
+  try {
+    await sendSignInLinkToEmail(activeAuth, cleanEmail, actionCodeSettings);
+    writePendingEmailLink({
+      email: cleanEmail,
+      displayName: cleanName || undefined,
+      sentAt: Date.now(),
+    });
+    // Uniform non-enumerating confirmation message
+    return {
+      success: true,
+      message:
+        'If this email can receive messages, a single-use sign-in link has been sent. Open the link from your inbox to finish signing in.',
+      cooldownRemainingSeconds: Math.ceil(EMAIL_LINK_RESEND_COOLDOWN_MS / 1000),
+    };
+  } catch (err: any) {
+    const code = typeof err?.code === 'string' ? err.code : 'auth/unknown';
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        success: false,
+        code,
+        message:
+          'Passwordless Email Link sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method → Email/Password → Email link). Use Google Sign-In or Guest mode in the meantime.',
+      };
+    }
+    if (code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri') {
+      return {
+        success: false,
+        code,
+        message:
+          'This domain is not yet authorized for Email Link sign-in in Firebase Console. Please use Google Sign-In or add this domain under Firebase Authorized Domains.',
+      };
+    }
+    if (code === 'auth/too-many-requests') {
+      return {
+        success: false,
+        code,
+        message: 'Too many sign-in link requests. Please wait a few minutes before trying again.',
+      };
+    }
+    return {
+      success: false,
+      code,
+      message: 'Unable to send a sign-in link right now. Please try again shortly.',
+    };
+  }
+}
+
+export async function completeEmailLinkSignIn(
+  providedEmail?: string,
+  providedName?: string
+): Promise<
+  | { status: 'completed'; user: UserProfile }
+  | { status: 'needs_email' }
+  | { status: 'not_email_link' }
+  | { status: 'error'; error: string; code?: string }
+> {
+  if (typeof window === 'undefined') return { status: 'not_email_link' };
+  const href = window.location.href;
+  const activeAuth = getSanctuaryAuth();
+  if (!activeAuth || !isSignInWithEmailLink(activeAuth, href)) {
+    return { status: 'not_email_link' };
+  }
+
+  const pending = readPendingEmailLink();
+  const cleanEmail = (providedEmail || pending?.email || '').trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    // Link was opened on a different device/browser: ask user to confirm their email before consuming the link
+    return { status: 'needs_email' };
+  }
+
+  const preferredName = (providedName || pending?.displayName || '').trim().slice(0, 80);
+
+  try {
+    const result = await signInWithEmailLink(activeAuth, cleanEmail, href);
+    if (!result?.user) {
+      return {
+        status: 'error',
+        error: 'Sign-in link verification completed without a user session. Please request a fresh link.',
+      };
+    }
+
+    markFirebaseSessionActive();
+    clearActiveGuestUser();
+    const profile = await syncUserProfile(
+      result.user,
+      preferredName ? { displayName: preferredName } : undefined
+    );
+    notifyAuthStateListeners(profile as any);
+    return { status: 'completed', user: profile };
+  } catch (err: any) {
+    const code = typeof err?.code === 'string' ? err.code : 'auth/unknown';
+    if (code === 'auth/expired-action-code') {
+      return {
+        status: 'error',
+        code,
+        error: 'This sign-in link has expired. Enter your email below to request a new single-use link.',
+      };
+    }
+    if (code === 'auth/invalid-action-code') {
+      return {
+        status: 'error',
+        code,
+        error: 'This sign-in link has already been used or is invalid. Request a fresh link below.',
+      };
+    }
+    if (code === 'auth/invalid-email') {
+      return {
+        status: 'error',
+        code,
+        error: 'The email address does not match this sign-in link. Please request a fresh link.',
+      };
+    }
+    return {
+      status: 'error',
+      code,
+      error: 'Unable to verify this sign-in link. Please request a fresh single-use link.',
+    };
+  } finally {
+    // Always remove sensitive oobCode/apiKey query parameters from the URL and clear pending session email
+    stripEmailLinkParamsFromUrl();
+    clearPendingEmailLink();
+  }
+}
+
 // 1-Click Fast Registered Member Sign-In (Sanctuary Account with 50-minute / 5-track offline WAV export rights)
-// Allows members to register/sign in even if Google Popup OAuth is restricted by domain authorization or iframe policies
+// Allows members to create a local listening profile even if popup OAuth is unavailable.
+// SECURITY: Never grants 'admin' role from an unverified client profile.
 export async function signInAsRegisteredMember(
   customEmail?: string,
   customDisplayName?: string
@@ -210,14 +653,13 @@ export async function signInAsRegisteredMember(
     existingProfile?.photoURL ||
     `https://api.dicebear.com/7.x/bottts/svg?seed=${memberUid}`;
 
-  const isDefaultAdmin = isAuthorizedAdminEmail(email);
-
   const registeredProfile: UserProfile = {
     uid: memberUid,
     email,
     displayName,
     photoURL,
-    role: isDefaultAdmin ? 'admin' : (existingProfile?.role === 'admin' ? 'admin' : 'user'),
+    // Strictly standard user role — admin privileges require server-verified admin authentication
+    role: 'user',
     status: 'active',
     isGuest: false,
     totalVisits: (existingProfile?.totalVisits || 0) + 1,
@@ -312,19 +754,27 @@ export async function syncUserProfile(
 
   if (snap.exists()) {
     const existing = snap.data() as UserProfile;
-    const updated: UserProfile = {
+    const persistedRole: UserRole =
+      existing.role === 'admin' && isAuthorizedAdminEmail(existing.email)
+        ? 'admin'
+        : existing.role === 'team'
+        ? 'team'
+        : 'user';
+    const updatedForDb: UserProfile = {
       ...existing,
       email,
       displayName,
       photoURL: existing.photoURL || photoURL,
       lastLoginAt: now,
       totalVisits: (existing.totalVisits || 0) + 1,
-      role: isDefaultAdmin
-        ? 'admin'
-        : (existing.role === 'admin' && isAuthorizedAdminEmail(existing.email) ? 'admin' : 'user'),
+      role: isDefaultAdmin ? 'admin' : persistedRole,
     };
-    await setDoc(userRef, updated, { merge: true });
-    return updated;
+    await setDoc(userRef, updatedForDb, { merge: true });
+    // Enforce server-verified admin session on the active runtime profile without mutating stored DB role
+    return {
+      ...updatedForDb,
+      role: isDefaultAdmin ? 'admin' : existing.role === 'team' ? 'team' : 'user',
+    };
   } else {
     const newUser: UserProfile = {
       uid: fbUser.uid,
@@ -351,6 +801,8 @@ export async function syncUserProfile(
 
 // Sign out
 export async function logOut(): Promise<void> {
+  clearFirebaseSessionHint();
+  clearPendingGoogleRedirect();
   clearActiveGuestUser();
   clearAdminSession();
   notifyAuthStateListeners(null);
@@ -513,7 +965,7 @@ export async function createUserWithPermissions(userData: {
 
   // Strictly check admin role: only authorized admin email can hold full admin
   if (userData.role === 'admin' && !isAuthorizedAdminEmail(email)) {
-    throw new Error(`Admin role is strictly restricted to ${AUTHORIZED_ADMIN_EMAIL}. For other staff, use Team role with specific permissions.`);
+    throw new Error('Admin role is strictly restricted to the authorized sanctuary administrator. For other staff, use Team role with specific permissions.');
   }
 
   const uid = `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -574,7 +1026,7 @@ export async function updateUserRoleAndPermissions(
     if (snap.exists()) {
       const data = snap.data();
       if (role === 'admin' && !isAuthorizedAdminEmail(data.email)) {
-        throw new Error(`Only ${AUTHORIZED_ADMIN_EMAIL} can be designated as full Administrator.`);
+        throw new Error('Only the authorized sanctuary administrator can be designated as full Administrator.');
       }
     }
     await updateDoc(uRef, {

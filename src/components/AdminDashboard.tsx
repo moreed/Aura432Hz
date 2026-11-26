@@ -38,6 +38,7 @@ import {
   downloadCSV,
   downloadJSON,
   downloadText,
+  escapeHtml,
   printIsolatedDocument,
 } from '../services/printService';
 import {
@@ -172,8 +173,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
   // Notification state
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
-  const isAuthorizedMoreed =
-    isAuthorizedAdminEmail(currentUser?.email) || isAuthorizedAdminEmail(adminSession?.email);
+  const isAuthorizedMoreed = Boolean(
+    adminSession && isAuthorizedAdminEmail(adminSession.email)
+  );
 
   useEffect(() => {
     const unsub = onAdminSessionChange((sess) => {
@@ -657,11 +659,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       setSecurityInfo(updated);
       setSecuritySuccess(
         updated.totpEnabled
-          ? '2-Factor Authentication is now required for future admin logins.'
+          ? '2-Factor Authentication enabled. Add the one-time secret below to your authenticator app now — it will not be shown again.'
           : '2-Factor Authentication has been disabled for admin logins.'
       );
     } catch (err: any) {
       setSecurityError(err?.message || 'Failed to update 2FA setting.');
+    } finally {
+      setSecurityBusy(false);
+    }
+  };
+
+  const handleRotate2FASecret = async () => {
+    if (!securityInfo) return;
+    setSecurityError(null);
+    setSecuritySuccess(null);
+    setSecurityBusy(true);
+    try {
+      const updated = await setAdminTwoFactorEnabled(true, true);
+      setSecurityInfo(updated);
+      setSecuritySuccess(
+        'Generated a new 2FA secret key. Scan or copy it into your authenticator app now — it is only shown once.'
+      );
+    } catch (err: any) {
+      setSecurityError(err?.message || 'Failed to rotate 2FA secret.');
     } finally {
       setSecurityBusy(false);
     }
@@ -707,14 +727,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
 
         <div className="space-y-2">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 text-xs font-mono">
-            <Lock className="w-3.5 h-3.5" /> High-Security Zone &bull; 2FA Protected
+            <Lock className="w-3.5 h-3.5" /> High-Security Zone &bull; Google Auth Protected
           </div>
           <h2 className="text-xl font-bold text-slate-100">
             Sanctuary Control Center
           </h2>
           <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
             Restricted access exclusively reserved for authorized sanctuary curators and administrators.
-            Access requires Master Password authentication and a verified 2-Factor Authentication (2FA) token.
+            Access requires verified Google administrator authentication.
           </p>
         </div>
 
@@ -724,7 +744,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
             <span>Strict Zero-Trust Policy Active</span>
           </div>
           <p className="text-[11px] text-slate-400">
-            Guest sessions and unauthorized accounts cannot view user directories or system logs. Only verified credentials unlock this panel.
+            Guest sessions and unauthorized accounts cannot view user directories or system logs. Only verified Google administrator credentials unlock this panel.
           </p>
         </div>
 
@@ -734,7 +754,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           className="w-full py-3.5 px-6 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xl shadow-indigo-600/30 flex items-center justify-center gap-2 transition-all active:scale-98 cursor-pointer"
         >
           <Key className="w-4 h-4" />
-          <span>Unlock Console with Password & 2FA</span>
+          <span>Sign in with Google to Unlock Console</span>
         </button>
 
         <AdminLoginModal
@@ -778,7 +798,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
             </span>
           </div>
           <p className="text-xs text-slate-400">
-            Authorized administrator session ({AUTHORIZED_ADMIN_EMAIL}) &bull; Last synchronized: <span className="font-mono text-slate-300">{lastSyncTime ? lastSyncTime.toLocaleTimeString() : 'Real-time'}</span>
+            Authorized administrator session &bull; Last synchronized: <span className="font-mono text-slate-300">{lastSyncTime ? lastSyncTime.toLocaleTimeString() : 'Real-time'}</span>
           </p>
         </div>
 
@@ -2114,7 +2134,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
             <div className="border-b border-slate-300 pb-4">
               <h2 className="text-xl font-bold text-slate-900">AURA 432Hz SANCTUARY — SYSTEM AUDIT &amp; COMPLIANCE REPORT</h2>
               <p className="text-xs text-slate-600 mt-1">
-                Authorized Lead: moreed.raouf@gmail.com &bull; Generated: {new Date().toLocaleString()} &bull; Google 2FA Verified
+                Authorized Lead &bull; Generated: {new Date().toLocaleString()} &bull; Google Auth Verified
               </p>
             </div>
             <div className="grid grid-cols-3 gap-4 text-xs">
@@ -2255,37 +2275,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
               <div className="space-y-3 pt-2 text-xs">
                 {securityInfo?.totpSecret && securityInfo?.otpauthUri ? (
                   <>
-                    {/* Live Rolling Code Indicator */}
-                    <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl flex items-center justify-between">
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase font-semibold block">Server 2FA Verification</span>
-                        <span className="text-lg font-mono font-bold tracking-widest text-indigo-300">
-                          {securityInfo.currentTotp || '------'}
-                        </span>
-                      </div>
-                      <div className="text-right">
-                        <span className="text-[10px] text-slate-400 block">Next token in</span>
-                        <span className="text-xs font-mono font-bold text-sky-400">{totpCountdown}s</span>
-                      </div>
-                    </div>
-
-                    {/* Direct Authenticator Link */}
-                    <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl space-y-2">
-                      <span className="font-semibold text-slate-200 block text-xs">Link Authenticator App</span>
-                      <p className="text-[11px] text-slate-400 leading-relaxed">
-                        Add this secret key to Google Authenticator, Authy, Apple Keychain, or 1Password under <span className="text-slate-200 font-mono">{securityInfo.email}</span>.
+                    {/* One-Time Enrollment Banner */}
+                    <div className="p-3 bg-indigo-950/40 border border-indigo-500/40 rounded-xl space-y-1.5">
+                      <span className="text-[10px] text-indigo-300 uppercase font-semibold block">
+                        One-Time Authenticator Enrollment
+                      </span>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        Save this key in Google Authenticator, Authy, Apple Keychain, or 1Password under{' '}
+                        <span className="text-slate-100 font-mono">{securityInfo.email}</span>. For security, this secret is hidden after you leave this view.
                       </p>
                       <a
                         href={securityInfo.otpauthUri}
-                        className="inline-flex items-center gap-1 text-[11px] text-indigo-400 hover:text-indigo-300 underline"
+                        className="inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200 underline"
                       >
                         <span>Open Direct Authenticator Link</span>
                       </a>
                     </div>
 
-                    {/* Base32 Secret Key */}
+                    {/* Base32 Secret Key (Shown Once) */}
                     <div className="space-y-1">
-                      <span className="text-[11px] text-slate-400 block">Base32 Secret Key:</span>
+                      <span className="text-[11px] text-slate-400 block">Base32 Secret Key (Shown Once):</span>
                       <div className="flex items-center justify-between p-2.5 bg-slate-900 border border-slate-800 rounded-xl font-mono text-[11px] text-sky-300">
                         <span className="truncate">{securityInfo.totpSecret}</span>
                         <button
@@ -2299,6 +2308,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
                       </div>
                     </div>
                   </>
+                ) : securityInfo?.totpEnabled ? (
+                  <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="text-[10px] text-emerald-400 uppercase font-semibold block">
+                          2FA Active &amp; Replay-Protected
+                        </span>
+                        <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                          Your TOTP secret is encrypted at rest on the server and never re-displayed after enrollment.
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0 pl-2">
+                        <span className="text-[10px] text-slate-400 block">Window</span>
+                        <span className="text-xs font-mono font-bold text-sky-400">{totpCountdown}s</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRotate2FASecret}
+                      disabled={securityBusy}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-300 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Rotate 2FA Secret Key
+                    </button>
+                  </div>
                 ) : (
                   <p className="text-[11px] text-slate-400 leading-relaxed p-3 rounded-xl bg-slate-900 border border-slate-800">
                     Enable 2FA above to provision a unique server-generated Base32 TOTP secret for your authenticator app.
@@ -2369,14 +2403,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
                 </div>
                 <div>
                   <h4 className="text-sm font-semibold text-slate-200">Active Verified Session</h4>
-                  <p className="text-xs text-slate-400">Server-issued in-memory Bearer token</p>
+                  <p className="text-xs text-slate-400">Server-verified Google OAuth session</p>
                 </div>
               </div>
 
               <div className="space-y-2 pt-1 text-xs">
                 <div className="flex justify-between py-1 border-b border-slate-800 text-slate-400">
-                  <span>Authorized Account:</span>
-                  <span className="font-mono text-slate-200">{AUTHORIZED_ADMIN_EMAIL}</span>
+                  <span>Authentication Method:</span>
+                  <span className="font-mono text-slate-200">Google OAuth (Verified)</span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-800 text-slate-400">
                   <span>Verified At:</span>
@@ -2392,7 +2426,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
                 </div>
                 <div className="flex justify-between py-1 text-slate-400">
                   <span>Storage Mode:</span>
-                  <span className="font-mono text-emerald-300">Memory-Only (Cleared on Reload)</span>
+                  <span className="font-mono text-emerald-300">HttpOnly Secure Cookie</span>
                 </div>
               </div>
 
@@ -2470,29 +2504,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">Formal System Compliance &amp; Acoustic Verification Audit</div>
     </div>
     <div style="text-align: right; font-size: 11px; color: #6b7280;">
-      <div>Date: <strong>${new Date().toLocaleDateString()}</strong></div>
-      <div>Auditor: <strong>${currentUser?.email || AUTHORIZED_ADMIN_EMAIL}</strong></div>
+      <div>Date: <strong>${escapeHtml(new Date().toLocaleDateString())}</strong></div>
+      <div>Auditor: <strong>${escapeHtml(currentUser?.email || AUTHORIZED_ADMIN_EMAIL)}</strong></div>
       <div>Security: <strong>2FA MFA TOTP Active</strong></div>
     </div>
   </div>
   <div class="grid">
     <div class="card"><div class="card-label">Registered Meditators</div><div class="card-val">${users.length}</div></div>
-    <div class="card"><div class="card-label">Logged Audit Sessions</div><div class="card-val">${displayVisits.toLocaleString()}</div></div>
-    <div class="card"><div class="card-label">Total Listening Min</div><div class="card-val">${displayDurationMins.toLocaleString()}</div></div>
+    <div class="card"><div class="card-label">Logged Audit Sessions</div><div class="card-val">${escapeHtml(displayVisits.toLocaleString())}</div></div>
+    <div class="card"><div class="card-label">Total Listening Min</div><div class="card-val">${escapeHtml(displayDurationMins.toLocaleString())}</div></div>
     <div class="card"><div class="card-label">Acoustic Calibration</div><div class="card-val" style="color: #059669;">100% Verified</div></div>
   </div>
   <div class="section-title">1. Registered Meditator Directory (${users.length} profiles)</div>
   <table>
     <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Visits</th><th>Duration (min)</th></tr></thead>
     <tbody>
-      ${users.slice(0, 50).map(u => `<tr><td><strong>${u.displayName || 'Meditator'}</strong></td><td>${u.email}</td><td>${u.role}</td><td>${u.status}</td><td>${u.totalVisits || 0}</td><td>${Math.round((u.totalDurationSeconds || 0) / 60)}</td></tr>`).join('')}
+      ${users.slice(0, 50).map(u => `<tr><td><strong>${escapeHtml(u.displayName || 'Meditator')}</strong></td><td>${escapeHtml(u.email)}</td><td>${escapeHtml(u.role)}</td><td>${escapeHtml(u.status)}</td><td>${Number(u.totalVisits || 0)}</td><td>${Math.round(Number(u.totalDurationSeconds || 0) / 60)}</td></tr>`).join('')}
     </tbody>
   </table>
   <div class="section-title">2. Recent System &amp; Frequency Audit Logs (Latest ${Math.min(visitLogs.length, 30)} entries)</div>
   <table>
     <thead><tr><th>Timestamp</th><th>User</th><th>Action</th><th>Feature</th><th>Frequency</th></tr></thead>
     <tbody>
-      ${visitLogs.slice(0, 30).map(l => `<tr><td style="font-family: monospace;">${l.timestamp}</td><td>${l.userName} (${l.userEmail})</td><td>${l.action}</td><td>${l.feature}</td><td>${l.frequencyHz ? l.frequencyHz + ' Hz' : 'N/A'}</td></tr>`).join('')}
+      ${visitLogs.slice(0, 30).map(l => `<tr><td style="font-family: monospace;">${escapeHtml(l.timestamp)}</td><td>${escapeHtml(l.userName)} (${escapeHtml(l.userEmail)})</td><td>${escapeHtml(l.action)}</td><td>${escapeHtml(l.feature)}</td><td>${l.frequencyHz ? escapeHtml(l.frequencyHz) + ' Hz' : 'N/A'}</td></tr>`).join('')}
     </tbody>
   </table>
   <div style="border-top: 1px solid #e5e7eb; padding-top: 12px; font-size: 11px; color: #9ca3af; display: flex; justify-content: space-between;">
@@ -2539,29 +2573,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">Formal System Compliance &amp; Acoustic Verification Audit</div>
     </div>
     <div style="text-align: right; font-size: 11px; color: #6b7280;">
-      <div>Date: <strong>${new Date().toLocaleDateString()}</strong></div>
-      <div>Auditor: <strong>${currentUser?.email || AUTHORIZED_ADMIN_EMAIL}</strong></div>
+      <div>Date: <strong>${escapeHtml(new Date().toLocaleDateString())}</strong></div>
+      <div>Auditor: <strong>${escapeHtml(currentUser?.email || AUTHORIZED_ADMIN_EMAIL)}</strong></div>
       <div>Security: <strong>2FA MFA TOTP Active</strong></div>
     </div>
   </div>
   <div class="grid">
     <div class="card"><div class="card-label">Registered Meditators</div><div class="card-val">${users.length}</div></div>
-    <div class="card"><div class="card-label">Logged Audit Sessions</div><div class="card-val">${displayVisits.toLocaleString()}</div></div>
-    <div class="card"><div class="card-label">Total Listening Min</div><div class="card-val">${displayDurationMins.toLocaleString()}</div></div>
+    <div class="card"><div class="card-label">Logged Audit Sessions</div><div class="card-val">${escapeHtml(displayVisits.toLocaleString())}</div></div>
+    <div class="card"><div class="card-label">Total Listening Min</div><div class="card-val">${escapeHtml(displayDurationMins.toLocaleString())}</div></div>
     <div class="card"><div class="card-label">Acoustic Calibration</div><div class="card-val" style="color: #059669;">100% Verified</div></div>
   </div>
   <div class="section-title">1. Registered Meditator Directory (${users.length} profiles)</div>
   <table>
     <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Visits</th><th>Duration (min)</th></tr></thead>
     <tbody>
-      ${users.map(u => `<tr><td><strong>${u.displayName || 'Meditator'}</strong></td><td>${u.email}</td><td>${u.role}</td><td>${u.status}</td><td>${u.totalVisits || 0}</td><td>${Math.round((u.totalDurationSeconds || 0) / 60)}</td></tr>`).join('')}
+      ${users.map(u => `<tr><td><strong>${escapeHtml(u.displayName || 'Meditator')}</strong></td><td>${escapeHtml(u.email)}</td><td>${escapeHtml(u.role)}</td><td>${escapeHtml(u.status)}</td><td>${Number(u.totalVisits || 0)}</td><td>${Math.round(Number(u.totalDurationSeconds || 0) / 60)}</td></tr>`).join('')}
     </tbody>
   </table>
   <div class="section-title">2. Recent System &amp; Frequency Audit Logs (${visitLogs.length} entries)</div>
   <table>
     <thead><tr><th>Timestamp</th><th>User</th><th>Action</th><th>Feature</th><th>Frequency</th></tr></thead>
     <tbody>
-      ${visitLogs.slice(0, 100).map(l => `<tr><td style="font-family: monospace;">${l.timestamp}</td><td>${l.userName} (${l.userEmail})</td><td>${l.action}</td><td>${l.feature}</td><td>${l.frequencyHz ? l.frequencyHz + ' Hz' : 'N/A'}</td></tr>`).join('')}
+      ${visitLogs.slice(0, 100).map(l => `<tr><td style="font-family: monospace;">${escapeHtml(l.timestamp)}</td><td>${escapeHtml(l.userName)} (${escapeHtml(l.userEmail)})</td><td>${escapeHtml(l.action)}</td><td>${escapeHtml(l.feature)}</td><td>${l.frequencyHz ? escapeHtml(l.frequencyHz) + ' Hz' : 'N/A'}</td></tr>`).join('')}
     </tbody>
   </table>
   <div style="border-top: 1px solid #e5e7eb; padding-top: 12px; font-size: 11px; color: #9ca3af; display: flex; justify-content: space-between;">

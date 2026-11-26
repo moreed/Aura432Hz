@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
+import { sanitizeExternalUrl } from '../services/safeUrl';
 import {
   ShoppingBag,
   ExternalLink,
@@ -613,7 +614,7 @@ export const AffiliateDashboard: React.FC = () => {
                 </button>
 
                 <a
-                  href={prod.affiliateUrl}
+                  href={sanitizeExternalUrl(prod.affiliateUrl, '#')}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() => affiliateStorage.recordClick(prod.id)}

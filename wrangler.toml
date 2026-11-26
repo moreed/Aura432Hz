@@ -23,3 +23,9 @@ NODE_VERSION = "22"
 ENVIRONMENT = "production"
 PRIMARY_DOMAIN = "aura432hz.com"
 ALT_DOMAIN = "www.aura432hz.com"
+
+# Optional: Bind a Cloudflare KV namespace named SITE_CONTENT_KV to persist
+# POST /api/site-content CMS updates at the edge (GET falls back to data/site_content.json).
+# [[kv_namespaces]]
+# binding = "SITE_CONTENT_KV"
+# id = "<your-kv-namespace-id>"

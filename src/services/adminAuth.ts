@@ -11,13 +11,13 @@ export interface AdminSession {
   verifiedAt: string;
   expiresAt: number; // Unix timestamp (ms)
   token: string;
+  cookieAuthenticated?: boolean;
 }
 
 export interface AdminAuthStatusResponse {
   configured: boolean;
-  mode: 'env' | 'local' | 'setup';
+  mode: 'google' | 'env' | 'local' | 'setup';
   require2FA: boolean;
-  adminEmail: string;
   googleOwnerAuthAvailable?: boolean;
 }
 
@@ -35,6 +35,7 @@ export interface AdminSecurityDetails {
   email: string;
   mode: 'env' | 'local';
   totpEnabled: boolean;
+  totpConfigured?: boolean;
   totpSecret: string | null;
   otpauthUri: string | null;
   remainingRecoveryCodes: number;
@@ -97,6 +98,7 @@ export function getGoogleAuthenticatorUri(
 export async function fetchAdminAuthStatus(): Promise<AdminAuthStatusResponse> {
   const res = await fetch('/api/admin/auth/status', {
     method: 'GET',
+    credentials: 'include',
     cache: 'no-store',
   });
   const data = (await res.json()) as Record<string, any>;
@@ -105,9 +107,8 @@ export async function fetchAdminAuthStatus(): Promise<AdminAuthStatusResponse> {
   }
   return {
     configured: Boolean(data.configured),
-    mode: data.mode || 'setup',
+    mode: data.mode || 'google',
     require2FA: Boolean(data.require2FA),
-    adminEmail: data.adminEmail || AUTHORIZED_ADMIN_EMAIL,
     googleOwnerAuthAvailable: Boolean(data.googleOwnerAuthAvailable),
   };
 }
@@ -123,7 +124,11 @@ export async function setupAdminAccount(
   try {
     const res = await fetch('/api/admin/auth/setup', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       body: JSON.stringify({ email, password, enable2FA }),
     });
     const data = (await res.json()) as Record<string, any>;
@@ -163,7 +168,11 @@ export async function verifyAdminLogin(
   try {
     const res = await fetch('/api/admin/auth/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       body: JSON.stringify({
         email,
         password: passwordAttempt,
@@ -202,7 +211,11 @@ export async function verifyAdminFirebaseLogin(
   try {
     const res = await fetch('/api/admin/auth/firebase-login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       body: JSON.stringify({
         idToken,
         twoFactorCode: twoFactorAttempt || '',
@@ -242,41 +255,94 @@ export function getActiveAdminSession(): AdminSession | null {
   return activeAdminSession;
 }
 
+let pendingRestorePromise: Promise<AdminSession | null> | null = null;
+
 /**
- * Authorization headers helper for authenticated admin API requests
+ * Restores an active server-verified admin session from the HttpOnly Secure cookie across page refreshes.
+ * Never exposes the raw session secret into client storage.
  */
-export function getAdminAuthHeaders(): Record<string, string> {
-  const session = getActiveAdminSession();
-  if (!session?.token) return {};
-  return {
-    Authorization: `Bearer ${session.token}`,
-  };
+export async function restoreAdminSessionFromServer(): Promise<AdminSession | null> {
+  const existing = getActiveAdminSession();
+  if (existing) return existing;
+  if (pendingRestorePromise) return pendingRestorePromise;
+
+  pendingRestorePromise = (async () => {
+    try {
+      const res = await fetch('/api/admin/auth/session', {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as Record<string, any>;
+      if (data?.success && data?.authenticated && data?.session?.email) {
+        const restored: AdminSession = {
+          email: data.session.email,
+          verifiedAt: data.session.verifiedAt || new Date().toISOString(),
+          expiresAt: typeof data.session.expiresAt === 'number' ? data.session.expiresAt : Date.now() + 60 * 60 * 1000,
+          token: typeof data.session.token === 'string' ? data.session.token : '',
+          cookieAuthenticated: Boolean(data.session.cookieAuthenticated || !data.session.token),
+        };
+        setActiveAdminSession(restored);
+        return restored;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      pendingRestorePromise = null;
+    }
+  })();
+
+  return pendingRestorePromise;
 }
 
 /**
- * Immediately revokes the server session and clears in-memory admin credentials
+ * Authorization headers helper for authenticated admin API requests
+ * Includes same-origin CSRF header and Bearer token when held in memory.
+ */
+export function getAdminAuthHeaders(): Record<string, string> {
+  const session = getActiveAdminSession();
+  if (!session) return {};
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (session.token) {
+    headers.Authorization = `Bearer ${session.token}`;
+  }
+  return headers;
+}
+
+/**
+ * Immediately revokes the server session, clears the HttpOnly cookie, and clears in-memory admin credentials
  */
 export function clearAdminSession(): void {
   const existing = activeAdminSession;
   setActiveAdminSession(null);
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+  };
   if (existing?.token) {
-    fetch('/api/admin/auth/logout', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${existing.token}` },
-    }).catch(() => {});
+    headers.Authorization = `Bearer ${existing.token}`;
   }
+  fetch('/api/admin/auth/logout', {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+  }).catch(() => {});
 }
 
 /**
  * Fetch authenticated admin security details (TOTP status, QR URI, recovery count)
  */
 export async function fetchAdminSecurityInfo(): Promise<AdminSecurityDetails> {
-  const headers = getAdminAuthHeaders();
-  if (!headers.Authorization) {
+  if (!getActiveAdminSession()) {
     throw new Error('Active administrator session required.');
   }
+  const headers = getAdminAuthHeaders();
   const res = await fetch('/api/admin/auth/security', {
     method: 'GET',
+    credentials: 'include',
     headers,
     cache: 'no-store',
   });
@@ -297,12 +363,13 @@ export async function updateAdminPassword(
   currentPassword: string,
   newPassword: string
 ): Promise<void> {
-  const headers = getAdminAuthHeaders();
-  if (!headers.Authorization) {
+  if (!getActiveAdminSession()) {
     throw new Error('Active administrator session required.');
   }
+  const headers = getAdminAuthHeaders();
   const res = await fetch('/api/admin/auth/change-password', {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...headers,
@@ -319,20 +386,24 @@ export async function updateAdminPassword(
 }
 
 /**
- * Toggle 2FA requirement on server-stored admin credentials
+ * Toggle 2FA requirement or explicitly rotate TOTP secret on server-stored admin credentials
  */
-export async function setAdminTwoFactorEnabled(enabled: boolean): Promise<AdminSecurityDetails> {
-  const headers = getAdminAuthHeaders();
-  if (!headers.Authorization) {
+export async function setAdminTwoFactorEnabled(
+  enabled: boolean,
+  rotateSecret: boolean = false
+): Promise<AdminSecurityDetails> {
+  if (!getActiveAdminSession()) {
     throw new Error('Active administrator session required.');
   }
+  const headers = getAdminAuthHeaders();
   const res = await fetch('/api/admin/auth/2fa', {
     method: 'POST',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...headers,
     },
-    body: JSON.stringify({ enabled }),
+    body: JSON.stringify({ enabled, rotateSecret }),
   });
   const data = (await res.json()) as Record<string, any>;
   if (!res.ok || !data?.success || !data?.security) {
@@ -345,12 +416,13 @@ export async function setAdminTwoFactorEnabled(enabled: boolean): Promise<AdminS
  * Generate a fresh set of one-time recovery codes (returned once)
  */
 export async function regenerateAdminRecoveryCodes(): Promise<string[]> {
-  const headers = getAdminAuthHeaders();
-  if (!headers.Authorization) {
+  if (!getActiveAdminSession()) {
     throw new Error('Active administrator session required.');
   }
+  const headers = getAdminAuthHeaders();
   const res = await fetch('/api/admin/auth/recovery-codes/regenerate', {
     method: 'POST',
+    credentials: 'include',
     headers,
   });
   const data = (await res.json()) as Record<string, any>;

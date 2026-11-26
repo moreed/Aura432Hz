@@ -7,6 +7,7 @@ import {
 import {
   getActiveAdminSession,
   onAdminSessionChange,
+  restoreAdminSessionFromServer,
   AUTHORIZED_ADMIN_EMAIL,
 } from './adminAuth';
 import { isCategoryAllowed } from './cookieConsent';
@@ -90,7 +91,12 @@ export function subscribeToSanctuaryAuth(
     }
   }
 
-  // 2. Listen to admin 2FA session changes
+  // 2. Restore server-verified HttpOnly cookie admin session across page refreshes (non-blocking)
+  if (!initialAdmin && typeof window !== 'undefined') {
+    restoreAdminSessionFromServer().catch(() => {});
+  }
+
+  // 3. Listen to admin 2FA session changes
   const unsubAdmin = onAdminSessionChange((session) => {
     if (isCancelled) return;
     if (session) {
@@ -101,14 +107,15 @@ export function subscribeToSanctuaryAuth(
     }
   });
 
-  // 3. Listen to guest auth events (instant local storage events)
+  // 4. Listen to guest auth events (instant local storage events)
   const unsubGuest = onGuestAuthStateChanged((guest) => {
     if (!isCancelled && guest && !getActiveAdminSession()) {
       onUserChange(guest as unknown as UserProfile);
     }
   });
 
-  // 4. Deferred Firebase initialization: only rehydrate if returning user has stored credentials
+  // 5. Deferred Firebase initialization: rehydrate returning Firebase users (IndexedDB / session hint / legacy localStorage)
+  // while keeping 0 KB Firebase JS download for first-time anonymous visitors
   let hasTriggered = false;
 
   const triggerFirebaseInit = async () => {
@@ -132,25 +139,47 @@ export function subscribeToSanctuaryAuth(
     }
   };
 
-  // Only auto-initialize Firebase if returning user has saved Firebase auth credentials in localStorage
+  const scheduleFirebaseInit = () => {
+    if (isCancelled || hasTriggered) return;
+    if ('requestIdleCallback' in window) {
+      (window as any).requestIdleCallback(() => triggerFirebaseInit(), { timeout: 2500 });
+    } else {
+      setTimeout(triggerFirebaseInit, 1200);
+    }
+  };
+
   if (typeof window !== 'undefined') {
     let hasStoredSession = false;
     try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && key.startsWith('firebase:authUser:')) {
-          hasStoredSession = true;
-          break;
+      if (localStorage.getItem('aura_fb_session_hint') === '1') {
+        hasStoredSession = true;
+      } else {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key && key.startsWith('firebase:authUser:')) {
+            hasStoredSession = true;
+            break;
+          }
         }
       }
     } catch {}
 
     if (hasStoredSession) {
-      if ('requestIdleCallback' in window) {
-        (window as any).requestIdleCallback(() => triggerFirebaseInit(), { timeout: 4000 });
-      } else {
-        setTimeout(triggerFirebaseInit, 3000);
-      }
+      scheduleFirebaseInit();
+    } else if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
+      // Detect existing returning Firebase JS v12 users whose session lives in IndexedDB
+      indexedDB
+        .databases()
+        .then((dbs) => {
+          if (
+            !isCancelled &&
+            Array.isArray(dbs) &&
+            dbs.some((dbInfo) => dbInfo?.name === 'firebaseLocalStorageDb')
+          ) {
+            scheduleFirebaseInit();
+          }
+        })
+        .catch(() => {});
     }
   }
 

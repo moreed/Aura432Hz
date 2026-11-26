@@ -4,6 +4,9 @@
  * and high-resolution media for Affiliate Products & Science/Blog Articles.
  */
 
+import dns from 'dns';
+import net from 'net';
+
 export interface FetchedProductData {
   url: string;
   title: string;
@@ -171,8 +174,58 @@ function detectPartner(hostname: string): string {
   return 'Sanctuary Affiliate Partner';
 }
 
+const MAX_FETCH_HTML_BYTES = 2 * 1024 * 1024; // 2 MB cap to prevent memory exhaustion
+
+function isPublicIpv4(ip: string): boolean {
+  const parts = ip.split('.').map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return false;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT 100.64.0.0/10
+  if (a === 169 && b === 254) return false; // Link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return false; // RFC 1918
+  if (a === 192 && b === 168) return false; // RFC 1918
+  if (a === 192 && b === 0 && (parts[2] === 0 || parts[2] === 2)) return false;
+  if (a === 198 && (b === 18 || b === 19)) return false; // Benchmark
+  if (a >= 224) return false; // Multicast & reserved
+  return true;
+}
+
+export function isPublicIpAddress(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const version = net.isIP(normalized);
+  if (version === 4) {
+    return isPublicIpv4(normalized);
+  }
+  if (version === 6) {
+    if (normalized === '::' || normalized === '::1') return false;
+    if (normalized.startsWith('::ffff:')) {
+      const mapped = normalized.slice(7);
+      if (net.isIP(mapped) === 4) {
+        return isPublicIpv4(mapped);
+      }
+      return false;
+    }
+    if (
+      normalized.startsWith('fe8') ||
+      normalized.startsWith('fe9') ||
+      normalized.startsWith('fea') ||
+      normalized.startsWith('feb') ||
+      normalized.startsWith('fc') ||
+      normalized.startsWith('fd') ||
+      normalized.startsWith('ff')
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 // Helper to validate external URLs against SSRF and internal network probing
-function validateSafeUrl(rawUrl: string): URL {
+export function validateSafeUrl(rawUrl: string): URL {
   if (!rawUrl || typeof rawUrl !== 'string' || rawUrl.length > 2048) {
     throw new Error('Invalid URL parameter');
   }
@@ -203,28 +256,16 @@ function validateSafeUrl(rawUrl: string): URL {
     /^0\d+\./.test(host) ||
     /\.0\d+/.test(host);
 
+  const isLiteralIp = net.isIP(host) !== 0;
   const isPrivateOrLoopback =
     !host ||
     host === 'localhost' ||
     host.endsWith('.localhost') ||
-    host === '0.0.0.0' ||
-    host === '::' ||
-    host === '::1' ||
-    host.startsWith('::ffff:') ||
-    host.startsWith('fe80:') ||
-    host.startsWith('fc') ||
-    host.startsWith('fd') ||
     host === '169.254.169.254' ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
-    /^127\./.test(host) ||
-    /^0\./.test(host) ||
-    /^10\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
-    isObfuscatedNumericIp;
+    isObfuscatedNumericIp ||
+    (isLiteralIp && !isPublicIpAddress(host));
 
   if (isPrivateOrLoopback) {
     throw new Error('Access to private or internal network addresses is prohibited.');
@@ -233,13 +274,83 @@ function validateSafeUrl(rawUrl: string): URL {
   return urlObj;
 }
 
-// Fetch helper that validates every redirect hop against SSRF rules
+// Resolves DNS and verifies every returned IP address is strictly public (prevents DNS rebinding / internal A records)
+async function validateSafeUrlWithDns(rawUrl: string): Promise<URL> {
+  const urlObj = validateSafeUrl(rawUrl);
+  const host = urlObj.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (net.isIP(host) !== 0) {
+    if (!isPublicIpAddress(host)) {
+      throw new Error('Access to private or internal network addresses is prohibited.');
+    }
+    return urlObj;
+  }
+
+  let resolved: dns.LookupAddress[];
+  try {
+    resolved = await dns.promises.lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw new Error('Could not resolve external hostname.');
+  }
+  if (!Array.isArray(resolved) || resolved.length === 0) {
+    throw new Error('External hostname did not resolve to any address.');
+  }
+  for (const record of resolved) {
+    if (!record?.address || !isPublicIpAddress(record.address)) {
+      throw new Error('Resolved destination points to a private or internal network address.');
+    }
+  }
+  return urlObj;
+}
+
+async function readResponseTextWithLimit(res: Response, maxBytes = MAX_FETCH_HTML_BYTES): Promise<string> {
+  const contentLengthHeader = res.headers.get('content-length');
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new Error('External response exceeds maximum allowed size.');
+    }
+  }
+
+  if (!res.body) {
+    return '';
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error('External response exceeds maximum allowed size.');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(merged);
+}
+
+// Fetch helper that validates every initial URL and redirect hop against DNS-aware SSRF rules
 async function safeFetch(
   initialUrl: string,
   options: RequestInit,
   maxRedirects = 4
 ): Promise<{ response: Response; finalUrl: string }> {
-  let currentUrl = validateSafeUrl(initialUrl).href;
+  let currentUrl = (await validateSafeUrlWithDns(initialUrl)).href;
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const response = await fetch(currentUrl, {
@@ -253,7 +364,7 @@ async function safeFetch(
         return { response, finalUrl: currentUrl };
       }
       const nextUrl = new URL(location, currentUrl).href;
-      currentUrl = validateSafeUrl(nextUrl).href;
+      currentUrl = (await validateSafeUrlWithDns(nextUrl)).href;
       continue;
     }
 
@@ -287,7 +398,7 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
       resolvedTargetUrl = finalUrl;
     }
     if (res.ok) {
-      html = await res.text();
+      html = await readResponseTextWithLimit(res);
     }
   } catch (err) {
     console.warn(`[AffiliateFetcher] Could not direct fetch ${targetUrl}, using intelligent fallback:`, err);
@@ -424,6 +535,7 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
       try {
         const testRes = await fetch(cand, {
           method: 'GET',
+          redirect: 'manual',
           headers: {
             'User-Agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -664,7 +776,7 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
       signal: AbortSignal.timeout(9000),
     });
     if (res.ok) {
-      html = await res.text();
+      html = await readResponseTextWithLimit(res);
     }
   } catch (err) {
     console.warn(`[ArticleFetcher] Could not direct fetch ${targetUrl}, using intelligent fallback:`, err);
