@@ -340,6 +340,20 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
       ? musicalVolume
       : audioEngine.getMusicalModeVolume();
 
+  const activeLayerSignature = safeActiveNatureSounds
+    .filter((s) => s && s.enabled)
+    .map((s) => `${s.id}:${Number(s.volume).toFixed(2)}`)
+    .join('|');
+
+  // Clear previously rendered blob if user switches format, duration, preset, or Musical Mode
+  useEffect(() => {
+    setRenderedBlob(null);
+    setDownloadUrl(null);
+    setHasDownloaded(false);
+    setIsVaultCached(false);
+    setErrorMessage(null);
+  }, [exportFormat, durationMinutes, safeBaseFreq, brainwaveMode, effectiveMusicalMode, activeLayerSignature]);
+
   if (!isOpen) return null;
 
   // Quota status

@@ -9,6 +9,7 @@ import {
 import {
   AdminAuthStatusResponse,
   fetchAdminAuthStatus,
+  isAuthorizedAdminEmail,
   verifyAdminFirebaseLogin,
 } from '../services/adminAuth';
 import { UserProfile, auth, signInWithGoogleOneClick } from '../services/firebase';
@@ -96,15 +97,34 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
     setLoading(true);
     try {
-      await signInWithGoogleOneClick('admin');
-      const firebaseUser = auth.currentUser;
+      let firebaseUser =
+        auth.currentUser && isAuthorizedAdminEmail(auth.currentUser.email)
+          ? auth.currentUser
+          : null;
+
+      if (!firebaseUser) {
+        await signInWithGoogleOneClick('admin');
+        firebaseUser = auth.currentUser;
+      }
 
       if (!firebaseUser) {
         setError('Google sign-in did not return an active account. Please try again.');
         return;
       }
 
-      const idToken = await firebaseUser.getIdToken(true);
+      let idToken: string;
+      try {
+        idToken = await firebaseUser.getIdToken(true);
+      } catch {
+        await signInWithGoogleOneClick('admin');
+        firebaseUser = auth.currentUser;
+        if (!firebaseUser) {
+          setError('Google sign-in did not return an active account. Please try again.');
+          return;
+        }
+        idToken = await firebaseUser.getIdToken(true);
+      }
+
       const result = await verifyAdminFirebaseLogin(idToken, twoFactorCode);
       if (!result.success || !result.session) {
         setError(result.error || 'Administrator Google verification failed.');

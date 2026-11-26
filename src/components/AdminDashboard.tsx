@@ -47,6 +47,7 @@ import {
   UserPermission,
   ALL_PERMISSIONS,
   VisitLogEntry,
+  auth,
   fetchAllUsers,
   fetchVisitLogs,
   fetchSanctuaryAnalyticsSummary,
@@ -64,6 +65,8 @@ import {
   getActiveAdminSession,
   clearAdminSession,
   onAdminSessionChange,
+  restoreAdminSessionFromServer,
+  autoUnlockAdminFromFirebaseUser,
   AdminSession,
   AdminSecurityDetails,
   fetchAdminSecurityInfo,
@@ -117,6 +120,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
   const [loading, setLoading] = useState<boolean>(true);
   const [activeSubTab, setActiveSubTab] = useState<'overview' | 'ga4' | 'fetcher' | 'earnings' | 'affiliate' | 'editorial' | 'content' | 'construction' | 'newsletter' | 'users' | 'logs' | 'export' | 'security' | 'deployment'>(initialTab);
   const [adminSession, setAdminSession] = useState<AdminSession | null>(getActiveAdminSession());
+  const [isAutoUnlocking, setIsAutoUnlocking] = useState<boolean>(false);
+  const [autoUnlockError, setAutoUnlockError] = useState<string | null>(null);
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
   const [showAuditPrintModal, setShowAuditPrintModal] = useState<boolean>(false);
 
@@ -180,9 +185,60 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
   useEffect(() => {
     const unsub = onAdminSessionChange((sess) => {
       setAdminSession(sess);
+      if (sess) {
+        setAutoUnlockError(null);
+      }
     });
     return () => unsub();
   }, []);
+
+  // Automatically restore or exchange verified admin Gmail session when opening Studio
+  useEffect(() => {
+    if (adminSession) {
+      setIsAutoUnlocking(false);
+      setAutoUnlockError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setIsAutoUnlocking(true);
+    setAutoUnlockError(null);
+
+    (async () => {
+      try {
+        const restored = await restoreAdminSessionFromServer();
+        if (cancelled) return;
+        if (restored) {
+          setAdminSession(restored);
+          return;
+        }
+
+        const activeFbUser = auth.currentUser;
+        if (
+          activeFbUser &&
+          (isAuthorizedAdminEmail(activeFbUser.email) || isAuthorizedAdminEmail(currentUser?.email))
+        ) {
+          const result = await autoUnlockAdminFromFirebaseUser(activeFbUser);
+          if (cancelled) return;
+          if (result.status === 'unlocked') {
+            setAdminSession(result.session);
+          } else if (result.status === 'error') {
+            setAutoUnlockError(result.error);
+          }
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setAutoUnlockError(err?.message || 'Unable to verify administrator session.');
+        }
+      } finally {
+        if (!cancelled) setIsAutoUnlocking(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [adminSession, currentUser?.email]);
 
   // Load server-managed security details and keep TOTP countdown fresh on Security tab
   useEffect(() => {
@@ -748,13 +804,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           </p>
         </div>
 
+        {autoUnlockError && (
+          <div className="p-3 bg-rose-950/50 border border-rose-500/50 rounded-xl text-xs text-rose-300 flex items-start gap-2 text-left">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <span className="leading-relaxed">{autoUnlockError}</span>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={() => setShowAuthModal(true)}
-          className="w-full py-3.5 px-6 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-xl shadow-indigo-600/30 flex items-center justify-center gap-2 transition-all active:scale-98 cursor-pointer"
+          disabled={isAutoUnlocking}
+          className="w-full py-3.5 px-6 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-semibold text-xs shadow-xl shadow-indigo-600/30 flex items-center justify-center gap-2 transition-all active:scale-98 cursor-pointer"
         >
-          <Key className="w-4 h-4" />
-          <span>Sign in with Google to Unlock Console</span>
+          {isAutoUnlocking ? (
+            <>
+              <RefreshCw className="w-4 h-4 animate-spin" />
+              <span>Verifying Google Admin Session...</span>
+            </>
+          ) : (
+            <>
+              <Key className="w-4 h-4" />
+              <span>Sign in with Google to Unlock Console</span>
+            </>
+          )}
         </button>
 
         <AdminLoginModal

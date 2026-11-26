@@ -101,8 +101,13 @@ const NatureMixer = React.lazy(() => import('./components/NatureMixer').then((m)
 const UnderConstructionPage = React.lazy(() => import('./components/UnderConstructionPage').then((m) => ({ default: m.UnderConstructionPage })));
 const FloatingAdminMaintenanceBar = React.lazy(() => import('./components/FloatingAdminMaintenanceBar').then((m) => ({ default: m.FloatingAdminMaintenanceBar })));
 import {
+  AdminSession,
   AUTHORIZED_ADMIN_EMAIL,
+  autoUnlockAdminFromFirebaseUser,
   getActiveAdminSession,
+  isAuthorizedAdminEmail,
+  onAdminSessionChange,
+  restoreAdminSessionFromServer,
   verifyAdminFirebaseLogin,
 } from './services/adminAuth';
 import { analytics } from './services/analytics';
@@ -252,6 +257,7 @@ export default function App() {
 
   // User Authentication & RBAC State
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [adminSession, setAdminSession] = useState<AdminSession | null>(() => getActiveAdminSession());
   const [isLoginModalOpen, setIsLoginModalOpen] = useState<boolean>(false);
   const [isAdminLoginModalOpen, setIsAdminLoginModalOpen] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
@@ -697,6 +703,27 @@ export default function App() {
   const [pendingEmailLinkConfirm, setPendingEmailLinkConfirm] = useState<boolean>(false);
   const [emailLinkError, setEmailLinkError] = useState<string | null>(null);
 
+  // Keep App-level admin session synchronized with HttpOnly server cookie & in-memory updates
+  useEffect(() => {
+    const unsubAdmin = onAdminSessionChange((sess) => {
+      setAdminSession(sess);
+      if (sess) {
+        setIsAdminLoginModalOpen(false);
+      }
+    });
+    restoreAdminSessionFromServer()
+      .then((restored) => {
+        if (restored) {
+          setAdminSession(restored);
+          setIsAdminLoginModalOpen(false);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      unsubAdmin();
+    };
+  }, []);
+
   // Listen to Auth state (immediate guest from storage, deferred Firebase background listener)
   useEffect(() => {
     const unsubscribe = subscribeToSanctuaryAuth((user) => {
@@ -706,6 +733,21 @@ export default function App() {
       unsubscribe();
     };
   }, []);
+
+  // Automatically unlock Studio server session when the authorized admin Gmail is already signed in
+  useEffect(() => {
+    if (adminSession || !currentUser || !isAuthorizedAdminEmail(currentUser.email)) return;
+    let cancelled = false;
+    import('./services/firebase')
+      .then(({ auth }) => {
+        if (cancelled || !auth.currentUser) return;
+        return autoUnlockAdminFromFirebaseUser(auth.currentUser);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.email, adminSession]);
 
   // Complete incoming Firebase Email Link sign-in lazily (zero Firebase JS downloaded unless link params exist)
   useEffect(() => {
@@ -775,6 +817,9 @@ export default function App() {
             }
           } else {
             setCurrentUser(res.user);
+            if (isAuthorizedAdminEmail(res.user.email) && res.idToken) {
+              verifyAdminFirebaseLogin(res.idToken).catch(() => {});
+            }
             if (res.user.totalVisits <= 1) {
               setIsWelcomeLetterModalOpen(true);
             }
@@ -1189,6 +1234,8 @@ export default function App() {
     BUILT_IN_MIX_PRESETS.find((p) => p.id === currentPresetId) ||
     getCustomPresets().find((p) => p.id === currentPresetId);
 
+  // Re-evaluated whenever reactive adminSession state updates; enforces live TTL check
+  void adminSession;
   const isAdmin = Boolean(getActiveAdminSession());
   const isUnderConstructionActive = Boolean(siteContent.underConstruction?.enabled);
   const isDirectAdminUrl = typeof window !== 'undefined' && (

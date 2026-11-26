@@ -17,6 +17,7 @@ import {
 import { FlatLogo } from './FlatLogo';
 import {
   UserProfile,
+  auth,
   signInWithGoogleOneClick,
   signInAsGuestOneClick,
   signInAsRegisteredMember,
@@ -24,7 +25,10 @@ import {
   completeEmailLinkSignIn,
   logOut,
 } from '../services/firebase';
-import { isAuthorizedAdminEmail } from '../services/adminAuth';
+import {
+  autoUnlockAdminFromFirebaseUser,
+  isAuthorizedAdminEmail,
+} from '../services/adminAuth';
 import { AdminLoginModal } from './AdminLoginModal';
 import {
   getLocalUserWavQuota,
@@ -139,6 +143,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     setUnauthorizedDomain(null);
     try {
       const user = await signInWithGoogleOneClick();
+      if (isAuthorizedAdminEmail(user.email) && auth.currentUser) {
+        try {
+          await autoUnlockAdminFromFirebaseUser(auth.currentUser);
+        } catch {
+          // Non-blocking: Studio modal remains available if 2FA is enabled or server is unreachable
+        }
+      }
       onUserChange(user);
       onClose();
       if (user.totalVisits <= 1 && onOpenWelcomeLetter) {

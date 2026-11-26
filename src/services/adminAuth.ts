@@ -92,6 +92,14 @@ export function getGoogleAuthenticatorUri(
   return `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(email)}?secret=${cleanSecret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
 }
 
+async function readJsonSafe(res: Response): Promise<Record<string, any> | null> {
+  try {
+    return (await res.json()) as Record<string, any>;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Check whether server-side admin credentials are configured or awaiting first-run setup
  */
@@ -101,9 +109,15 @@ export async function fetchAdminAuthStatus(): Promise<AdminAuthStatusResponse> {
     credentials: 'include',
     cache: 'no-store',
   });
-  const data = (await res.json()) as Record<string, any>;
+  const data = await readJsonSafe(res);
   if (!res.ok || !data?.success) {
-    throw new Error(data?.error || 'Could not check admin authentication status.');
+    if (res.status === 404) {
+      throw new Error(
+        data?.error ||
+          'Admin authentication API endpoint is not deployed on this host yet (HTTP 404).'
+      );
+    }
+    throw new Error(data?.error || `Could not check admin authentication status (HTTP ${res.status}).`);
   }
   return {
     configured: Boolean(data.configured),
@@ -221,11 +235,19 @@ export async function verifyAdminFirebaseLogin(
         twoFactorCode: twoFactorAttempt || '',
       }),
     });
-    const data = (await res.json()) as Record<string, any>;
+    const data = await readJsonSafe(res);
     if (!res.ok || !data?.success || !data?.session) {
+      if (res.status === 404) {
+        return {
+          success: false,
+          error:
+            data?.error ||
+            'Admin authentication API endpoint is not deployed on this host yet (HTTP 404).',
+        };
+      }
       return {
         success: false,
-        error: data?.error || 'Google owner verification failed.',
+        error: data?.error || `Google owner verification failed (HTTP ${res.status}).`,
       };
     }
 
@@ -241,6 +263,69 @@ export async function verifyAdminFirebaseLogin(
       error: err?.message || 'Unable to reach authentication server.',
     };
   }
+}
+
+export type AutoAdminUnlockResult =
+  | { status: 'unlocked'; session: AdminSession }
+  | { status: 'requires_2fa' }
+  | { status: 'not_admin' }
+  | { status: 'error'; error: string };
+
+let pendingAutoUnlockPromise: Promise<AutoAdminUnlockResult> | null = null;
+
+/**
+ * Automatically exchanges an already-authenticated authorized admin Firebase Google user's
+ * fresh ID token for a server-verified HttpOnly Studio session cookie (unless 2FA is required).
+ */
+export async function autoUnlockAdminFromFirebaseUser(
+  firebaseUser: { email?: string | null; getIdToken: (forceRefresh?: boolean) => Promise<string> } | null | undefined
+): Promise<AutoAdminUnlockResult> {
+  const existing = getActiveAdminSession();
+  if (existing) {
+    return { status: 'unlocked', session: existing };
+  }
+
+  if (pendingAutoUnlockPromise) {
+    return pendingAutoUnlockPromise;
+  }
+
+  pendingAutoUnlockPromise = (async (): Promise<AutoAdminUnlockResult> => {
+    try {
+      // First check if a valid HttpOnly admin cookie already exists
+      const restored = await restoreAdminSessionFromServer();
+      if (restored) {
+        return { status: 'unlocked', session: restored };
+      }
+
+      if (!firebaseUser || !isAuthorizedAdminEmail(firebaseUser.email)) {
+        return { status: 'not_admin' };
+      }
+
+      const status = await fetchAdminAuthStatus();
+      if (status.require2FA) {
+        return { status: 'requires_2fa' };
+      }
+
+      const idToken = await firebaseUser.getIdToken(true);
+      const res = await verifyAdminFirebaseLogin(idToken);
+      if (res.success && res.session) {
+        return { status: 'unlocked', session: res.session };
+      }
+      return {
+        status: 'error',
+        error: res.error || 'Administrator Google verification failed.',
+      };
+    } catch (err: any) {
+      return {
+        status: 'error',
+        error: err?.message || 'Unable to verify administrator session with server.',
+      };
+    } finally {
+      pendingAutoUnlockPromise = null;
+    }
+  })();
+
+  return pendingAutoUnlockPromise;
 }
 
 /**
