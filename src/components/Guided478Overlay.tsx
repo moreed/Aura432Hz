@@ -86,8 +86,13 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
   onCompleteCycle,
   sanctuaryBowlTone = 'warm_tibetan',
 }) => {
+  const COUNTDOWN_DURATION = 3;
+
   // Session execution state
   const [isActive, setIsActive] = useState<boolean>(false);
+  const [isCountingDown, setIsCountingDown] = useState<boolean>(false);
+  const [countdownRemaining, setCountdownRemaining] = useState<number>(0);
+  const [isResumingCountdown, setIsResumingCountdown] = useState<boolean>(false);
   const [targetCycles, setTargetCycles] = useState<number>(4); // default: 4 cycles
   const [currentCycle, setCurrentCycle] = useState<number>(1);
   const [phaseIndex, setPhaseIndex] = useState<number>(0);
@@ -101,12 +106,23 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
   const [visualPulse, setVisualPulse] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
+  // Refs to prevent double-firing countdown ticks inside the 30ms loop
+  const countdownRemainingRef = useRef<number>(0);
+  const countdownStepRef = useRef<3 | 2 | 1 | null>(null);
+
   // Check hardware vibration support
   const hasHardwareVibration = typeof navigator !== 'undefined' && 'vibrate' in navigator;
 
   const currentPhase = PHASES[phaseIndex];
   const phaseProgress = Math.min(1, elapsedInPhase / currentPhase.duration);
   const secondsRemaining = Math.max(0, currentPhase.duration - elapsedInPhase);
+  const activeCountdownStep = (Math.min(
+    3,
+    Math.max(1, Math.ceil(countdownRemaining || 3))
+  ) as 3 | 2 | 1);
+  const countdownProgress = isCountingDown
+    ? Math.min(1, Math.max(0, countdownRemaining / COUNTDOWN_DURATION))
+    : 0;
 
   // Trigger haptic vibration with visual feedback fallback
   const triggerHaptic = useCallback(
@@ -172,6 +188,57 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
     setElapsedInPhase(0);
   }, [phaseIndex, audioCueEnabled, sanctuaryBowlTone, targetCycles, onCompleteCycle, triggerHaptic]);
 
+  const cancelCountdown = useCallback(() => {
+    setIsCountingDown(false);
+    setCountdownRemaining(0);
+    setIsResumingCountdown(false);
+    countdownRemainingRef.current = 0;
+    countdownStepRef.current = null;
+  }, []);
+
+  const beginCountdown = useCallback(
+    (isResuming: boolean) => {
+      countdownRemainingRef.current = COUNTDOWN_DURATION;
+      countdownStepRef.current = 3;
+      setCountdownRemaining(COUNTDOWN_DURATION);
+      setIsResumingCountdown(isResuming);
+      setIsCountingDown(true);
+      setIsActive(true);
+      triggerHaptic([30]);
+      if (audioCueEnabled) {
+        audioEngine.playCountdownTick(3, sanctuaryBowlTone);
+      }
+    },
+    [audioCueEnabled, sanctuaryBowlTone, triggerHaptic]
+  );
+
+  const handleRestartSession = useCallback(() => {
+    setPhaseIndex(0);
+    setElapsedInPhase(0);
+    setCurrentCycle(1);
+    setIsSessionComplete(false);
+    beginCountdown(false);
+  }, [beginCountdown]);
+
+  const handleStartSession = useCallback(() => {
+    const isResuming = elapsedInPhase > 0 || phaseIndex > 0 || currentCycle > 1;
+    beginCountdown(isResuming);
+  }, [beginCountdown, currentCycle, elapsedInPhase, phaseIndex]);
+
+  const handlePauseSession = useCallback(() => {
+    setIsActive(false);
+    cancelCountdown();
+    triggerHaptic([40]);
+  }, [cancelCountdown, triggerHaptic]);
+
+  // Cleanly stop countdown & breathing timer if overlay is closed
+  useEffect(() => {
+    if (!isOpen) {
+      setIsActive(false);
+      cancelCountdown();
+    }
+  }, [isOpen, cancelCountdown]);
+
   // Main high-precision animation and timing loop
   const lastTickRef = useRef<number>(performance.now());
   useEffect(() => {
@@ -182,8 +249,40 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
 
     const timer = setInterval(() => {
       const now = performance.now();
-      const deltaSec = (now - lastTickRef.current) / 1000;
+      const deltaSec = Math.min(Math.max(0, (now - lastTickRef.current) / 1000), 0.25);
       lastTickRef.current = now;
+
+      // 3-2-1 Preparation Countdown (does not advance breath timer or totalSecondsBreathed)
+      if (isCountingDown) {
+        const nextRemaining = countdownRemainingRef.current - deltaSec;
+        if (nextRemaining <= 0) {
+          cancelCountdown();
+          if (audioCueEnabled) {
+            audioEngine.playBreathCue(currentPhase.type, sanctuaryBowlTone);
+          }
+          if (currentPhase.type === 'inhale') {
+            triggerHaptic([60, 40, 70]);
+          } else if (currentPhase.type === 'hold') {
+            triggerHaptic([90]);
+          } else {
+            triggerHaptic([130, 50, 60]);
+          }
+          return;
+        }
+
+        countdownRemainingRef.current = nextRemaining;
+        setCountdownRemaining(nextRemaining);
+
+        const nextStep = Math.min(3, Math.max(1, Math.ceil(nextRemaining))) as 3 | 2 | 1;
+        if (nextStep !== countdownStepRef.current) {
+          countdownStepRef.current = nextStep;
+          triggerHaptic([30]);
+          if (audioCueEnabled) {
+            audioEngine.playCountdownTick(nextStep, sanctuaryBowlTone);
+          }
+        }
+        return;
+      }
 
       setTotalSecondsBreathed((t) => t + deltaSec);
 
@@ -210,7 +309,18 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
     }, intervalMs);
 
     return () => clearInterval(timer);
-  }, [isOpen, isActive, isSessionComplete, currentPhase, advanceToNextPhase, triggerHaptic]);
+  }, [
+    isOpen,
+    isActive,
+    isCountingDown,
+    isSessionComplete,
+    currentPhase,
+    audioCueEnabled,
+    sanctuaryBowlTone,
+    cancelCountdown,
+    advanceToNextPhase,
+    triggerHaptic,
+  ]);
 
   // Keyboard shortcut listener (Space to play/pause, Esc to exit)
   useEffect(() => {
@@ -221,8 +331,10 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
         e.preventDefault();
         if (isSessionComplete) {
           handleRestartSession();
+        } else if (!isActive) {
+          handleStartSession();
         } else {
-          setIsActive((prev) => !prev);
+          handlePauseSession();
         }
       } else if (e.code === 'Escape') {
         onClose();
@@ -231,7 +343,7 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isSessionComplete, onClose]);
+  }, [isOpen, isActive, isSessionComplete, handleStartSession, handlePauseSession, handleRestartSession, onClose]);
 
   // Fullscreen toggle handler
   const handleToggleFullscreen = async () => {
@@ -248,34 +360,18 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
     }
   };
 
-  const handleRestartSession = () => {
-    setPhaseIndex(0);
-    setElapsedInPhase(0);
-    setCurrentCycle(1);
-    setIsSessionComplete(false);
-    setIsActive(true);
-    triggerHaptic([60, 40, 70]);
-    if (audioCueEnabled) {
-      audioEngine.playBreathCue('inhale', sanctuaryBowlTone);
-    }
-  };
-
-  const handleStartSession = () => {
-    setIsActive(true);
-    triggerHaptic([60, 40, 70]);
-    if (audioCueEnabled) {
-      audioEngine.playBreathCue('inhale', sanctuaryBowlTone);
-    }
-  };
-
   if (!isOpen) return null;
 
   // Calculate dynamic scale of central orb:
+  // Countdown: poised 0.94 with gentle beat pulse on 3, 2, 1
   // Inhale: 0.82 -> 1.34
   // Hold: 1.34 with subtle gentle breath harmonic wave
   // Exhale: 1.34 -> 0.82
   let orbScale = 1.0;
-  if (!isActive && elapsedInPhase === 0) {
+  if (isCountingDown) {
+    const beatFrac = countdownRemaining - Math.floor(countdownRemaining);
+    orbScale = 0.94 + Math.pow(Math.max(0, beatFrac), 2) * 0.06;
+  } else if (!isActive && elapsedInPhase === 0) {
     orbScale = 0.94;
   } else if (currentPhase.type === 'inhale') {
     orbScale = 0.82 + phaseProgress * 0.52;
@@ -289,7 +385,10 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
   // Circular progress ring calculation
   const ringRadius = 124;
   const circumference = 2 * Math.PI * ringRadius;
-  const strokeDashoffset = circumference - phaseProgress * circumference;
+  const activeRingProgress = isCountingDown ? countdownProgress : phaseProgress;
+  const strokeDashoffset = circumference - activeRingProgress * circumference;
+  const activeRingColor = isCountingDown ? '#38bdf8' : currentPhase.ringColor;
+  const activeGlowColor = isCountingDown ? 'rgba(56, 189, 248, 0.5)' : currentPhase.glowColor;
 
   return (
     <div
@@ -441,7 +540,7 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
           {visualPulse && (
             <div
               className="absolute inset-0 rounded-full border-2 animate-ping pointer-events-none opacity-80"
-              style={{ borderColor: currentPhase.ringColor }}
+              style={{ borderColor: activeRingColor }}
             />
           )}
 
@@ -462,14 +561,14 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
               cy="50%"
               r={ringRadius}
               fill="none"
-              stroke={currentPhase.ringColor}
+              stroke={activeRingColor}
               strokeWidth="5"
               strokeLinecap="round"
               strokeDasharray={circumference}
               strokeDashoffset={strokeDashoffset}
               style={{
                 transition: 'stroke-dashoffset 60ms linear, stroke 400ms ease',
-                filter: `drop-shadow(0 0 10px ${currentPhase.glowColor})`,
+                filter: `drop-shadow(0 0 10px ${activeGlowColor})`,
               }}
             />
           </svg>
@@ -483,34 +582,43 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
               } else if (!isActive) {
                 handleStartSession();
               } else {
-                setIsActive(false);
-                triggerHaptic([40]);
+                handlePauseSession();
               }
             }}
             className={`relative rounded-full flex flex-col items-center justify-center p-6 text-center transition-all duration-300 ease-out backdrop-blur-xl border cursor-pointer group shadow-2xl focus:outline-none ${
-              currentPhase.gradient
+              isCountingDown
+                ? 'from-sky-500/30 via-cyan-500/20 to-amber-500/20'
+                : currentPhase.gradient
             }`}
             style={{
               width: '210px',
               height: '210px',
               transform: `scale(${orbScale})`,
-              borderColor: currentPhase.ringColor,
-              boxShadow: `0 0 45px ${currentPhase.glowColor}`,
+              borderColor: activeRingColor,
+              boxShadow: `0 0 45px ${activeGlowColor}`,
             }}
             title={
-              !isActive
+              isCountingDown
+                ? 'Click or press Space to cancel countdown'
+                : !isActive
                 ? 'Click or press Space to Start'
                 : 'Click or press Space to Pause'
             }
             aria-label={
-              !isActive
+              isCountingDown
+                ? 'Cancel 4-7-8 preparation countdown'
+                : !isActive
                 ? 'Start 4-7-8 breathing session'
                 : 'Pause 4-7-8 breathing session'
             }
           >
             {/* Phase Badge */}
             <span className="text-xs uppercase tracking-widest font-bold mb-1 flex items-center gap-1.5">
-              {!isActive && elapsedInPhase === 0 ? (
+              {isCountingDown ? (
+                <span className="text-amber-300 flex items-center gap-1">
+                  <Sparkles className="w-3 h-3" /> {isResumingCountdown ? 'Resuming' : 'Get Ready'}
+                </span>
+              ) : !isActive && elapsedInPhase === 0 ? (
                 <span className="text-emerald-300 flex items-center gap-1">
                   <Sparkles className="w-3 h-3" /> Ready
                 </span>
@@ -523,15 +631,23 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
               )}
             </span>
 
-            {/* Huge Seconds Remaining Digits */}
-            <span className="text-5xl sm:text-6xl font-extralight text-white font-mono tracking-tight my-1 drop-shadow-lg">
-              {secondsRemaining.toFixed(1)}
-              <span className="text-base font-light opacity-60 ml-0.5">s</span>
-            </span>
+            {/* Huge Seconds Remaining / 3-2-1 Countdown Digits */}
+            {isCountingDown ? (
+              <span className="text-6xl sm:text-7xl font-light text-white font-mono tracking-tight my-1 drop-shadow-lg leading-none">
+                {activeCountdownStep}
+              </span>
+            ) : (
+              <span className="text-5xl sm:text-6xl font-extralight text-white font-mono tracking-tight my-1 drop-shadow-lg">
+                {secondsRemaining.toFixed(1)}
+                <span className="text-base font-light opacity-60 ml-0.5">s</span>
+              </span>
+            )}
 
             {/* Tap Action Helper */}
             <span className="text-[10px] text-slate-300 uppercase tracking-wider group-hover:text-white transition-colors">
-              {!isActive && elapsedInPhase === 0
+              {isCountingDown
+                ? `${currentPhase.name} next`
+                : !isActive && elapsedInPhase === 0
                 ? 'Tap to Begin'
                 : !isActive
                 ? 'Tap to Resume'
@@ -543,16 +659,26 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
         {/* Phase Coaching Action Prompt */}
         <div className="mt-8 text-center max-w-lg px-4">
           <p
-            className={`text-base sm:text-lg font-medium tracking-wide transition-colors duration-300 ${currentPhase.colorName}`}
+            className={`text-base sm:text-lg font-medium tracking-wide transition-colors duration-300 ${
+              isCountingDown ? 'text-sky-200' : currentPhase.colorName
+            }`}
           >
-            {!isActive && elapsedInPhase === 0
+            {isCountingDown
+              ? isResumingCountdown
+                ? `Resuming ${currentPhase.name} in ${activeCountdownStep}… relax your shoulders.`
+                : `Settle in — ${currentPhase.name} begins in ${activeCountdownStep}…`
+              : !isActive && elapsedInPhase === 0
               ? 'Find a quiet posture, softly rest your tongue on the roof of your mouth, and tap Begin.'
               : !isActive
               ? 'Session paused. Rest in gentle breath and tap Resume when ready.'
               : currentPhase.actionPrompt}
           </p>
           <p className="text-xs sm:text-sm text-slate-400 mt-1.5 font-light">
-            {!isActive ? 'Spacebar to toggle • Esc to close' : currentPhase.subPrompt}
+            {isCountingDown
+              ? 'Listen for the soft bowl ticks before the opening chime • Spacebar to pause'
+              : !isActive
+              ? 'Spacebar to toggle • Esc to close'
+              : currentPhase.subPrompt}
           </p>
         </div>
 
@@ -607,6 +733,7 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
               setElapsedInPhase(0);
               setCurrentCycle(1);
               setIsActive(false);
+              cancelCountdown();
               triggerHaptic([40]);
             }}
             className="min-h-[38px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white text-xs font-medium transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
@@ -624,8 +751,7 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
               } else if (!isActive) {
                 handleStartSession();
               } else {
-                setIsActive(false);
-                triggerHaptic([40]);
+                handlePauseSession();
               }
             }}
             className={`flex-1 sm:flex-initial min-h-[38px] px-6 py-2 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all shadow-lg active:scale-95 cursor-pointer ${
@@ -636,7 +762,9 @@ export const Guided478Overlay: React.FC<Guided478OverlayProps> = ({
           >
             {isActive ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-current" />}
             <span>
-              {!isActive && elapsedInPhase === 0
+              {isCountingDown
+                ? 'Pause Countdown'
+                : !isActive && elapsedInPhase === 0
                 ? 'Begin Guided Session'
                 : !isActive
                 ? 'Resume Breathing'

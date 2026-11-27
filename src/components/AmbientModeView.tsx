@@ -1673,11 +1673,21 @@ export const AmbientModeView: React.FC<AmbientModeViewProps> = ({
               >
                 <Wind className="w-3.5 h-3.5 text-aurora-teal shrink-0" />
                 {breathSyncState.isActive ? (
-                  <>
-                    <span className="font-semibold text-aurora-teal">{activePhase.name}</span>
-                    <span aria-hidden="true" className="opacity-45">·</span>
-                    <span className="font-mono tabular-nums">{rem}s</span>
-                  </>
+                  breathSyncState.isCountingDown ? (
+                    <>
+                      <span className="font-semibold text-amber-300">
+                        {breathSyncState.isResumingCountdown ? 'Resuming' : 'Get Ready'}
+                      </span>
+                      <span aria-hidden="true" className="opacity-45">·</span>
+                      <span className="font-mono tabular-nums">{breathSyncState.countdownStep ?? 3}s</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-semibold text-aurora-teal">{activePhase.name}</span>
+                      <span aria-hidden="true" className="opacity-45">·</span>
+                      <span className="font-mono tabular-nums">{rem}s</span>
+                    </>
+                  )
                 ) : (
                   <span>Sync Breath</span>
                 )}

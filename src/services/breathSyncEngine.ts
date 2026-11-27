@@ -71,10 +71,18 @@ export const BREATH_SYNC_PATTERNS: BreathPatternDefinition[] = [
   },
 ];
 
+export const BREATH_COUNTDOWN_SECONDS = 3;
+export type BreathCountdownStep = 3 | 2 | 1;
+
 export interface BreathSyncState {
   patternId: BreathPatternId;
   pattern: BreathPatternDefinition;
   isActive: boolean;
+  isCountingDown: boolean;
+  countdownRemaining: number;
+  countdownDuration: number;
+  countdownStep: BreathCountdownStep | null;
+  isResumingCountdown: boolean;
   phaseIndex: number;
   phaseElapsed: number;
   completedCycles: number;
@@ -85,6 +93,12 @@ export interface BreathSyncState {
 export interface BreathVisualSnapshot {
   /** True when guided Breathwork timer is actively running */
   isSynced: boolean;
+  /** True while the 3-second pre-breath preparation countdown is running */
+  isCountingDown: boolean;
+  /** Seconds remaining in the 3-second countdown (0 when not counting down) */
+  countdownRemaining: number;
+  /** Current whole-second countdown step (3, 2, or 1), or null when not counting down */
+  countdownStep: BreathCountdownStep | null;
   /** Smooth 0..1 cosine-eased diaphragmatic expansion (0 = empty, 1 = full) */
   breathEased: number;
   /** Current respiratory phase */
@@ -124,6 +138,10 @@ function getPatternById(id: BreathPatternId): BreathPatternDefinition {
   return BREATH_SYNC_PATTERNS.find((p) => p.id === id) || BREATH_SYNC_PATTERNS[0];
 }
 
+function toCountdownStep(remainingSec: number): BreathCountdownStep {
+  return Math.min(3, Math.max(1, Math.ceil(remainingSec))) as BreathCountdownStep;
+}
+
 /**
  * Shared Breath Sync Engine
  *
@@ -135,6 +153,11 @@ function getPatternById(id: BreathPatternId): BreathPatternDefinition {
 class BreathSyncEngine {
   private patternId: BreathPatternId = 'relax_478';
   private isActive = false;
+  private isCountingDown = false;
+  private countdownRemaining = 0;
+  private countdownStep: BreathCountdownStep | null = null;
+  private isResumingCountdown = false;
+  private playCueAfterCountdown = true;
   private phaseIndex = 0;
   private phaseElapsed = 0;
   private completedCycles = 0;
@@ -151,6 +174,11 @@ class BreathSyncEngine {
       patternId: this.patternId,
       pattern: getPatternById(this.patternId),
       isActive: this.isActive,
+      isCountingDown: this.isCountingDown,
+      countdownRemaining: this.countdownRemaining,
+      countdownDuration: BREATH_COUNTDOWN_SECONDS,
+      countdownStep: this.countdownStep,
+      isResumingCountdown: this.isResumingCountdown,
       phaseIndex: this.phaseIndex,
       phaseElapsed: this.phaseElapsed,
       completedCycles: this.completedCycles,
@@ -185,6 +213,30 @@ class BreathSyncEngine {
     });
   }
 
+  private clearCountdownState(): void {
+    this.isCountingDown = false;
+    this.countdownRemaining = 0;
+    this.countdownStep = null;
+    this.isResumingCountdown = false;
+  }
+
+  private beginCountdown(playCueOnStart = true, isResuming = false): void {
+    this.isActive = true;
+    this.isCountingDown = true;
+    this.countdownRemaining = BREATH_COUNTDOWN_SECONDS;
+    this.countdownStep = 3;
+    this.isResumingCountdown = isResuming;
+    this.playCueAfterCountdown = playCueOnStart;
+    this.lastTickPerf = performance.now();
+    this.startLoop();
+
+    if (playCueOnStart && this.audioCueEnabled) {
+      audioEngine.playCountdownTick(3, this.sanctuaryBowlTone);
+    }
+
+    this.emit();
+  }
+
   private startLoop(): void {
     if (this.timerId !== null || typeof window === 'undefined') return;
     this.lastTickPerf = performance.now();
@@ -193,6 +245,36 @@ class BreathSyncEngine {
       const now = performance.now();
       const deltaSec = Math.min(Math.max(0, (now - this.lastTickPerf) / 1000), 0.25);
       this.lastTickPerf = now;
+
+      // 3-2-1 Preparation Countdown Phase (holds breathing timer steady until 0)
+      if (this.isCountingDown) {
+        const nextRemaining = this.countdownRemaining - deltaSec;
+        if (nextRemaining <= 0) {
+          const shouldPlayStartChime = this.playCueAfterCountdown && this.audioCueEnabled;
+          this.clearCountdownState();
+
+          if (shouldPlayStartChime) {
+            const pattern = getPatternById(this.patternId);
+            const currentPhase = pattern.phases[this.phaseIndex] || pattern.phases[0];
+            audioEngine.playBreathCue(currentPhase.type, this.sanctuaryBowlTone);
+          }
+
+          this.emit();
+          return;
+        }
+
+        this.countdownRemaining = nextRemaining;
+        const nextStep = toCountdownStep(nextRemaining);
+        if (nextStep !== this.countdownStep) {
+          this.countdownStep = nextStep;
+          if (this.playCueAfterCountdown && this.audioCueEnabled) {
+            audioEngine.playCountdownTick(nextStep, this.sanctuaryBowlTone);
+          }
+        }
+
+        this.emit();
+        return;
+      }
 
       const pattern = getPatternById(this.patternId);
       const currentPhase = pattern.phases[this.phaseIndex] || pattern.phases[0];
@@ -235,36 +317,44 @@ class BreathSyncEngine {
 
   public setActive(active: boolean, playCueOnStart = true): void {
     if (this.isActive === active) return;
-    this.isActive = active;
     if (active) {
-      this.lastTickPerf = performance.now();
-      this.startLoop();
-      if (playCueOnStart && this.audioCueEnabled) {
-        const pattern = getPatternById(this.patternId);
-        const currentPhase = pattern.phases[this.phaseIndex] || pattern.phases[0];
-        audioEngine.playBreathCue(currentPhase.type, this.sanctuaryBowlTone);
-      }
+      const isResuming = this.phaseElapsed > 0 || this.phaseIndex > 0 || this.completedCycles > 0;
+      this.beginCountdown(playCueOnStart, isResuming);
     } else {
+      this.isActive = false;
+      this.clearCountdownState();
       this.stopLoop();
+      this.emit();
     }
-    this.emit();
   }
 
   public toggleActive(): void {
     this.setActive(!this.isActive, true);
   }
 
-  public setPattern(patternId: BreathPatternId, options?: { keepActive?: boolean }): void {
+  public setPattern(
+    patternId: BreathPatternId,
+    options?: { keepActive?: boolean; startCountdown?: boolean }
+  ): void {
     const patternChanged = this.patternId !== patternId;
     this.patternId = patternId;
     this.phaseIndex = 0;
     this.phaseElapsed = 0;
-    if (!options?.keepActive) {
-      this.isActive = false;
-      this.stopLoop();
-    } else if (this.isActive) {
-      this.lastTickPerf = performance.now();
+
+    if (options?.startCountdown) {
+      this.beginCountdown(true, false);
+      return;
     }
+
+    if (options?.keepActive && this.isActive) {
+      this.beginCountdown(true, false);
+      return;
+    }
+
+    this.isActive = false;
+    this.clearCountdownState();
+    this.stopLoop();
+
     if (patternChanged || this.phaseElapsed === 0) {
       this.emit();
     }
@@ -275,6 +365,7 @@ class BreathSyncEngine {
     this.phaseElapsed = 0;
     this.completedCycles = 0;
     this.isActive = false;
+    this.clearCountdownState();
     this.stopLoop();
     this.emit();
   }
@@ -331,8 +422,36 @@ class BreathSyncEngine {
     const pattern = getPatternById(this.patternId);
 
     if (this.isActive) {
-      const currentPhase = pattern.phases[this.phaseIndex] || pattern.phases[0];
       const subFrameDelta = Math.min(Math.max(0, (now - this.lastTickPerf) / 1000), 0.12);
+
+      if (this.isCountingDown) {
+        const liveCountdown = Math.max(0, this.countdownRemaining - subFrameDelta);
+        const countdownStep = toCountdownStep(liveCountdown || 0.001);
+        const beatFrac = liveCountdown - Math.floor(liveCountdown);
+        const beatPulse = Math.pow(Math.max(0, beatFrac), 2) * 0.09;
+        const countdownProgress = Math.min(
+          1,
+          Math.max(0, liveCountdown / BREATH_COUNTDOWN_SECONDS)
+        );
+
+        return {
+          isSynced: true,
+          isCountingDown: true,
+          countdownRemaining: liveCountdown,
+          countdownStep,
+          breathEased: 0.28 + beatPulse,
+          phaseType: 'hold',
+          phaseLabel: this.isResumingCountdown ? 'Resuming' : 'Get Ready',
+          patternName: pattern.name,
+          patternShort: pattern.shortLabel,
+          phaseProgress: countdownProgress,
+          secondsRemaining: liveCountdown,
+          holdStillness: 0.45 + beatPulse * 3.0,
+          isHoldEmpty: false,
+        };
+      }
+
+      const currentPhase = pattern.phases[this.phaseIndex] || pattern.phases[0];
       const liveElapsed = Math.min(currentPhase.duration, this.phaseElapsed + subFrameDelta);
       const progress = Math.min(1, Math.max(0, liveElapsed / Math.max(0.1, currentPhase.duration)));
       const secondsRemaining = Math.max(0, currentPhase.duration - liveElapsed);
@@ -353,6 +472,9 @@ class BreathSyncEngine {
 
       return {
         isSynced: true,
+        isCountingDown: false,
+        countdownRemaining: 0,
+        countdownStep: null,
         breathEased,
         phaseType: currentPhase.type,
         phaseLabel: currentPhase.name,
@@ -377,6 +499,9 @@ class BreathSyncEngine {
 
     return {
       isSynced: false,
+      isCountingDown: false,
+      countdownRemaining: 0,
+      countdownStep: null,
       breathEased,
       phaseType: isInhale ? 'inhale' : 'exhale',
       phaseLabel: isInhale ? 'Inhale' : 'Exhale',

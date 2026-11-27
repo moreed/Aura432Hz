@@ -9,7 +9,6 @@ import {
   Volume2,
   VolumeX,
   Heart,
-  Bell,
 } from 'lucide-react';
 import { audioEngine, type SanctuaryBowlTone } from '../services/audioEngine';
 import { breathSyncEngine } from '../services/breathSyncEngine';
@@ -30,6 +29,11 @@ export interface BreathPhaseItem {
 
 export interface BreathVisualizerCanvasProps {
   isActive: boolean;
+  isCountingDown?: boolean;
+  countdownRemaining?: number;
+  countdownDuration?: number;
+  countdownStep?: 3 | 2 | 1 | null;
+  isResumingCountdown?: boolean;
   isInitialState: boolean;
   isZenMode: boolean;
   isCoherenceSync: boolean;
@@ -43,9 +47,9 @@ export interface BreathVisualizerCanvasProps {
   completedCycles: number;
   animationStyle: BreathAnimationStyle;
   onChangeAnimationStyle: (style: BreathAnimationStyle) => void;
-  sanctuaryBowlTone: SanctuaryBowlTone;
-  onChangeBowlTone: (tone: SanctuaryBowlTone) => void;
-  onPreviewBowl: () => void;
+  sanctuaryBowlTone?: SanctuaryBowlTone;
+  onChangeBowlTone?: (tone: SanctuaryBowlTone) => void;
+  onPreviewBowl?: () => void;
   onToggleActive: () => void;
   onToggleAudioCue: () => void;
   orbRippleRef?: React.RefObject<HTMLDivElement | null>;
@@ -63,18 +67,13 @@ const ANIMATION_OPTIONS: Array<{
   { id: 'starry_buddha', label: 'Starry Buddha', subtitle: 'Cosmic starlight outline', icon: Sparkles },
 ];
 
-const SANCTUARY_BOWL_TONES: Array<{
-  id: SanctuaryBowlTone;
-  label: string;
-  subtitle: string;
-}> = [
-  { id: 'warm_tibetan', label: 'Warm Tibetan', subtitle: 'Balanced bronze overtones' },
-  { id: 'deep_monastery', label: 'Deep Monastery', subtitle: 'Low grounding bass bowl' },
-  { id: 'crystal_temple', label: 'Crystal Temple', subtitle: 'Pure quartz shimmer' },
-];
-
 export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
   isActive,
+  isCountingDown = false,
+  countdownRemaining = 0,
+  countdownDuration = 3,
+  countdownStep = null,
+  isResumingCountdown = false,
   isInitialState,
   isZenMode,
   isCoherenceSync,
@@ -88,9 +87,6 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
   completedCycles,
   animationStyle,
   onChangeAnimationStyle,
-  sanctuaryBowlTone,
-  onChangeBowlTone,
-  onPreviewBowl,
   onToggleActive,
   onToggleAudioCue,
   orbRippleRef,
@@ -101,13 +97,20 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
   const currentPhase = phases[phaseIndex] || phases[0];
   const phaseProgress = Math.min(1, Math.max(0, phaseElapsed / Math.max(0.1, currentPhase.duration)));
   const secondsRemaining = Math.max(0, currentPhase.duration - phaseElapsed).toFixed(1);
+  const activeCountdownStep = countdownStep ?? (Math.min(3, Math.max(1, Math.ceil(countdownRemaining || 3))) as 3 | 2 | 1);
+  const countdownProgress = isCountingDown
+    ? Math.min(1, Math.max(0, countdownRemaining / Math.max(0.1, countdownDuration)))
+    : 0;
 
   // Smooth cosine easing for natural diaphragmatic expansion (0 = empty, 1 = full)
   const isHoldEmpty =
     currentPhase.type === 'hold' && currentPhase.name.toLowerCase().includes('empty');
 
   let breathEased = 0.28;
-  if (!isActive && phaseElapsed === 0) {
+  if (isCountingDown) {
+    const beatFrac = countdownRemaining - Math.floor(countdownRemaining);
+    breathEased = 0.28 + Math.pow(Math.max(0, beatFrac), 2) * 0.12;
+  } else if (!isActive && phaseElapsed === 0) {
     breathEased = 0.28;
   } else if (currentPhase.type === 'inhale') {
     breathEased = 0.5 - 0.5 * Math.cos(Math.PI * phaseProgress);
@@ -419,44 +422,52 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
     };
   }, [animationStyle]);
 
-  // Phase color palette (Aurora Teal for Inhale, Warm Sanctuary Gold for Hold, Cosmic Lavender for Exhale)
-  const phasePalette =
-    !isActive && isInitialState
-      ? {
-          accentHex: '#48E1D0',
-          secondaryHex: '#38bdf8',
-          glowRgba: 'rgba(72, 225, 208, 0.22)',
-          textClass: 'text-sky-300',
-          badgeBgClass: 'bg-sky-500/15 border-sky-400/35 text-sky-200',
-        }
-      : currentPhase.type === 'inhale'
-      ? {
-          accentHex: '#48E1D0',
-          secondaryHex: '#38bdf8',
-          glowRgba: 'rgba(72, 225, 208, 0.34)',
-          textClass: 'text-sky-300',
-          badgeBgClass: 'bg-sky-500/20 border-sky-400/45 text-sky-200',
-        }
-      : currentPhase.type === 'hold'
-      ? {
-          accentHex: '#fbbf24',
-          secondaryHex: '#f59e0b',
-          glowRgba: 'rgba(251, 191, 36, 0.28)',
-          textClass: 'text-amber-300',
-          badgeBgClass: 'bg-amber-500/20 border-amber-400/45 text-amber-200',
-        }
-      : {
-          accentHex: '#A99AFB',
-          secondaryHex: '#818cf8',
-          glowRgba: 'rgba(169, 154, 251, 0.32)',
-          textClass: 'text-indigo-300',
-          badgeBgClass: 'bg-indigo-500/20 border-indigo-400/45 text-indigo-200',
-        };
+  // Phase color palette (Sanctuary Countdown Glow, Aurora Teal for Inhale, Warm Gold for Hold, Cosmic Lavender for Exhale)
+  const phasePalette = isCountingDown
+    ? {
+        accentHex: '#38bdf8',
+        secondaryHex: '#fbbf24',
+        glowRgba: 'rgba(56, 189, 248, 0.34)',
+        textClass: 'text-amber-300',
+        badgeBgClass: 'bg-sky-500/20 border-sky-400/45 text-sky-200',
+      }
+    : !isActive && isInitialState
+    ? {
+        accentHex: '#48E1D0',
+        secondaryHex: '#38bdf8',
+        glowRgba: 'rgba(72, 225, 208, 0.22)',
+        textClass: 'text-sky-300',
+        badgeBgClass: 'bg-sky-500/15 border-sky-400/35 text-sky-200',
+      }
+    : currentPhase.type === 'inhale'
+    ? {
+        accentHex: '#48E1D0',
+        secondaryHex: '#38bdf8',
+        glowRgba: 'rgba(72, 225, 208, 0.34)',
+        textClass: 'text-sky-300',
+        badgeBgClass: 'bg-sky-500/20 border-sky-400/45 text-sky-200',
+      }
+    : currentPhase.type === 'hold'
+    ? {
+        accentHex: '#fbbf24',
+        secondaryHex: '#f59e0b',
+        glowRgba: 'rgba(251, 191, 36, 0.28)',
+        textClass: 'text-amber-300',
+        badgeBgClass: 'bg-amber-500/20 border-amber-400/45 text-amber-200',
+      }
+    : {
+        accentHex: '#A99AFB',
+        secondaryHex: '#818cf8',
+        glowRgba: 'rgba(169, 154, 251, 0.32)',
+        textClass: 'text-indigo-300',
+        badgeBgClass: 'bg-indigo-500/20 border-indigo-400/45 text-indigo-200',
+      };
 
-  // Outer precision SVG progress arc
+  // Outer precision SVG progress arc (drains smoothly during 3-2-1 countdown, fills during active breath phases)
   const ringRadius = 122;
   const ringCircumference = 2 * Math.PI * ringRadius;
-  const ringDashOffset = ringCircumference - phaseProgress * ringCircumference;
+  const ringProgress = isCountingDown ? countdownProgress : phaseProgress;
+  const ringDashOffset = ringCircumference - ringProgress * ringCircumference;
 
   // Derived animation geometry
   const orbScale = 0.76 + breathEased * 0.42; // 0.76 -> 1.18
@@ -496,7 +507,9 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
           <span className="font-semibold text-slate-100">{patternName}</span>
           <span className="text-slate-600" aria-hidden="true">·</span>
           <span className="font-mono tabular-nums text-slate-400">
-            {currentPhase.name} ({currentPhase.duration}s)
+            {isCountingDown
+              ? `${isResumingCountdown ? 'Resuming' : 'Get Ready'} · ${activeCountdownStep}s (${currentPhase.name} next)`
+              : `${currentPhase.name} (${currentPhase.duration}s)`}
           </span>
           <span className="text-slate-600" aria-hidden="true">·</span>
           <span className="text-slate-400">
@@ -867,13 +880,21 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
             type="button"
             onClick={onToggleActive}
             title={
-              isActive
+              isCountingDown
+                ? 'Click to cancel countdown'
+                : isActive
                 ? 'Click to pause breathwork'
                 : isInitialState
                 ? 'Click to start breathwork'
                 : 'Click to resume breathwork'
             }
-            aria-label={isActive ? 'Pause breathwork' : 'Start or resume breathwork'}
+            aria-label={
+              isCountingDown
+                ? 'Cancel breathwork countdown'
+                : isActive
+                ? 'Pause breathwork'
+                : 'Start or resume breathwork'
+            }
             className={`absolute inset-6 rounded-full bg-transparent border-0 flex flex-col items-center text-center cursor-pointer focus:outline-none group ${
               animationStyle === 'starry_buddha' ? 'justify-end pb-1' : 'justify-center'
             }`}
@@ -886,7 +907,12 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
               }`}
             >
               <span className={`text-[11px] uppercase tracking-[0.14em] font-bold flex items-center gap-1 ${phasePalette.textClass}`}>
-                {!isActive && isInitialState ? (
+                {isCountingDown ? (
+                  <>
+                    <Sparkles className="w-2.5 h-2.5" />
+                    <span>{isResumingCountdown ? 'Resuming' : 'Get Ready'}</span>
+                  </>
+                ) : !isActive && isInitialState ? (
                   <>
                     <Play className="w-2.5 h-2.5 fill-current" />
                     <span>Ready</span>
@@ -901,17 +927,29 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
                 )}
               </span>
 
-              <span
-                className={`font-light text-slate-100 font-mono tabular-nums tracking-tight leading-none ${
-                  animationStyle === 'starry_buddha' ? 'text-xl sm:text-2xl my-0.5' : 'text-3xl sm:text-4xl my-1'
-                }`}
-              >
-                {secondsRemaining}
-                <span className={`${animationStyle === 'starry_buddha' ? 'text-xs' : 'text-base'} text-slate-400 ml-0.5`}>s</span>
-              </span>
+              {isCountingDown ? (
+                <span
+                  className={`font-semibold text-white font-mono tabular-nums tracking-tight leading-none ${
+                    animationStyle === 'starry_buddha' ? 'text-2xl sm:text-3xl my-0.5' : 'text-4xl sm:text-5xl my-1'
+                  }`}
+                >
+                  {activeCountdownStep}
+                </span>
+              ) : (
+                <span
+                  className={`font-light text-slate-100 font-mono tabular-nums tracking-tight leading-none ${
+                    animationStyle === 'starry_buddha' ? 'text-xl sm:text-2xl my-0.5' : 'text-3xl sm:text-4xl my-1'
+                  }`}
+                >
+                  {secondsRemaining}
+                  <span className={`${animationStyle === 'starry_buddha' ? 'text-xs' : 'text-base'} text-slate-400 ml-0.5`}>s</span>
+                </span>
+              )}
 
               <span className="text-[10px] text-slate-400 tracking-wide group-hover:text-sky-300 transition-colors">
-                {!isActive && isInitialState
+                {isCountingDown
+                  ? `${currentPhase.name} next`
+                  : !isActive && isInitialState
                   ? 'Tap to begin'
                   : !isActive
                   ? 'Tap to resume'
@@ -965,7 +1003,11 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
         {/* Phase Coaching Cue */}
         <div className="mt-4 text-center max-w-lg px-2 space-y-1">
           <p className="text-sm sm:text-base font-medium text-slate-100">
-            {!isActive && isInitialState
+            {isCountingDown
+              ? isResumingCountdown
+                ? `Resuming ${currentPhase.name} in ${activeCountdownStep}… settle your shoulders.`
+                : `Get ready for ${patternName} — ${currentPhase.name} begins in ${activeCountdownStep}…`
+              : !isActive && isInitialState
               ? 'Find a comfortable posture and press Start when ready.'
               : !isActive
               ? 'Breathwork paused. Rest gently and resume when ready.'
@@ -976,80 +1018,8 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
           </p>
         </div>
 
-        {/* Sanctuary Bowls Sound Effect Settings Bar */}
-        <div className="mt-5 w-full max-w-2xl rounded-2xl bg-slate-900/75 border border-slate-800/90 p-3 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
-          <div className="flex items-center justify-between md:justify-start gap-2.5">
-            <div className="flex items-center gap-2">
-              <div className={`w-7 h-7 rounded-lg flex items-center justify-center border shrink-0 ${
-                audioCueEnabled
-                  ? 'bg-amber-500/20 border-amber-400/45 text-amber-300'
-                  : 'bg-slate-800 border-slate-700 text-slate-400'
-              }`}>
-                <Bell className="w-3.5 h-3.5" />
-              </div>
-              <div>
-                <div className="text-xs font-semibold text-slate-100 leading-tight">
-                  Sanctuary Bowls Sound Effect
-                </div>
-                <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
-                  Acoustic singing bowl cues on inhale, hold &amp; exhale
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={onPreviewBowl}
-              title="Preview current Sanctuary Bowl sound"
-              className="md:hidden min-h-[32px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-amber-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Volume2 className="w-3 h-3 text-amber-300 shrink-0" />
-              <span>Test Bowl</span>
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 justify-between md:justify-end">
-            <div
-              role="radiogroup"
-              aria-label="Sanctuary Bowls resonance tone"
-              className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-slate-950/75 border border-slate-800 flex-1 sm:flex-initial"
-            >
-              {SANCTUARY_BOWL_TONES.map((tone) => {
-                const selected = sanctuaryBowlTone === tone.id;
-                return (
-                  <button
-                    key={tone.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => onChangeBowlTone(tone.id)}
-                    title={`${tone.label}: ${tone.subtitle}`}
-                    className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center transition-all cursor-pointer whitespace-nowrap ${
-                      selected
-                        ? 'bg-amber-500/20 text-amber-200 border border-amber-400/50 shadow-sm'
-                        : 'border border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
-                    }`}
-                  >
-                    {tone.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              onClick={onPreviewBowl}
-              title="Preview current Sanctuary Bowl sound"
-              className="hidden md:inline-flex min-h-[34px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-amber-200 items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Volume2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              <span>Test Bowl</span>
-            </button>
-          </div>
-        </div>
-
         {/* Aligned Primary Action Controls */}
-        <div className="mt-3.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 w-full max-w-xl">
+        <div className="mt-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 w-full max-w-xl">
           <button
             type="button"
             onClick={onToggleActive}
@@ -1061,7 +1031,9 @@ export const BreathVisualizerCanvas: React.FC<BreathVisualizerCanvasProps> = ({
           >
             {isActive ? <Pause className="w-4 h-4 shrink-0" /> : <Play className="w-4 h-4 fill-current shrink-0" />}
             <span>
-              {isInitialState
+              {isCountingDown
+                ? 'Pause Countdown'
+                : isInitialState
                 ? 'Start Breathwork'
                 : isActive
                 ? 'Pause Breathwork'

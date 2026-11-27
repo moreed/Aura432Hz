@@ -2448,13 +2448,27 @@ const AudioVisualizerComponent: React.FC<AudioVisualizerProps> = ({
           >
             <Wind className={`w-3.5 h-3.5 shrink-0 ${phaseAccent}`} />
             {breathSyncState.isActive ? (
-              <>
-                <span className={`font-semibold ${phaseAccent}`}>{activePhase.name}</span>
-                <span aria-hidden="true" className="opacity-45">·</span>
-                <span className="font-mono tabular-nums text-[10px]">{remaining}s</span>
-                <span aria-hidden="true" className="opacity-45">·</span>
-                <span className="text-[10px] opacity-75">{breathSyncState.pattern.shortLabel}</span>
-              </>
+              breathSyncState.isCountingDown ? (
+                <>
+                  <span className={`font-semibold ${effectiveIsLight ? 'text-amber-700' : 'text-amber-300'}`}>
+                    {breathSyncState.isResumingCountdown ? 'Resuming' : 'Get Ready'}
+                  </span>
+                  <span aria-hidden="true" className="opacity-45">·</span>
+                  <span className="font-mono tabular-nums text-[10px]">
+                    {breathSyncState.countdownStep ?? 3}s
+                  </span>
+                  <span aria-hidden="true" className="opacity-45">·</span>
+                  <span className="text-[10px] opacity-75">{breathSyncState.pattern.shortLabel}</span>
+                </>
+              ) : (
+                <>
+                  <span className={`font-semibold ${phaseAccent}`}>{activePhase.name}</span>
+                  <span aria-hidden="true" className="opacity-45">·</span>
+                  <span className="font-mono tabular-nums text-[10px]">{remaining}s</span>
+                  <span aria-hidden="true" className="opacity-45">·</span>
+                  <span className="text-[10px] opacity-75">{breathSyncState.pattern.shortLabel}</span>
+                </>
+              )
             ) : (
               <>
                 <span className={`font-semibold ${phaseAccent}`}>Sync Breath</span>

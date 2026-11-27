@@ -1446,6 +1446,97 @@ class AudioEngine {
     });
   }
 
+  // Soft Sanctuary Singing Bowl countdown rim tap for 3-2-1 breathwork preparation
+  public async playCountdownTick(
+    step: 3 | 2 | 1,
+    bowlTone: SanctuaryBowlTone = 'warm_tibetan'
+  ) {
+    try {
+      await this.initContext();
+    } catch {
+      return;
+    }
+    if (!this.ctx || !this.masterGain) return;
+    if (this.ctx.state === 'suspended') {
+      try {
+        await this.ctx.resume();
+      } catch {
+        return;
+      }
+    }
+
+    const now = this.ctx.currentTime;
+
+    // Normalize base frequency into the same singing-bowl register as playBreathCue (190Hz - 460Hz)
+    let bowlBase = Number.isFinite(this.baseFreq) && this.baseFreq > 0 ? this.baseFreq : 432;
+    while (bowlBase > 460) bowlBase /= 2;
+    while (bowlBase < 190) bowlBase *= 2;
+
+    const toneOffset =
+      bowlTone === 'deep_monastery'
+        ? { pitchScale: 0.78, decayScale: 1.15, cutoffOffset: -280, crystalPure: false }
+        : bowlTone === 'crystal_temple'
+        ? { pitchScale: 1.0, decayScale: 1.05, cutoffOffset: 340, crystalPure: true }
+        : { pitchScale: 1.0, decayScale: 1.0, cutoffOffset: 0, crystalPure: false };
+
+    // Gentle ascending progression on 3 -> 2 -> 1 leading naturally into the Inhale chime (0.75 * bowlBase)
+    const stepPitchRatio = step === 3 ? 0.6 : step === 2 ? 0.667 : 0.72;
+    const fundamental = bowlBase * stepPitchRatio * toneOffset.pitchScale;
+    const attack = 0.018;
+    const decay = 0.62 * toneOffset.decayScale;
+    const peakGain = step === 1 ? 0.145 : 0.125;
+    const filterCutoff = Math.max(850, 1550 + toneOffset.cutoffOffset);
+
+    const partials = toneOffset.crystalPure
+      ? [
+          { ratio: 1.0, gain: 0.66, decayScale: 1.0, detuneHz: 0 },
+          { ratio: 1.0, gain: 0.28, decayScale: 0.92, detuneHz: 0.432 },
+          { ratio: 2.004, gain: 0.14, decayScale: 0.55, detuneHz: 0 },
+        ]
+      : [
+          { ratio: 1.0, gain: 0.62, decayScale: 1.0, detuneHz: 0 },
+          { ratio: 1.0, gain: 0.26, decayScale: 0.9, detuneHz: 0.9 },
+          { ratio: 2.756, gain: 0.1, decayScale: 0.42, detuneHz: 0.4 },
+        ];
+
+    const tickBus = this.ctx.createGain();
+    tickBus.gain.setValueAtTime(peakGain, now);
+
+    const warmthFilter = this.ctx.createBiquadFilter();
+    warmthFilter.type = 'lowpass';
+    warmthFilter.frequency.setValueAtTime(filterCutoff, now);
+    warmthFilter.Q.setValueAtTime(0.6, now);
+
+    warmthFilter.connect(tickBus);
+    tickBus.connect(this.masterGain);
+
+    partials.forEach(({ ratio, gain, decayScale, detuneHz }) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const partialGain = this.ctx.createGain();
+
+      const startFreq = Math.max(60, fundamental * ratio + detuneHz);
+      const partialDecay = decay * decayScale;
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(startFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(
+        Math.max(55, startFreq * 0.999),
+        now + partialDecay
+      );
+
+      partialGain.gain.setValueAtTime(0.0001, now);
+      partialGain.gain.linearRampToValueAtTime(gain, now + attack);
+      partialGain.gain.exponentialRampToValueAtTime(0.0001, now + partialDecay);
+
+      osc.connect(partialGain);
+      partialGain.connect(warmthFilter);
+
+      osc.start(now);
+      osc.stop(now + partialDecay + 0.05);
+    });
+  }
+
   // 432Hz Tuned Crystal Kalimba / Sound Harp Note
   public playKalimbaNote(freq: number, pan: number = 0) {
     this.initContext();

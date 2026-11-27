@@ -233,6 +233,11 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
   const [syncState, setSyncState] = useState<BreathSyncState>(() => breathSyncEngine.getState());
   const selectedPattern = syncState.patternId;
   const isActive = syncState.isActive;
+  const isCountingDown = syncState.isCountingDown;
+  const countdownRemaining = syncState.countdownRemaining;
+  const countdownDuration = syncState.countdownDuration;
+  const countdownStep = syncState.countdownStep;
+  const isResumingCountdown = syncState.isResumingCountdown;
   const phaseIndex = syncState.phaseIndex;
   const phaseElapsed = syncState.phaseElapsed;
   const completedCycles = syncState.completedCycles;
@@ -307,6 +312,8 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
   phaseElapsedRef.current = phaseElapsed;
   const currentPhaseRef = useRef(currentPhase);
   currentPhaseRef.current = currentPhase;
+  const isCountingDownRef = useRef<boolean>(isCountingDown);
+  isCountingDownRef.current = isCountingDown;
 
   const handleChangeAnimationStyle = (style: BreathAnimationStyle) => {
     setAnimationStyle(style);
@@ -388,7 +395,8 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
   }, []);
 
   const handlePatternChange = (newPatternId: BreathPattern) => {
-    breathSyncEngine.setPattern(newPatternId);
+    if (newPatternId === selectedPattern) return;
+    breathSyncEngine.setPattern(newPatternId, { startCountdown: true });
   };
 
   const handleReset = () => {
@@ -524,7 +532,9 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
       // Calculate Macro Respiration factor E (0 to 1) from latest phase refs
       let macroE = 0.5;
       const activePhase = currentPhaseRef.current;
-      if (isActive && activePhase) {
+      if (isActive && isCountingDownRef.current) {
+        macroE = 0.32;
+      } else if (isActive && activePhase) {
         const prog = Math.min(1, Math.max(0, phaseElapsedRef.current / activePhase.duration));
         if (activePhase.type === 'inhale') {
           macroE = 0.5 - 0.5 * Math.cos(Math.PI * prog);
@@ -694,7 +704,7 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
   }, [isCoherenceSync, coherenceDepth, enableAmbientAura, isPlaying, isActive, tuningHz]);
 
   const isCurrentPresetActive = activePresetId === currentRecommendation.presetId;
-  const isInitialState = !isActive && completedCycles === 0 && phaseElapsed === 0;
+  const isInitialState = !isActive && !isCountingDown && completedCycles === 0 && phaseElapsed === 0;
 
   return (
     <div className="relative isolate w-full">
@@ -1057,7 +1067,9 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
             </div>
             <div className="absolute bottom-1.5 right-2.5 flex items-center gap-2 pointer-events-none">
               <span className="text-[9px] font-mono text-cyan-300/80">
-                Phase: {currentPhase.name} &bull; {currentPhase.duration}s
+                {isCountingDown
+                  ? `${isResumingCountdown ? 'Resuming' : 'Get Ready'} • ${countdownStep ?? 3}s`
+                  : `Phase: ${currentPhase.name} • ${currentPhase.duration}s`}
               </span>
             </div>
           </div>
@@ -1111,6 +1123,11 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
       {/* Restyled Sanctuary Breathwork Visualizer with 4 Inhale & Exhale Animation Modes including Starry Buddha */}
       <BreathVisualizerCanvas
         isActive={isActive}
+        isCountingDown={isCountingDown}
+        countdownRemaining={countdownRemaining}
+        countdownDuration={countdownDuration}
+        countdownStep={countdownStep}
+        isResumingCountdown={isResumingCountdown}
         isInitialState={isInitialState}
         isZenMode={isZenMode}
         isCoherenceSync={isCoherenceSync}
