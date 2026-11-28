@@ -83,7 +83,7 @@ const SACRED_QUOTE_PRESETS = [
 ];
 
 export const UnderConstructionEditor: React.FC<UnderConstructionEditorProps> = ({
-  adminEmail = 'moreed.raouf@gmail.com',
+  adminEmail = 'sanctuary-admin',
   onSavedNotification,
   onOpenFullscreenPreview,
 }) => {

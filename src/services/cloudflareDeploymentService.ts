@@ -35,7 +35,7 @@ export const AURA_CLOUDFLARE_CONFIG: CloudflareDeploymentConfig = {
   accountId: '276fd4c1809c05056b1ff2fa8d9908e8',
   accountName: 'Aura432Hz',
   domain: 'aura432hz.com',
-  previousAccountEmail: 'moreed.raouf@gmail.com',
+  previousAccountEmail: 'Legacy Cloudflare Account',
   aiStudioDevUrl: 'https://ais-dev-56g24dujscghucvqa4p3cb-127567594735.europe-west1.run.app',
   aiStudioSharedUrl: 'https://ais-pre-56g24dujscghucvqa4p3cb-127567594735.europe-west1.run.app',
   aiStudioOriginHost: 'ais-pre-56g24dujscghucvqa4p3cb-127567594735.europe-west1.run.app',

@@ -6,7 +6,6 @@ import {
   UserCheck,
   Sparkles,
   Zap,
-  Lock,
   Check,
   Mail,
   Clock,
@@ -17,7 +16,6 @@ import {
 import { FlatLogo } from './FlatLogo';
 import {
   UserProfile,
-  auth,
   signInWithGoogleOneClick,
   signInAsGuestOneClick,
   signInAsRegisteredMember,
@@ -25,11 +23,6 @@ import {
   completeEmailLinkSignIn,
   logOut,
 } from '../services/firebase';
-import {
-  autoUnlockAdminFromFirebaseUser,
-  isAuthorizedAdminEmail,
-} from '../services/adminAuth';
-import { AdminLoginModal } from './AdminLoginModal';
 import {
   getLocalUserWavQuota,
   fetchUserWavQuota,
@@ -45,7 +38,6 @@ interface LoginModalProps {
   onClose: () => void;
   currentUser: UserProfile | null;
   onUserChange: (user: UserProfile | null) => void;
-  onOpenAdmin?: () => void;
   onOpenWelcomeLetter?: () => void;
   pendingEmailLinkConfirm?: boolean;
   initialEmailLinkError?: string | null;
@@ -57,7 +49,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   onClose,
   currentUser,
   onUserChange,
-  onOpenAdmin,
   onOpenWelcomeLetter,
   pendingEmailLinkConfirm = false,
   initialEmailLinkError = null,
@@ -67,7 +58,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [error, setError] = useState<string | null>(initialEmailLinkError);
   const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
-  const [showAdminModal, setShowAdminModal] = useState(false);
   const [userQuota, setUserQuota] = useState<UserWavQuota | null>(null);
 
   // Active sub-tab in Login Modal
@@ -143,13 +133,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     setUnauthorizedDomain(null);
     try {
       const user = await signInWithGoogleOneClick();
-      if (isAuthorizedAdminEmail(user.email) && auth.currentUser) {
-        try {
-          await autoUnlockAdminFromFirebaseUser(auth.currentUser);
-        } catch {
-          // Non-blocking: Studio modal remains available if 2FA is enabled or server is unreachable
-        }
-      }
       onUserChange(user);
       onClose();
       if (user.totalVisits <= 1 && onOpenWelcomeLetter) {
@@ -309,12 +292,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-[80] flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto overscroll-contain animate-fade-in"
+      className="fixed inset-0 z-[110] flex items-center justify-center px-4 pt-4 pb-24 sm:p-6 bg-slate-950/90 backdrop-blur-md overflow-y-auto overscroll-contain animate-fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget && !loading) onClose();
       }}
     >
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl w-full max-w-md p-4 sm:p-6 landscape:p-4 shadow-2xl relative overflow-hidden max-h-[92dvh] landscape:max-h-[94dvh] flex flex-col my-auto">
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl w-full max-w-md p-4 sm:p-6 landscape:p-4 shadow-2xl relative overflow-hidden max-h-[calc(100dvh-7rem)] sm:max-h-[90dvh] landscape:max-h-[94dvh] flex flex-col my-auto">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 sm:pb-4 border-b border-slate-800 shrink-0">
           <div className="flex items-center gap-3">
@@ -484,31 +467,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   </button>
                 </div>
               ) : null}
-
-              {currentUser.role === 'admin' && onOpenAdmin && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenAdmin();
-                  }}
-                  className="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs shadow-lg shadow-indigo-600/20 flex items-center justify-center gap-2 transition-all cursor-pointer"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Open Admin Control Panel</span>
-                </button>
-              )}
-
-              {currentUser.role !== 'admin' && isAuthorizedAdminEmail(currentUser.email) && (
-                <button
-                  type="button"
-                  onClick={() => setShowAdminModal(true)}
-                  className="w-full py-2.5 px-4 rounded-xl bg-indigo-950/40 hover:bg-indigo-900/60 text-indigo-300 font-medium text-xs border border-indigo-800/60 transition-all flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Lock className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Verify Administrator Access</span>
-                </button>
-              )}
 
               {onOpenWelcomeLetter && (
                 <button
@@ -729,37 +687,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 </form>
               )}
 
-              {/* Sanctuary Administrator Portal (Google Auth Required) */}
-              <div className="pt-2 border-t border-slate-800/80">
-                <button
-                  type="button"
-                  onClick={() => setShowAdminModal(true)}
-                  disabled={loading}
-                  className="w-full py-2.5 px-4 rounded-xl bg-slate-950 hover:bg-indigo-950/50 text-slate-300 hover:text-indigo-200 font-medium text-xs border border-indigo-900/40 transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm"
-                >
-                  <Lock className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Sanctuary Admin Console</span>
-                </button>
-              </div>
-
-              <p className="text-[11px] text-slate-400 text-center pt-1">
+              <p className="text-[11px] text-slate-400 text-center pt-1 pb-1">
                 Data syncs with Firebase Firestore. Registered members receive 50 minutes of lifetime offline WAV exports.
               </p>
             </div>
           )}
         </div>
-
-        {/* 2FA Protected Admin Login Modal */}
-        <AdminLoginModal
-          isOpen={showAdminModal}
-          onClose={() => setShowAdminModal(false)}
-          onSuccess={(adminProfile) => {
-            onUserChange(adminProfile);
-            setShowAdminModal(false);
-            onClose();
-            if (onOpenAdmin) onOpenAdmin();
-          }}
-        />
       </div>
     </div>
   );

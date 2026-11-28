@@ -8,6 +8,7 @@ export const AUTHORIZED_ADMIN_EMAIL = 'moreed.raouf@gmail.com';
 
 export interface AdminSession {
   email: string;
+  role?: 'admin';
   verifiedAt: string;
   expiresAt: number; // Unix timestamp (ms)
   token: string;
@@ -85,7 +86,7 @@ function setActiveAdminSession(session: AdminSession | null) {
  */
 export function getGoogleAuthenticatorUri(
   secret: string,
-  email: string = AUTHORIZED_ADMIN_EMAIL,
+  email: string = 'admin@aura432hz.com',
   issuer: string = 'Aura 432Hz Sanctuary'
 ): string {
   const cleanSecret = secret.toUpperCase().replace(/[= ]/g, '');
@@ -251,11 +252,27 @@ export async function verifyAdminFirebaseLogin(
       };
     }
 
-    setActiveAdminSession(data.session as AdminSession);
+    const sessionData = data.session as AdminSession;
+    if (
+      (sessionData.role && sessionData.role !== 'admin') ||
+      !isAuthorizedAdminEmail(sessionData.email)
+    ) {
+      setActiveAdminSession(null);
+      return {
+        success: false,
+        error: 'Access denied. Administrator role is required.',
+      };
+    }
+
+    const normalizedSession: AdminSession = {
+      ...sessionData,
+      role: 'admin',
+    };
+    setActiveAdminSession(normalizedSession);
 
     return {
       success: true,
-      session: data.session as AdminSession,
+      session: normalizedSession,
     };
   } catch (err: any) {
     return {
@@ -333,6 +350,13 @@ export async function autoUnlockAdminFromFirebaseUser(
  */
 export function getActiveAdminSession(): AdminSession | null {
   if (!activeAdminSession) return null;
+  if (
+    (activeAdminSession.role && activeAdminSession.role !== 'admin') ||
+    !isAuthorizedAdminEmail(activeAdminSession.email)
+  ) {
+    setActiveAdminSession(null);
+    return null;
+  }
   if (Date.now() >= activeAdminSession.expiresAt) {
     setActiveAdminSession(null);
     return null;
@@ -360,9 +384,16 @@ export async function restoreAdminSessionFromServer(): Promise<AdminSession | nu
       });
       if (!res.ok) return null;
       const data = (await res.json()) as Record<string, any>;
-      if (data?.success && data?.authenticated && data?.session?.email) {
+      if (
+        data?.success &&
+        data?.authenticated &&
+        data?.session?.email &&
+        data?.session?.role === 'admin' &&
+        isAuthorizedAdminEmail(data.session.email)
+      ) {
         const restored: AdminSession = {
           email: data.session.email,
+          role: 'admin',
           verifiedAt: data.session.verifiedAt || new Date().toISOString(),
           expiresAt: typeof data.session.expiresAt === 'number' ? data.session.expiresAt : Date.now() + 60 * 60 * 1000,
           token: typeof data.session.token === 'string' ? data.session.token : '',

@@ -21,7 +21,7 @@ interface FloatingAdminMaintenanceBarProps {
 }
 
 export const FloatingAdminMaintenanceBar: React.FC<FloatingAdminMaintenanceBarProps> = ({
-  adminEmail = 'moreed.raouf@gmail.com',
+  adminEmail = 'sanctuary-admin',
   onOpenPreview,
   onNavigateToSettings,
   onToggleForceVisitorMode,

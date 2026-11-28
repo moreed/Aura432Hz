@@ -103,7 +103,6 @@ const UnderConstructionPage = React.lazy(() => import('./components/UnderConstru
 const FloatingAdminMaintenanceBar = React.lazy(() => import('./components/FloatingAdminMaintenanceBar').then((m) => ({ default: m.FloatingAdminMaintenanceBar })));
 import {
   AdminSession,
-  AUTHORIZED_ADMIN_EMAIL,
   autoUnlockAdminFromFirebaseUser,
   getActiveAdminSession,
   isAuthorizedAdminEmail,
@@ -111,6 +110,11 @@ import {
   restoreAdminSessionFromServer,
   verifyAdminFirebaseLogin,
 } from './services/adminAuth';
+
+const isAuraAdminHashValue = (rawHash?: string): boolean => {
+  const h = (rawHash !== undefined ? rawHash : typeof window !== 'undefined' ? window.location.hash : '').trim();
+  return /^#+\/?aura-admin(?:\/.*)?$/i.test(h);
+};
 import { analytics } from './services/analytics';
 import {
   subscribeToSanctuaryAuth,
@@ -260,11 +264,20 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [adminSession, setAdminSession] = useState<AdminSession | null>(() => getActiveAdminSession());
   const [isLoginModalOpen, setIsLoginModalOpen] = useState<boolean>(false);
+  const [currentHash, setCurrentHash] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.hash : ''
+  );
   const [isAdminLoginModalOpen, setIsAdminLoginModalOpen] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       const p = window.location.pathname.toLowerCase();
       const h = window.location.hash.toLowerCase();
-      const isAdminRoute = p.includes('a432hz_admin') || h.includes('a432hz_admin') || p === '/admin' || p.startsWith('/admin/') || h === '#admin';
+      const isAdminRoute =
+        p.includes('a432hz_admin') ||
+        h.includes('a432hz_admin') ||
+        isAuraAdminHashValue(window.location.hash) ||
+        p === '/admin' ||
+        p.startsWith('/admin/') ||
+        h === '#admin';
       return isAdminRoute && !getActiveAdminSession();
     }
     return false;
@@ -282,11 +295,22 @@ export default function App() {
     if (typeof window === 'undefined') return { tab: 'player', isNotFound: false };
     const rawPath = window.location.pathname;
     const path = rawPath.replace(/^\/+|\/+$/g, '').toLowerCase();
-    const hash = window.location.hash.replace(/^#+/, '').toLowerCase();
+    const hash = window.location.hash.replace(/^#+\/?|\/+$/g, '').toLowerCase();
     if (!path && !hash) return { tab: 'player', isNotFound: false };
 
+    if (hash === 'aura-admin' || hash.startsWith('aura-admin/')) {
+      return { tab: 'admin', isNotFound: false };
+    }
+
     const target = path || hash;
-    if (target === 'a432hz_admin' || target.startsWith('a432hz_admin/') || target === 'admin' || target.startsWith('admin/')) {
+    if (
+      target === 'a432hz_admin' ||
+      target.startsWith('a432hz_admin/') ||
+      target === 'admin' ||
+      target.startsWith('admin/') ||
+      target === 'aura-admin' ||
+      target.startsWith('aura-admin/')
+    ) {
       return { tab: 'admin', isNotFound: false };
     }
     if (target === 'shop' || target === 'store' || target === 'gear') return { tab: 'gear', isNotFound: false };
@@ -337,8 +361,13 @@ export default function App() {
   useEffect(() => {
     const handlePopState = () => {
       const next = resolveBrowserRoute();
+      const nextHash = window.location.hash;
+      setCurrentHash(nextHash);
       setActiveTabState(next.tab);
       setIsUnknownRoute(next.isNotFound);
+      if (isAuraAdminHashValue(nextHash) && !getActiveAdminSession()) {
+        setIsAdminLoginModalOpen(true);
+      }
     };
     window.addEventListener('popstate', handlePopState);
     window.addEventListener('hashchange', handlePopState);
@@ -811,6 +840,8 @@ export default function App() {
             const adminRes = await verifyAdminFirebaseLogin(res.idToken);
             if (!cancelled) {
               if (adminRes.success && adminRes.session) {
+                setAdminSession(adminRes.session);
+                setIsAdminLoginModalOpen(false);
                 setActiveTab('admin');
               } else {
                 setIsAdminLoginModalOpen(true);
@@ -1243,18 +1274,51 @@ export default function App() {
   // Re-evaluated whenever reactive adminSession state updates; enforces live TTL check
   void adminSession;
   const isAdmin = Boolean(getActiveAdminSession());
+  const isAuraAdminRoute = isAuraAdminHashValue(currentHash);
   const isUnderConstructionActive = Boolean(siteContent.underConstruction?.enabled);
   const isDirectAdminUrl = typeof window !== 'undefined' && (
     window.location.pathname.toLowerCase().includes('a432hz_admin') ||
     window.location.hash.toLowerCase().includes('a432hz_admin') ||
+    isAuraAdminRoute ||
     window.location.pathname.toLowerCase().includes('admin') ||
     window.location.hash.toLowerCase().includes('admin') ||
     activeTab === 'admin'
   );
 
+  // Hidden Admin Route (/#/Aura-admin): shows ONLY the admin sign-in until authenticated as the authorized administrator
+  if (isAuraAdminRoute && !isAdmin) {
+    return (
+      <div className="min-h-screen min-h-[100dvh] bg-slate-950 text-slate-100 flex items-center justify-center p-4 font-sans selection:bg-sky-500/30">
+        <React.Suspense fallback={null}>
+          <AdminLoginModal
+            isOpen={true}
+            onClose={() => {
+              setIsAdminLoginModalOpen(false);
+              if (typeof window !== 'undefined') {
+                window.history.replaceState(null, '', '/');
+                setCurrentHash('');
+              }
+              setActiveTab('player');
+            }}
+            onSuccess={(adminUser) => {
+              if (adminUser) {
+                setCurrentUser(adminUser);
+              }
+              setAdminSession(getActiveAdminSession());
+              setIsAdminLoginModalOpen(false);
+              setShowAdminPreview(false);
+              setForceVisitorMode(false);
+              setActiveTab('admin');
+            }}
+          />
+        </React.Suspense>
+      </div>
+    );
+  }
+
   // If Under Construction Mode is active:
   // - Public visitors (!isAdmin && !isDirectAdminUrl) see the Under Construction Page immediately on Frame 0 with ZERO flash
-  // - Direct admin route visitors (/admin, /a432hz_admin) or authenticated admins access the sanctuary admin studio
+  // - Direct admin route visitors (/admin, /a432hz_admin, /#/Aura-admin) or authenticated admins access the sanctuary admin studio
   // - Admins testing visitor mode (forceVisitorMode or showAdminPreview) see it with an easy exit banner
   if (isUnderConstructionActive && !isDirectAdminUrl && (!isAdmin || forceVisitorMode || showAdminPreview)) {
     return (
@@ -1273,7 +1337,7 @@ export default function App() {
                   setShowAdminPreview(false);
                   setForceVisitorMode(false);
                   setActiveTab('admin');
-                  if (typeof window !== 'undefined') {
+                  if (typeof window !== 'undefined' && !isAuraAdminHashValue(window.location.hash)) {
                     window.history.pushState(null, '', '/admin');
                   }
                 }}
@@ -1310,8 +1374,9 @@ export default function App() {
                 if (adminUser) {
                   setCurrentUser(adminUser);
                 }
+                setAdminSession(getActiveAdminSession());
                 setActiveTab('admin');
-                if (typeof window !== 'undefined') {
+                if (typeof window !== 'undefined' && !isAuraAdminHashValue(window.location.hash)) {
                   window.history.pushState(null, '', '/admin');
                 }
               }}
@@ -1387,7 +1452,7 @@ export default function App() {
       {isAdmin && isUnderConstructionActive && (
         <React.Suspense fallback={null}>
           <FloatingAdminMaintenanceBar
-            adminEmail={currentUser?.email || AUTHORIZED_ADMIN_EMAIL}
+            adminEmail={adminSession?.email || currentUser?.email || 'Sanctuary Admin'}
             onOpenPreview={() => setShowAdminPreview(true)}
             onToggleForceVisitorMode={() => setForceVisitorMode(true)}
             onNavigateToSettings={() => setActiveTab('admin')}
@@ -1407,7 +1472,7 @@ export default function App() {
             </span>
           )}
           <span className="font-medium text-[11px] sm:text-xs text-sky-100 truncate max-w-full">{siteContent.announcementText}</span>
-          {currentUser?.role === 'admin' && (
+          {isAdmin && (!currentUser || currentUser.role === 'admin') && (
             <button
               type="button"
               onClick={() => setActiveTab('admin')}
@@ -1633,7 +1698,7 @@ export default function App() {
                       </button>
                     )}
 
-                    {currentUser?.role === 'admin' && (
+                    {isAdmin && (!currentUser || currentUser.role === 'admin') && (
                       <a
                         href={getCanonicalTabPath('admin')}
                         onClick={(e) => handleRouteLinkClick(e, 'admin', () => setIsToolsDropdownOpen(false))}
@@ -1689,7 +1754,7 @@ export default function App() {
                   </span>
                 </button>
 
-                {currentUser.role === 'admin' && (
+                {isAdmin && currentUser.role === 'admin' && (
                   <button
                     type="button"
                     onClick={() => setActiveTab('admin')}
@@ -1750,7 +1815,7 @@ export default function App() {
             {/* Clean Grid on all mobile, tablet, and desktop devices: 4 columns on phones (2 rows), 8 columns on rotated landscape phones, tablet & desktop (1 clean row) */}
             <div
               className={`grid gap-1 sm:gap-1.5 landscape:gap-1 w-full ${
-                currentUser?.role === 'admin'
+                isAdmin && (!currentUser || currentUser.role === 'admin')
                   ? 'grid-cols-4 sm:grid-cols-4 md:grid-cols-9 landscape:grid-cols-9'
                   : 'grid-cols-4 sm:grid-cols-4 md:grid-cols-8 landscape:grid-cols-8'
               }`}
@@ -1897,7 +1962,7 @@ export default function App() {
               </a>
 
               {/* 9. Studio Console (Admin Only) */}
-              {currentUser?.role === 'admin' && (
+              {isAdmin && (!currentUser || currentUser.role === 'admin') && (
                 <a
                   href={getCanonicalTabPath('admin')}
                   onClick={(e) => handleRouteLinkClick(e, 'admin')}
@@ -2862,7 +2927,7 @@ export default function App() {
               isPlaying={isPlaying}
               onTogglePlay={handleTogglePlay}
               isLoggedIn={Boolean(currentUser)}
-              isAdmin={currentUser?.role === 'admin'}
+              isAdmin={isAdmin && (!currentUser || currentUser.role === 'admin')}
               onOpenLogin={handleOpenLoginModal}
               onExportWavForPreset={handleExportWavForPreset}
               onOpenShopProduct={handleOpenShopProduct}
@@ -2902,7 +2967,7 @@ export default function App() {
         {activeTab === 'gear' && (
           <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-amber-400 border-t-transparent rounded-full animate-spin" /></div>}>
             <SpiritualShopSection
-              isAdmin={currentUser?.role === 'admin'}
+              isAdmin={isAdmin && (!currentUser || currentUser.role === 'admin')}
               highlightProductId={shopHighlightProductId}
             />
           </React.Suspense>
@@ -2913,7 +2978,7 @@ export default function App() {
           <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" /></div>}>
             <BlogSection
               onSelectPreset={(preset) => handleApplyPreset(preset, false)}
-              isAdmin={currentUser?.role === 'admin'}
+              isAdmin={isAdmin && (!currentUser || currentUser.role === 'admin')}
               onOpenAdminLogin={() => setIsAdminLoginModalOpen(true)}
               onNavigateToAdminEditorial={() => setActiveTab('admin')}
             />
@@ -2923,7 +2988,7 @@ export default function App() {
         {/* VIEW 6: COMMUNITY HUB (GRATITUDE & TESTIMONIAL STORIES) */}
         {activeTab === 'community' && (
           <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-rose-400 border-t-transparent rounded-full animate-spin" /></div>}>
-            <CommunityHub isAdmin={currentUser?.role === 'admin'} />
+            <CommunityHub isAdmin={isAdmin && (!currentUser || currentUser.role === 'admin')} />
           </React.Suspense>
         )}
 
@@ -3074,12 +3139,6 @@ export default function App() {
             onClose={() => setIsLoginModalOpen(false)}
             currentUser={currentUser}
             onUserChange={setCurrentUser}
-            onOpenAdmin={() => {
-              setActiveTab('admin');
-              if (typeof window !== 'undefined') {
-                window.history.pushState(null, '', '/admin');
-              }
-            }}
             onOpenWelcomeLetter={() => setIsWelcomeLetterModalOpen(true)}
             pendingEmailLinkConfirm={pendingEmailLinkConfirm}
             initialEmailLinkError={emailLinkError}
@@ -3090,18 +3149,19 @@ export default function App() {
           />
         )}
 
-        {/* 2FA Protected Master Admin Login Modal (Moreed) */}
+        {/* 2FA Protected Master Admin Login Modal */}
         {isAdminLoginModalOpen && (
           <AdminLoginModal
             isOpen={isAdminLoginModalOpen}
             onClose={() => setIsAdminLoginModalOpen(false)}
             onSuccess={(adminUser) => {
               if (adminUser) setCurrentUser(adminUser);
+              setAdminSession(getActiveAdminSession());
               setIsAdminLoginModalOpen(false);
               setShowAdminPreview(false);
               setForceVisitorMode(false);
               setActiveTab('admin');
-              if (typeof window !== 'undefined') {
+              if (typeof window !== 'undefined' && !isAuraAdminHashValue(window.location.hash)) {
                 window.history.pushState(null, '', '/admin');
               }
             }}
@@ -3253,7 +3313,7 @@ export default function App() {
         <div className="max-w-3xl mx-auto px-4 py-2.5 mb-2 rounded-2xl bg-indigo-950/20 border border-indigo-900/40 text-center text-xs text-indigo-200/90 italic flex items-center justify-center gap-2 shadow-sm">
           <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0 not-italic" />
           <span>"{siteContent.dailyAffirmation}"</span>
-          {currentUser?.role === 'admin' && (
+          {isAdmin && (!currentUser || currentUser.role === 'admin') && (
             <button
               type="button"
               onClick={() => setActiveTab('admin')}
@@ -3516,7 +3576,7 @@ export default function App() {
                     <span>Cookie Settings</span>
                   </button>
                 </li>
-                {currentUser?.role === 'admin' && (
+                {isAdmin && (!currentUser || currentUser.role === 'admin') && (
                   <li>
                     <a
                       href={getCanonicalTabPath('admin')}

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getActiveAdminSession, getAdminAuthHeaders, isAuthorizedAdminEmail, AUTHORIZED_ADMIN_EMAIL } from './adminAuth';
+import { getActiveAdminSession, getAdminAuthHeaders, isAuthorizedAdminEmail } from './adminAuth';
 
 export interface CustomSocialLink {
   id: string;
@@ -148,9 +148,9 @@ export const DEFAULT_SITE_CONTENT: SiteContentConfig = {
   footerTagline: 'Ambient Sound, Meditation & Breathwork Sanctuary',
   dailyAffirmation:
     'In every 432Hz ambient soundscape lies an invitation to peaceful stillness, mindful presence, and harmonious calm.',
-  contactEmail: 'moreed.raouf@gmail.com',
+  contactEmail: 'contact@aura432hz.com',
   updatedAt: new Date().toISOString(),
-  lastUpdatedBy: 'moreed.raouf@gmail.com',
+  lastUpdatedBy: 'sanctuary-admin',
 };
 
 const SITE_CONTENT_STORAGE_KEY = 'aura432_site_content_v2';
@@ -286,7 +286,7 @@ export async function fetchSiteContent(): Promise<SiteContentConfig> {
 
 /**
  * Save updated site content to Server API, Firestore, and localStorage, notifying all active listeners.
- * STRICT SECURITY: Only the authenticated sanctuary administrator (moreed.raouf@gmail.com) can modify settings.
+ * STRICT SECURITY: Only the authenticated sanctuary administrator can modify settings.
  */
 export async function updateSiteContent(
   updates: Partial<SiteContentConfig>,
@@ -302,7 +302,7 @@ export async function updateSiteContent(
 
   if (!isAuthorized || !activeSession) {
     console.warn(
-      `[Aura Security] Blocked unauthorized attempt to change site settings. Active verified admin session (${AUTHORIZED_ADMIN_EMAIL}) is required.`
+      '[Aura Security] Blocked unauthorized attempt to change site settings. Active verified admin session is required.'
     );
     return current;
   }
@@ -336,7 +336,7 @@ export async function updateSiteContent(
     },
     announcementEnabled: mergedFlags.announcementBar,
     updatedAt: new Date().toISOString(),
-    lastUpdatedBy: activeSession.email || adminEmail || AUTHORIZED_ADMIN_EMAIL,
+    lastUpdatedBy: activeSession.email || adminEmail || 'sanctuary-admin',
   };
 
   // Keep in-memory window snapshot strictly updated
@@ -392,7 +392,7 @@ export async function updateSiteContent(
  */
 export async function bulkToggleAllSocialVisibility(
   visible: boolean,
-  adminEmail: string = 'moreed.raouf@gmail.com'
+  adminEmail: string = 'sanctuary-admin'
 ): Promise<SiteContentConfig> {
   const newVisibility: SocialVisibilityConfig = {
     facebook: visible,
@@ -409,7 +409,7 @@ export async function bulkToggleAllSocialVisibility(
  * Bulk reset all site-wide content flags and social visibility to sanctuary defaults in a single action
  */
 export async function bulkResetSiteFlags(
-  adminEmail: string = 'moreed.raouf@gmail.com'
+  adminEmail: string = 'sanctuary-admin'
 ): Promise<SiteContentConfig> {
   return updateSiteContent(
     {
@@ -426,7 +426,7 @@ export async function bulkResetSiteFlags(
  */
 export async function bulkUpdateContentFlags(
   flagUpdates: Partial<SiteFlagsConfig>,
-  adminEmail: string = 'moreed.raouf@gmail.com'
+  adminEmail: string = 'sanctuary-admin'
 ): Promise<SiteContentConfig> {
   return updateSiteContent({ flags: { ...getLocalSiteContent().flags, ...flagUpdates } }, adminEmail);
 }
@@ -472,7 +472,7 @@ export function useSiteContent() {
  */
 export async function toggleUnderConstruction(
   enabled: boolean,
-  adminEmail: string = 'moreed.raouf@gmail.com'
+  adminEmail: string = 'sanctuary-admin'
 ): Promise<SiteContentConfig> {
   const current = getLocalSiteContent();
   return updateSiteContent(

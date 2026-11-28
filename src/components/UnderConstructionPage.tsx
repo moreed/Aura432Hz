@@ -552,19 +552,6 @@ export const UnderConstructionPage: React.FC<UnderConstructionPageProps> = ({
         <div>
           &copy; {new Date().getFullYear()} Aura 432Hz Sanctuary. All sacred sound &amp; meditation rights reserved.
         </div>
-        <div>
-          {onOpenAdminLogin && (
-            <button
-              type="button"
-              onClick={onOpenAdminLogin}
-              className="inline-flex items-center gap-1.5 text-slate-400 hover:text-amber-400/80 transition-colors text-[11px] cursor-pointer"
-              title="Curator Access"
-            >
-              <Lock className="w-3 h-3" />
-              <span>Curator Portal &amp; Admin Sign In</span>
-            </button>
-          )}
-        </div>
       </footer>
     </div>
   );

@@ -47,7 +47,7 @@ interface SiteContentCustomizerProps {
 }
 
 export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
-  adminEmail = 'moreed.raouf@gmail.com',
+  adminEmail = 'sanctuary-admin',
   onSavedNotification,
   initialSection = 'socials',
   onOpenFullscreenPreview,

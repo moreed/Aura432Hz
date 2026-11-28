@@ -284,6 +284,7 @@ app.get('/api/admin/auth/session', (req, res) => {
       ? verified.session
       : {
           email: verified.session.email,
+          role: verified.session.role,
           verifiedAt: verified.session.verifiedAt,
           expiresAt: verified.session.expiresAt,
           token: '',

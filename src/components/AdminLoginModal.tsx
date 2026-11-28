@@ -156,12 +156,12 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-[90] flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto overscroll-contain animate-in fade-in duration-200"
+      className="fixed inset-0 z-[115] flex items-center justify-center px-4 pt-4 pb-24 sm:p-6 bg-slate-950/90 backdrop-blur-md overflow-y-auto overscroll-contain animate-in fade-in duration-200"
       onClick={(e) => {
         if (e.target === e.currentTarget && !loading) onClose();
       }}
     >
-      <div className="bg-slate-900 border border-indigo-500/40 rounded-2xl sm:rounded-3xl w-full max-w-md p-4 sm:p-6 landscape:p-4 shadow-2xl space-y-4 sm:space-y-5 relative overflow-y-auto overscroll-contain text-slate-100 max-h-[92dvh] landscape:max-h-[94dvh] my-auto">
+      <div className="bg-slate-900 border border-indigo-500/40 rounded-2xl sm:rounded-3xl w-full max-w-md p-4 sm:p-6 landscape:p-4 shadow-2xl space-y-4 sm:space-y-5 relative overflow-y-auto overscroll-contain text-slate-100 max-h-[calc(100dvh-7rem)] sm:max-h-[90dvh] landscape:max-h-[94dvh] my-auto">
         <div className="absolute top-0 left-1/2 -translate-x-1/2 w-48 h-2 bg-gradient-to-r from-transparent via-indigo-500 to-transparent blur-sm" />
 
         {/* Header */}

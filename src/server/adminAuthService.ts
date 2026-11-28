@@ -201,6 +201,7 @@ interface PersistedAdminAuth {
 export interface ServerAdminSession {
   token: string;
   email: string;
+  role: 'admin';
   verifiedAt: string;
   expiresAt: number;
 }
@@ -473,7 +474,7 @@ function verifyServerTOTPCode(
   return { valid: false };
 }
 
-export function buildOtpAuthUri(secret: string, email: string = AUTHORIZED_ADMIN_EMAIL): string {
+export function buildOtpAuthUri(secret: string, email: string = 'admin@aura432hz.com'): string {
   const issuer = 'Aura 432Hz Sanctuary';
   const cleanSecret = secret.toUpperCase().replace(/[= ]/g, '');
   return `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(email)}?secret=${cleanSecret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
@@ -540,6 +541,7 @@ function createSession(email: string): ServerAdminSession {
   const session: ServerAdminSession = {
     token,
     email,
+    role: 'admin',
     verifiedAt: new Date().toISOString(),
     expiresAt: Date.now() + SESSION_TTL_MS,
   };
@@ -681,6 +683,13 @@ export function verifyAdminRequestSession(
   pruneExpiredSessions();
   const session = activeSessions.get(extracted.token);
   if (!session) return null;
+  if (
+    session.role !== 'admin' ||
+    session.email.trim().toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()
+  ) {
+    activeSessions.delete(extracted.token);
+    return null;
+  }
   if (session.expiresAt <= Date.now()) {
     activeSessions.delete(extracted.token);
     return null;

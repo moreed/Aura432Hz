@@ -513,8 +513,8 @@ export async function fetchNewsletterSubscribers(): Promise<NewsletterSubscriber
   // Seed standard demo subscribers
   return [
     {
-      id: 'sub_moreed',
-      email: 'moreed.raouf@gmail.com',
+      id: 'sub_sanctuary_admin',
+      email: 'newsletter@aura432hz.com',
       name: 'Sanctuary Admin',
       status: 'subscribed',
       subscribedAt: new Date().toISOString(),

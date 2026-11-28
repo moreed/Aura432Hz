@@ -18,7 +18,9 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerifiedEmail() && request.auth.token.email == 'moreed.raouf@gmail.com';
+      return isVerifiedEmail()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'moreed.raouf@gmail.com';
     }
 
     function isOwner(userId) {

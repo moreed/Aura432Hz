@@ -747,7 +747,7 @@ export async function syncUserProfile(
   const displayName = overrides?.displayName || fbUser.displayName || (email.split('@')[0]);
   const photoURL = fbUser.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${fbUser.uid}`;
 
-  // STRICT SECURITY INVARIANT: Only Moreed (moreed.raouf@gmail.com) with active 2FA can be Admin
+  // STRICT SECURITY INVARIANT: Only the authorized administrator with active server-verified session can be Admin
   const isDefaultAdmin = isAuthorizedAdminEmail(email) && (forcedRole === 'admin' || !!getActiveAdminSession());
 
   const now = new Date().toISOString();

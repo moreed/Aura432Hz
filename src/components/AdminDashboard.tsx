@@ -60,7 +60,6 @@ import {
   updateUserStatus,
 } from '../services/firebase';
 import {
-  AUTHORIZED_ADMIN_EMAIL,
   isAuthorizedAdminEmail,
   getActiveAdminSession,
   clearAdminSession,
@@ -178,8 +177,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
   // Notification state
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
-  const isAuthorizedMoreed = Boolean(
-    adminSession && isAuthorizedAdminEmail(adminSession.email)
+  const isAuthorizedAdmin = Boolean(
+    adminSession && adminSession.role === 'admin' && isAuthorizedAdminEmail(adminSession.email)
   );
 
   useEffect(() => {
@@ -276,8 +275,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
   }, [activeSubTab, adminSession]);
 
   const loadData = async () => {
-    // Only load if authorized as Moreed and 2FA session is active
-    if (!isAuthorizedMoreed || !getActiveAdminSession()) {
+    // Only load if authorized admin 2FA session is active
+    if (!isAuthorizedAdmin || !getActiveAdminSession()) {
       setLoading(false);
       return;
     }
@@ -306,7 +305,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
             id: 'init_session',
             userId: currentUser?.uid || 'admin_sanctuary_master',
             userName: 'Sanctuary Master Admin',
-            userEmail: AUTHORIZED_ADMIN_EMAIL,
+            userEmail: adminSession?.email || currentUser?.email || 'Sanctuary Admin',
             role: 'admin',
             action: 'session_start',
             feature: 'admin',
@@ -326,7 +325,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
   };
 
   useEffect(() => {
-    if (isAuthorizedMoreed && adminSession) {
+    if (isAuthorizedAdmin && adminSession) {
       loadData();
 
       // Real-time live synchronization listeners
@@ -372,12 +371,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
   }, []);
 
   useEffect(() => {
-    if (isAuthorizedMoreed && adminSession) {
+    if (isAuthorizedAdmin && adminSession) {
       loadGa4Config().then((cfg) => {
         if (cfg) setGa4Config(cfg);
       });
     }
-  }, [isAuthorizedMoreed, adminSession]);
+  }, [isAuthorizedAdmin, adminSession]);
 
   const handleDiscoverGa4Properties = async (explicitToken?: string) => {
     const token = explicitToken || getGa4AccessToken();
@@ -393,7 +392,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           const saved = await saveGa4Config({
             propertyId: matched.propertyId,
             propertyDisplayName: matched.displayName,
-            updatedBy: currentUser?.email || AUTHORIZED_ADMIN_EMAIL,
+            updatedBy: currentUser?.email || adminSession?.email || 'Sanctuary Admin',
           });
           setGa4Config(saved);
         }
@@ -443,7 +442,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
     const saved = await saveGa4Config({
       propertyId,
       propertyDisplayName: displayName,
-      updatedBy: currentUser?.email || AUTHORIZED_ADMIN_EMAIL,
+      updatedBy: currentUser?.email || adminSession?.email || 'Sanctuary Admin',
     });
     setGa4Config(saved);
     await handleSyncGa4Now(saved.propertyId, ga4Range);
@@ -452,7 +451,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
 
   // Visibility-aware real-time GA4 auto-polling
   useEffect(() => {
-    if (!isAuthorizedMoreed || !adminSession || !ga4Connected || !ga4Config?.propertyId) {
+    if (!isAuthorizedAdmin || !adminSession || !ga4Connected || !ga4Config?.propertyId) {
       return;
     }
     handleSyncGa4Now(ga4Config.propertyId, ga4Range);
@@ -464,7 +463,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
     }, ga4PollIntervalSec * 1000);
 
     return () => clearInterval(iv);
-  }, [isAuthorizedMoreed, adminSession, ga4Connected, ga4Config?.propertyId, ga4Range, ga4PollIntervalSec]);
+  }, [isAuthorizedAdmin, adminSession, ga4Connected, ga4Config?.propertyId, ga4Range, ga4PollIntervalSec]);
 
   const handleLockAdminSession = () => {
     clearAdminSession();
@@ -657,7 +656,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
         totalUsers: users.length,
         totalVisits: totalVisitsCount || analyticsSummary?.totalVisitsCount || visitLogs.length,
         totalDurationMinutes: totalDurationMinutes || analyticsSummary?.totalDurationMinutes || 29,
-        activeAdminEmail: AUTHORIZED_ADMIN_EMAIL,
+        activeAdminEmail: adminSession?.email || currentUser?.email || 'Sanctuary Admin',
         databaseSyncStatus: 'live_synchronized',
         ga4MeasurementId: GA4_MEASUREMENT_ID,
         ga4PropertyId: ga4Config?.propertyId || null,
@@ -771,8 +770,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
     }
   };
 
-  // HIGH-SECURITY BARRIER: Strictly restricted to Moreed with Master Password & 2FA
-  if (!isAuthorizedMoreed || !adminSession) {
+  // HIGH-SECURITY BARRIER: Strictly restricted to authorized administrator with Google Auth & 2FA
+  if (!isAuthorizedAdmin || !adminSession) {
     return (
       <div className="bg-slate-900/90 backdrop-blur-2xl border border-indigo-500/30 rounded-3xl p-6 sm:p-10 shadow-2xl space-y-6 max-w-xl mx-auto text-center relative overflow-hidden my-6">
         <div className="absolute top-0 left-1/2 -translate-x-1/2 w-64 h-2 bg-gradient-to-r from-transparent via-indigo-500 to-transparent blur-sm" />
@@ -1217,7 +1216,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       {/* TAB: LIVE CONTENT & SOCIALS CMS */}
       {activeSubTab === 'content' && (
         <SiteContentCustomizer
-          adminEmail={currentUser?.email || AUTHORIZED_ADMIN_EMAIL}
+          adminEmail={currentUser?.email || adminSession?.email || 'Sanctuary Admin'}
           onSavedNotification={(msg) => setActionSuccess(msg)}
           onOpenFullscreenPreview={onOpenFullscreenPreview}
         />
@@ -1226,7 +1225,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       {/* TAB: UNDER CONSTRUCTION & TEASER MODE */}
       {activeSubTab === 'construction' && (
         <UnderConstructionEditor
-          adminEmail={currentUser?.email || AUTHORIZED_ADMIN_EMAIL}
+          adminEmail={currentUser?.email || adminSession?.email || 'Sanctuary Admin'}
           onSavedNotification={(msg) => setActionSuccess(msg)}
           onOpenFullscreenPreview={onOpenFullscreenPreview}
         />
@@ -2578,7 +2577,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
     </div>
     <div style="text-align: right; font-size: 11px; color: #6b7280;">
       <div>Date: <strong>${escapeHtml(new Date().toLocaleDateString())}</strong></div>
-      <div>Auditor: <strong>${escapeHtml(currentUser?.email || AUTHORIZED_ADMIN_EMAIL)}</strong></div>
+      <div>Auditor: <strong>${escapeHtml(currentUser?.email || adminSession?.email || 'Sanctuary Admin')}</strong></div>
       <div>Security: <strong>2FA MFA TOTP Active</strong></div>
     </div>
   </div>
@@ -2647,7 +2646,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
     </div>
     <div style="text-align: right; font-size: 11px; color: #6b7280;">
       <div>Date: <strong>${escapeHtml(new Date().toLocaleDateString())}</strong></div>
-      <div>Auditor: <strong>${escapeHtml(currentUser?.email || AUTHORIZED_ADMIN_EMAIL)}</strong></div>
+      <div>Auditor: <strong>${escapeHtml(currentUser?.email || adminSession?.email || 'Sanctuary Admin')}</strong></div>
       <div>Security: <strong>2FA MFA TOTP Active</strong></div>
     </div>
   </div>
@@ -2716,7 +2715,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
 
                 <div className="text-right text-xs text-slate-600 space-y-1">
                   <div>Statement Date: <strong>{new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</strong></div>
-                  <div>Certified Auditor: <strong>{currentUser?.email || AUTHORIZED_ADMIN_EMAIL}</strong></div>
+                  <div>Certified Auditor: <strong>{currentUser?.email || adminSession?.email || 'Sanctuary Admin'}</strong></div>
                   <div>MFA Authentication: <strong>Verified (TOTP Active)</strong></div>
                   <div>Audit Reference: <strong>AUDIT-SEC-{Date.now().toString(36).toUpperCase()}</strong></div>
                 </div>

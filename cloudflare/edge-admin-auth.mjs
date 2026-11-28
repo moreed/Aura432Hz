@@ -273,6 +273,7 @@ async function createSignedAdminSession(email, env) {
 
   const payload = {
     email,
+    role: 'admin',
     verifiedAt,
     expiresAt,
     jti,
@@ -286,6 +287,7 @@ async function createSignedAdminSession(email, env) {
   return {
     token: `${payloadB64}.${sigB64}`,
     email,
+    role: 'admin',
     verifiedAt,
     expiresAt,
   };
@@ -393,6 +395,7 @@ async function verifyRawEdgeAdminToken(token, env) {
   if (
     !payload ||
     typeof payload.email !== 'string' ||
+    payload.role !== 'admin' ||
     typeof payload.expiresAt !== 'number' ||
     typeof payload.jti !== 'string'
   ) {
@@ -405,6 +408,7 @@ async function verifyRawEdgeAdminToken(token, env) {
   return {
     token,
     email: payload.email,
+    role: 'admin',
     verifiedAt: typeof payload.verifiedAt === 'string' ? payload.verifiedAt : new Date().toISOString(),
     expiresAt: payload.expiresAt,
     jti: payload.jti,
@@ -771,6 +775,7 @@ export async function handleEdgeAdminAuth(request, url, env, jsonResponse, corsH
         ? {
             token: verified.session.token,
             email: verified.session.email,
+            role: 'admin',
             verifiedAt: verified.session.verifiedAt,
             expiresAt: verified.session.expiresAt,
           }
@@ -778,6 +783,7 @@ export async function handleEdgeAdminAuth(request, url, env, jsonResponse, corsH
             token: '',
             cookieAuthenticated: true,
             email: verified.session.email,
+            role: 'admin',
             verifiedAt: verified.session.verifiedAt,
             expiresAt: verified.session.expiresAt,
           };
