@@ -54,8 +54,15 @@ const GENERIC_INVALID_CREDENTIALS_MSG = 'Invalid credentials. Please check your 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-// Ephemeral per-isolate fallback signing key (used only if no env secret is configured)
-const EPHEMERAL_ISOLATE_SECRET = crypto.getRandomValues(new Uint8Array(32));
+// Ephemeral per-isolate fallback signing key (lazily initialized at request time, never in global scope)
+let ephemeralIsolateSecret = null;
+
+function getEphemeralIsolateSecret() {
+  if (!ephemeralIsolateSecret) {
+    ephemeralIsolateSecret = crypto.getRandomValues(new Uint8Array(32));
+  }
+  return ephemeralIsolateSecret;
+}
 
 // Isolate-local state for rate limiting, revocations, TOTP replay tracking, cached Google JWKS, and optional first-run claim
 const failedAttemptsByIp = new Map();
@@ -254,7 +261,7 @@ async function getSessionHmacKey(env) {
 
   const keyBytes = secretSource
     ? new Uint8Array(await crypto.subtle.digest('SHA-256', textEncoder.encode(`aura432-session:${secretSource}`)))
-    : EPHEMERAL_ISOLATE_SECRET;
+    : getEphemeralIsolateSecret();
 
   return crypto.subtle.importKey(
     'raw',
