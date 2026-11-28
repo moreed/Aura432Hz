@@ -554,6 +554,7 @@ async function handleApiRequest(request, url, env) {
       {
         status: 'ok',
         runtime: 'cloudflare-worker',
+        release: '2026-11-28-breath-bpm',
         time: new Date().toISOString(),
       },
       200,
@@ -634,7 +635,10 @@ async function fetchHtmlAsset(env, origin, assetPath, status, options = {}) {
   );
 
   const headers = new Headers(assetResponse.headers);
+  headers.delete('cf-cache-status');
   headers.set('Content-Type', 'text/html; charset=utf-8');
+  headers.set('CDN-Cache-Control', 'no-store');
+  headers.set('Cloudflare-CDN-Cache-Control', 'no-store');
   if (status === 404 || !isIndexable) {
     headers.set('Cache-Control', 'no-store');
     headers.set('X-Robots-Tag', 'noindex, nofollow');
