@@ -18,9 +18,20 @@ import {
   Activity,
   Gauge,
   Info,
+  Brain,
 } from 'lucide-react';
-import { audioEngine, SanctuaryBowlTone } from '../services/audioEngine';
-import { breathSyncEngine, type BreathSyncState } from '../services/breathSyncEngine';
+import {
+  audioEngine,
+  BRAINWAVE_MODES,
+  type BrainwaveMode,
+  type SanctuaryBowlTone,
+} from '../services/audioEngine';
+import {
+  breathSyncEngine,
+  BRAINWAVE_BREATH_PROFILES,
+  type BreathPacingMode,
+  type BreathSyncState,
+} from '../services/breathSyncEngine';
 import { Guided478Overlay } from './Guided478Overlay';
 import { BUILT_IN_MIX_PRESETS, MixPreset } from '../services/storage';
 import { BreathVisualizerCanvas, BreathAnimationStyle } from './BreathVisualizerCanvas';
@@ -216,6 +227,8 @@ export const BREATH_PATTERNS: PatternConfig[] = [
 export interface BreathPacerProps {
   initialPattern?: BreathPattern;
   tuningHz?: number;
+  brainwaveMode?: BrainwaveMode;
+  onSelectBrainwaveMode?: (mode: BrainwaveMode) => void;
   onApplyPreset?: (preset: MixPreset) => void;
   activePresetId?: string | null;
   isPlaying?: boolean;
@@ -225,12 +238,18 @@ export interface BreathPacerProps {
 export const BreathPacer: React.FC<BreathPacerProps> = ({
   initialPattern,
   tuningHz = 432,
+  brainwaveMode = 'alpha_healing',
+  onSelectBrainwaveMode,
   onApplyPreset,
   activePresetId,
   isPlaying = false,
   onTogglePlay,
 }) => {
   const [syncState, setSyncState] = useState<BreathSyncState>(() => breathSyncEngine.getState());
+  const pacingMode = syncState.pacingMode;
+  const syncedBrainwaveMode = syncState.brainwaveMode;
+  const targetBpm = syncState.targetBpm;
+  const cycleDurationSec = syncState.cycleDurationSec;
   const selectedPattern = syncState.patternId;
   const isActive = syncState.isActive;
   const isCountingDown = syncState.isCountingDown;
@@ -281,6 +300,10 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
     });
   }, []);
 
+  useEffect(() => {
+    breathSyncEngine.setBrainwaveMode(brainwaveMode);
+  }, [brainwaveMode]);
+
   const appliedInitialPatternRef = useRef<BreathPattern | undefined>(undefined);
   useEffect(() => {
     if (
@@ -304,8 +327,18 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
     return 'orb';
   });
 
-  const pattern = BREATH_PATTERNS.find((p) => p.id === selectedPattern) || BREATH_PATTERNS[0];
+  const activeBrainwaveProfile =
+    BRAINWAVE_BREATH_PROFILES[syncedBrainwaveMode] || BRAINWAVE_BREATH_PROFILES.alpha_healing;
+  const activeBrainwaveConfig =
+    BRAINWAVE_MODES[syncedBrainwaveMode] || BRAINWAVE_MODES.alpha_healing;
+
+  const pattern =
+    pacingMode === 'bpm_synced'
+      ? syncState.pattern
+      : BREATH_PATTERNS.find((p) => p.id === selectedPattern) || BREATH_PATTERNS[0];
   const currentPhase = pattern.phases[phaseIndex] || pattern.phases[0];
+  const recommendedPoolPattern: BreathPattern =
+    pacingMode === 'bpm_synced' ? activeBrainwaveProfile.recommendedPresetPool : selectedPattern;
 
   // Keep latest phase timing in refs so the 60fps rAF oscilloscope loop stays uninterrupted
   const phaseElapsedRef = useRef<number>(phaseElapsed);
@@ -338,9 +371,22 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
     breathSyncEngine.toggleAudioCue();
   };
 
-  // Get current suitable preset recommendation for selected breathwork
-  const suitablePool = SUITABLE_PRESETS_BY_PATTERN[selectedPattern] || SUITABLE_PRESETS_BY_PATTERN.relax_478;
-  const currentPresetIdx = (recommendedPresetIndices[selectedPattern] || 0) % suitablePool.length;
+  const handlePacingModeChange = (nextMode: BreathPacingMode) => {
+    if (nextMode === pacingMode) return;
+    breathSyncEngine.setPacingMode(nextMode);
+  };
+
+  const handleSelectSyncedBrainwaveMode = (nextBrainwave: BrainwaveMode) => {
+    if (onSelectBrainwaveMode) {
+      onSelectBrainwaveMode(nextBrainwave);
+    }
+    breathSyncEngine.setBrainwaveMode(nextBrainwave, { startCountdown: isActive });
+  };
+
+  // Get current suitable preset recommendation for selected breathwork or active Brainwave Mode
+  const suitablePool =
+    SUITABLE_PRESETS_BY_PATTERN[recommendedPoolPattern] || SUITABLE_PRESETS_BY_PATTERN.relax_478;
+  const currentPresetIdx = (recommendedPresetIndices[recommendedPoolPattern] || 0) % suitablePool.length;
   const currentRecommendation = suitablePool[currentPresetIdx];
   const recommendedPresetObj = BUILT_IN_MIX_PRESETS.find((p) => p.id === currentRecommendation.presetId);
 
@@ -395,7 +441,7 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
   }, []);
 
   const handlePatternChange = (newPatternId: BreathPattern) => {
-    if (newPatternId === selectedPattern) return;
+    if (pacingMode === 'guided' && newPatternId === selectedPattern) return;
     breathSyncEngine.setPattern(newPatternId, { startCountdown: true });
   };
 
@@ -807,7 +853,7 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
             {/* Randomize Preset */}
             <button
               type="button"
-              onClick={() => handleRandomizePreset(selectedPattern, false)}
+              onClick={() => handleRandomizePreset(recommendedPoolPattern, false)}
               className={`text-xs inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] rounded-xl border border-sky-400/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 font-semibold transition-all cursor-pointer whitespace-nowrap ${
                 isShufflingPreset ? 'scale-105 ring-2 ring-sky-400' : ''
               }`}
@@ -847,8 +893,128 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
           </div>
         </div>
 
-      {/* Pattern Selection Cards - Hidden in Distraction-Free Zen View */}
-      {!isZenMode && (
+      {/* Breathing Mode Toggle: Guided (fixed 4-7-8) vs BPM-Synced (Brainwave Mode) */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl bg-slate-950/60 border border-slate-800/90">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div
+            role="radiogroup"
+            aria-label="Breathing pacing mode"
+            className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-900/95 border border-slate-800 w-full sm:w-auto"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={pacingMode === 'guided'}
+              onClick={() => handlePacingModeChange('guided')}
+              className={`flex-1 sm:flex-initial min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                pacingMode === 'guided'
+                  ? 'bg-sky-500/20 text-sky-200 border border-sky-400/50 shadow-sm'
+                  : 'border border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
+              }`}
+              title="Guided breathing using fixed 4-7-8 (or selectable breathwork patterns)"
+            >
+              <Wind className={`w-3.5 h-3.5 shrink-0 ${pacingMode === 'guided' ? 'text-sky-300' : 'text-slate-400'}`} />
+              <span>Guided</span>
+              <span className="text-[10px] font-mono opacity-80">4-7-8</span>
+            </button>
+
+            <button
+              type="button"
+              role="radio"
+              aria-checked={pacingMode === 'bpm_synced'}
+              onClick={() => handlePacingModeChange('bpm_synced')}
+              className={`flex-1 sm:flex-initial min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                pacingMode === 'bpm_synced'
+                  ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50 shadow-sm'
+                  : 'border border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
+              }`}
+              title="Automatically adjust breath cycle length to match your active Brainwave Mode"
+            >
+              <Brain className={`w-3.5 h-3.5 shrink-0 ${pacingMode === 'bpm_synced' ? 'text-emerald-300' : 'text-slate-400'}`} />
+              <span>BPM-Synced</span>
+              <span className="text-[10px] font-mono opacity-80">
+                {activeBrainwaveProfile.bpm.toFixed(1)} BPM
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-400">
+          {pacingMode === 'bpm_synced' ? (
+            <>
+              <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold">
+                <Activity className="w-3.5 h-3.5 shrink-0" />
+                <span>{activeBrainwaveConfig.name}</span>
+              </span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-slate-200">
+                {activeBrainwaveProfile.beatHzLabel}
+              </span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-emerald-200">
+                {targetBpm.toFixed(1)} BPM ({cycleDurationSec}s cycle)
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-sky-300 font-semibold">{pattern.name}</span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-slate-300">
+                {targetBpm.toFixed(1)} BPM ({cycleDurationSec}s cycle)
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Guided Pattern Selection Cards OR Brainwave BPM-Synced Selector - Hidden in Zen View */}
+      {!isZenMode && pacingMode === 'bpm_synced' && (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+          {(Object.keys(BRAINWAVE_BREATH_PROFILES) as BrainwaveMode[]).map((modeKey) => {
+            const profile = BRAINWAVE_BREATH_PROFILES[modeKey];
+            const bw = BRAINWAVE_MODES[modeKey];
+            const isSelected = syncedBrainwaveMode === modeKey;
+            const ratioText = profile.pattern.phases.map((ph) => `${ph.duration}s`).join(' · ');
+
+            return (
+              <button
+                key={modeKey}
+                type="button"
+                onClick={() => handleSelectSyncedBrainwaveMode(modeKey)}
+                className={`p-2.5 rounded-xl border transition-all text-left text-xs flex flex-col justify-between cursor-pointer ${
+                  isSelected
+                    ? 'bg-emerald-500/15 border-emerald-400 text-slate-100 shadow-sm ring-1 ring-emerald-400/40'
+                    : 'bg-slate-900/40 border-slate-800 hover:border-slate-700 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div>
+                  <div className="font-semibold text-slate-200 flex items-center justify-between gap-1">
+                    <span className="truncate">{bw.name}</span>
+                    {isSelected && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                  </div>
+                  <div className="text-[10px] text-emerald-300/90 font-mono mt-0.5">
+                    {profile.beatHzLabel}
+                  </div>
+                </div>
+
+                <div className="mt-2 pt-2 border-t border-slate-800/80 flex items-center justify-between gap-1">
+                  <span className="font-mono font-bold text-[11px] text-slate-100">
+                    {profile.bpm.toFixed(1)} BPM
+                  </span>
+                  <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                    {profile.cycleDurationSec}s
+                  </span>
+                </div>
+                <div className="text-[10px] text-slate-400 font-mono tabular-nums mt-0.5 truncate">
+                  {ratioText}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {!isZenMode && pacingMode === 'guided' && (
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         {BREATH_PATTERNS.map((p) => {
           const isSelected = selectedPattern === p.id;
@@ -962,7 +1128,7 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
 
             <button
               type="button"
-              onClick={() => handleRandomizePreset(selectedPattern, false)}
+              onClick={() => handleRandomizePreset(recommendedPoolPattern, false)}
               className={`px-3 py-1.5 min-h-[36px] rounded-xl bg-slate-800/90 hover:bg-slate-750 text-slate-200 border border-slate-700 hover:border-sky-400 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                 isShufflingPreset ? 'scale-105 ring-2 ring-sky-400' : ''
               }`}

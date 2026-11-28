@@ -51,6 +51,7 @@ import {
   DEFAULT_NATURE_SOUNDS,
   NatureSoundState,
 } from './services/audioEngine';
+import { breathSyncEngine } from './services/breathSyncEngine';
 import {
   MixPreset,
   BUILT_IN_MIX_PRESETS,
@@ -896,6 +897,11 @@ export default function App() {
     audioEngine.setHeadphoneBinaural(headphoneBinaural);
     audioEngine.setVolumeNormalization(isVolumeNormalized);
   }, [baseFreq, brainwaveMode, masterVolume, pulseDepth, subDrone, headphoneBinaural, isVolumeNormalized]);
+
+  // Keep Breathwork BPM-Synced engine aligned with the active Brainwave Mode (never autoplays when idle)
+  useEffect(() => {
+    breathSyncEngine.setBrainwaveMode(brainwaveMode);
+  }, [brainwaveMode]);
 
   // Session Listening Duration Ticker for Milestone Tracking
   useEffect(() => {
@@ -2875,6 +2881,8 @@ export default function App() {
             <BreathPacer
               initialPattern={recommendedBreathPattern}
               tuningHz={baseFreq}
+              brainwaveMode={brainwaveMode}
+              onSelectBrainwaveMode={(mode) => setBrainwaveMode(mode)}
               onApplyPreset={(preset) => handleApplyPreset(preset, false)}
               activePresetId={currentPresetId}
               isPlaying={isPlaying}

@@ -1,6 +1,13 @@
-import { audioEngine, type SanctuaryBowlTone } from './audioEngine';
+import {
+  audioEngine,
+  BRAINWAVE_MODES,
+  type BrainwaveMode,
+  type SanctuaryBowlTone,
+} from './audioEngine';
 
 export type BreathPatternId = 'relax_478' | 'box_4444' | 'coherence_55' | 'refresh_426';
+
+export type BreathPacingMode = 'guided' | 'bpm_synced';
 
 export type BreathPhaseType = 'inhale' | 'hold' | 'exhale';
 
@@ -18,6 +25,15 @@ export interface BreathPatternDefinition {
   tagline: string;
   desc: string;
   phases: BreathPhaseDefinition[];
+}
+
+export interface BrainwaveBreathProfile {
+  brainwaveMode: BrainwaveMode;
+  bpm: number;
+  cycleDurationSec: number;
+  beatHzLabel: string;
+  recommendedPresetPool: BreathPatternId;
+  pattern: BreathPatternDefinition;
 }
 
 export const BREATH_SYNC_PATTERNS: BreathPatternDefinition[] = [
@@ -71,10 +87,112 @@ export const BREATH_SYNC_PATTERNS: BreathPatternDefinition[] = [
   },
 ];
 
+export const BRAINWAVE_BREATH_PROFILES: Record<BrainwaveMode, BrainwaveBreathProfile> = {
+  alpha_flow: {
+    brainwaveMode: 'alpha_flow',
+    bpm: 6.0,
+    cycleDurationSec: 10,
+    beatHzLabel: '8.5 Hz Alpha',
+    recommendedPresetPool: 'box_4444',
+    pattern: {
+      id: 'box_4444',
+      name: 'BPM-Synced · Calm Flow (6.0 BPM)',
+      shortLabel: '6.0 BPM',
+      tagline: '8.5Hz Low-Alpha · 10s Balanced Cycle',
+      desc: 'Automatically paced to 6.0 breaths per minute (10s cycle) to match 8.5Hz Calm Flow State for clear, relaxed mental focus.',
+      phases: [
+        { name: 'Inhale', duration: 4, cue: 'Draw in a steady, centered 4-second breath', type: 'inhale' },
+        { name: 'Hold', duration: 2, cue: 'Pause lightly in clear awareness', type: 'hold' },
+        { name: 'Exhale', duration: 4, cue: 'Release smoothly to sustain calm flow', type: 'exhale' },
+      ],
+    },
+  },
+  alpha_healing: {
+    brainwaveMode: 'alpha_healing',
+    bpm: 5.5,
+    cycleDurationSec: 11,
+    beatHzLabel: '10.0 Hz Alpha',
+    recommendedPresetPool: 'coherence_55',
+    pattern: {
+      id: 'coherence_55',
+      name: 'BPM-Synced · Deep Relaxation (5.5 BPM)',
+      shortLabel: '5.5 BPM',
+      tagline: '10Hz Alpha · 11s Resonant Cycle',
+      desc: 'Automatically paced to 5.5 breaths per minute (11s cycle) to synchronize HRV coherence with 10Hz Deep Relaxation Alpha waves.',
+      phases: [
+        { name: 'Inhale', duration: 4.5, cue: 'Breathe in warmly, expanding the heart space', type: 'inhale' },
+        { name: 'Hold', duration: 1.5, cue: 'Soft effortless float at the crest of the breath', type: 'hold' },
+        { name: 'Exhale', duration: 5, cue: 'Exhale gently, releasing tension with the Alpha wave', type: 'exhale' },
+      ],
+    },
+  },
+  theta_meditation: {
+    brainwaveMode: 'theta_meditation',
+    bpm: 4.0,
+    cycleDurationSec: 15,
+    beatHzLabel: '6.0 Hz Theta',
+    recommendedPresetPool: 'relax_478',
+    pattern: {
+      id: 'relax_478',
+      name: 'BPM-Synced · Theta Sanctuary (4.0 BPM)',
+      shortLabel: '4.0 BPM',
+      tagline: '6Hz Theta · 15s Meditative Cycle',
+      desc: 'Automatically lengthened to 4.0 breaths per minute (15s cycle) to mirror 6Hz Theta waves for deep stillness and intuitive presence.',
+      phases: [
+        { name: 'Inhale', duration: 5, cue: 'Slow, quiet 5-second inhalation into the belly', type: 'inhale' },
+        { name: 'Hold', duration: 3, cue: 'Rest in serene inner quietude', type: 'hold' },
+        { name: 'Exhale', duration: 7, cue: 'Melt deeply into a long, unhurried 7-second exhale', type: 'exhale' },
+      ],
+    },
+  },
+  delta_sleep: {
+    brainwaveMode: 'delta_sleep',
+    bpm: 3.0,
+    cycleDurationSec: 20,
+    beatHzLabel: '3.5 Hz Delta',
+    recommendedPresetPool: 'relax_478',
+    pattern: {
+      id: 'relax_478',
+      name: 'BPM-Synced · Restorative Sleep (3.0 BPM)',
+      shortLabel: '3.0 BPM',
+      tagline: '3.5Hz Delta · 20s Slumber Cycle',
+      desc: 'Automatically slowed to 3.0 breaths per minute (20s cycle) to align with 3.5Hz Delta sleep waves and deepen parasympathetic rest.',
+      phases: [
+        { name: 'Inhale', duration: 5, cue: 'Soft, drowsy 5-second breath through the nose', type: 'inhale' },
+        { name: 'Hold', duration: 7, cue: 'Float effortlessly in warm stillness', type: 'hold' },
+        { name: 'Exhale', duration: 8, cue: 'Let go completely across a soothing 8-second exhale', type: 'exhale' },
+      ],
+    },
+  },
+  pure_432: {
+    brainwaveMode: 'pure_432',
+    bpm: 5.0,
+    cycleDurationSec: 12,
+    beatHzLabel: '432 Hz Pure',
+    recommendedPresetPool: 'refresh_426',
+    pattern: {
+      id: 'refresh_426',
+      name: 'BPM-Synced · Pure 432Hz (5.0 BPM)',
+      shortLabel: '5.0 BPM',
+      tagline: 'Pure Resonance · 12s Harmonic Cycle',
+      desc: 'Automatically paced to 5.0 breaths per minute (12s cycle) for balanced harmonic alignment with Pure 432Hz acoustic resonance.',
+      phases: [
+        { name: 'Inhale', duration: 4, cue: 'Breathe in fresh harmonic clarity', type: 'inhale' },
+        { name: 'Hold', duration: 2, cue: 'Brief grounded pause in stillness', type: 'hold' },
+        { name: 'Exhale', duration: 6, cue: 'Lengthen the exhale into peaceful acoustic resonance', type: 'exhale' },
+      ],
+    },
+  },
+};
+
 export const BREATH_COUNTDOWN_SECONDS = 3;
 export type BreathCountdownStep = 3 | 2 | 1;
 
 export interface BreathSyncState {
+  pacingMode: BreathPacingMode;
+  brainwaveMode: BrainwaveMode;
+  targetBpm: number;
+  cycleDurationSec: number;
   patternId: BreathPatternId;
   pattern: BreathPatternDefinition;
   isActive: boolean;
@@ -107,7 +225,7 @@ export interface BreathVisualSnapshot {
   phaseLabel: string;
   /** Active pattern display name */
   patternName: string;
-  /** Compact ratio label (e.g. "4-7-8" or "5.5s") */
+  /** Compact ratio label (e.g. "4-7-8" or "5.5 BPM") */
   patternShort: string;
   /** Progress through current phase (0..1) */
   phaseProgress: number;
@@ -134,8 +252,29 @@ function readStoredBowlTone(): SanctuaryBowlTone {
   return 'warm_tibetan';
 }
 
+function readStoredPacingMode(): BreathPacingMode {
+  try {
+    const saved = localStorage.getItem('aura_breath_pacing_mode');
+    if (saved === 'guided' || saved === 'bpm_synced') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'guided';
+}
+
 function getPatternById(id: BreathPatternId): BreathPatternDefinition {
   return BREATH_SYNC_PATTERNS.find((p) => p.id === id) || BREATH_SYNC_PATTERNS[0];
+}
+
+function getCycleDuration(pattern: BreathPatternDefinition): number {
+  return pattern.phases.reduce((sum, p) => sum + p.duration, 0);
+}
+
+function computeBpm(cycleDurationSec: number): number {
+  if (!Number.isFinite(cycleDurationSec) || cycleDurationSec <= 0) return 5.0;
+  return Math.round((60 / cycleDurationSec) * 10) / 10;
 }
 
 function toCountdownStep(remainingSec: number): BreathCountdownStep {
@@ -151,6 +290,8 @@ function toCountdownStep(remainingSec: number): BreathCountdownStep {
  * with live Breathwork or smoothly fall back to a tranquil ~11-second rhythm.
  */
 class BreathSyncEngine {
+  private pacingMode: BreathPacingMode = readStoredPacingMode();
+  private brainwaveMode: BrainwaveMode = 'alpha_healing';
   private patternId: BreathPatternId = 'relax_478';
   private isActive = false;
   private isCountingDown = false;
@@ -169,10 +310,30 @@ class BreathSyncEngine {
   private stateListeners = new Set<StateListener>();
   private cycleListeners = new Set<CycleCompleteListener>();
 
+  private getActivePattern(): BreathPatternDefinition {
+    if (this.pacingMode === 'bpm_synced') {
+      const profile =
+        BRAINWAVE_BREATH_PROFILES[this.brainwaveMode] || BRAINWAVE_BREATH_PROFILES.alpha_healing;
+      return profile.pattern;
+    }
+    return getPatternById(this.patternId);
+  }
+
   public getState(): BreathSyncState {
+    const pattern = this.getActivePattern();
+    const cycleDurationSec = getCycleDuration(pattern);
+    const targetBpm =
+      this.pacingMode === 'bpm_synced'
+        ? (BRAINWAVE_BREATH_PROFILES[this.brainwaveMode] || BRAINWAVE_BREATH_PROFILES.alpha_healing).bpm
+        : computeBpm(cycleDurationSec);
+
     return {
+      pacingMode: this.pacingMode,
+      brainwaveMode: this.brainwaveMode,
+      targetBpm,
+      cycleDurationSec,
       patternId: this.patternId,
-      pattern: getPatternById(this.patternId),
+      pattern,
       isActive: this.isActive,
       isCountingDown: this.isCountingDown,
       countdownRemaining: this.countdownRemaining,
@@ -254,7 +415,7 @@ class BreathSyncEngine {
           this.clearCountdownState();
 
           if (shouldPlayStartChime) {
-            const pattern = getPatternById(this.patternId);
+            const pattern = this.getActivePattern();
             const currentPhase = pattern.phases[this.phaseIndex] || pattern.phases[0];
             audioEngine.playBreathCue(currentPhase.type, this.sanctuaryBowlTone);
           }
@@ -276,7 +437,7 @@ class BreathSyncEngine {
         return;
       }
 
-      const pattern = getPatternById(this.patternId);
+      const pattern = this.getActivePattern();
       const currentPhase = pattern.phases[this.phaseIndex] || pattern.phases[0];
       const nextElapsed = this.phaseElapsed + deltaSec;
 
@@ -287,9 +448,10 @@ class BreathSyncEngine {
 
         if (nextIndex === 0) {
           this.completedCycles += 1;
+          const activePatternId = pattern.id;
           this.cycleListeners.forEach((cb) => {
             try {
-              cb(this.patternId, this.completedCycles);
+              cb(activePatternId, this.completedCycles);
             } catch {
               // Isolate listener errors
             }
@@ -332,11 +494,95 @@ class BreathSyncEngine {
     this.setActive(!this.isActive, true);
   }
 
+  /**
+   * Switch between 'guided' (fixed 4-7-8 protocol) and 'bpm_synced' (automatically matched
+   * to the active Brainwave Mode). Preserves no-autoplay when idle; smoothly re-runs the
+   * 3-second countdown when switching mid-session or when startCountdown is explicitly requested.
+   */
+  public setPacingMode(
+    mode: BreathPacingMode,
+    options?: { startCountdown?: boolean }
+  ): void {
+    const modeChanged = this.pacingMode !== mode;
+    this.pacingMode = mode;
+    if (mode === 'guided') {
+      this.patternId = 'relax_478';
+    }
+    this.phaseIndex = 0;
+    this.phaseElapsed = 0;
+
+    try {
+      localStorage.setItem('aura_breath_pacing_mode', mode);
+    } catch {
+      // Ignore storage access errors
+    }
+
+    if (options?.startCountdown || this.isActive) {
+      this.beginCountdown(true, false);
+      return;
+    }
+
+    this.clearCountdownState();
+    if (modeChanged || this.phaseElapsed === 0) {
+      this.emit();
+    }
+  }
+
+  /**
+   * Synchronize the active Brainwave Mode so BPM-Synced breathing automatically adjusts its
+   * cycle length. Never autoplays when idle; if BPM-Synced breathing is currently active,
+   * transitions cleanly into the new cycle via the 3-second preparation countdown.
+   */
+  public setBrainwaveMode(
+    mode: BrainwaveMode,
+    options?: { startCountdown?: boolean }
+  ): void {
+    const safeMode: BrainwaveMode = BRAINWAVE_MODES[mode] ? mode : 'alpha_healing';
+    const modeChanged = this.brainwaveMode !== safeMode;
+    this.brainwaveMode = safeMode;
+
+    if (this.pacingMode !== 'bpm_synced') {
+      if (modeChanged) this.emit();
+      return;
+    }
+
+    if (!modeChanged && !options?.startCountdown) {
+      return;
+    }
+
+    this.phaseIndex = 0;
+    this.phaseElapsed = 0;
+
+    if (options?.startCountdown || this.isActive) {
+      this.beginCountdown(true, false);
+      return;
+    }
+
+    this.clearCountdownState();
+    this.emit();
+  }
+
   public setPattern(
     patternId: BreathPatternId,
     options?: { keepActive?: boolean; startCountdown?: boolean }
   ): void {
     const patternChanged = this.patternId !== patternId;
+
+    // Initial mount / passive pattern sync should not override saved BPM-Synced mode
+    if (!options?.startCountdown && !options?.keepActive && this.pacingMode === 'bpm_synced') {
+      this.patternId = patternId;
+      return;
+    }
+
+    if (options?.startCountdown || options?.keepActive) {
+      this.pacingMode = 'guided';
+      try {
+        localStorage.setItem('aura_breath_pacing_mode', 'guided');
+      } catch {
+        // Ignore storage access errors
+      }
+    }
+
     this.patternId = patternId;
     this.phaseIndex = 0;
     this.phaseElapsed = 0;
@@ -378,7 +624,7 @@ class BreathSyncEngine {
   public setAudioCueEnabled(enabled: boolean, previewOnEnable = false): void {
     this.audioCueEnabled = enabled;
     if (enabled && previewOnEnable) {
-      const pattern = getPatternById(this.patternId);
+      const pattern = this.getActivePattern();
       const currentPhase = pattern.phases[this.phaseIndex] || pattern.phases[0];
       audioEngine.playBreathCue(currentPhase.type, this.sanctuaryBowlTone);
     }
@@ -400,7 +646,7 @@ class BreathSyncEngine {
       this.audioCueEnabled = true;
     }
     if (preview) {
-      const pattern = getPatternById(this.patternId);
+      const pattern = this.getActivePattern();
       const currentPhase = pattern.phases[this.phaseIndex] || pattern.phases[0];
       audioEngine.playBreathCue(currentPhase.type, tone);
     }
@@ -408,7 +654,7 @@ class BreathSyncEngine {
   }
 
   public previewCurrentBowl(): void {
-    const pattern = getPatternById(this.patternId);
+    const pattern = this.getActivePattern();
     const currentPhase = pattern.phases[this.phaseIndex] || pattern.phases[0];
     audioEngine.playBreathCue(currentPhase.type, this.sanctuaryBowlTone);
   }
@@ -419,7 +665,7 @@ class BreathSyncEngine {
    * When idle/paused, returns a serene slow fallback respiration wave (~11s full cycle / 5.5s inhale & 5.5s exhale).
    */
   public getVisualState(now = performance.now(), flowSpeed = 1.0): BreathVisualSnapshot {
-    const pattern = getPatternById(this.patternId);
+    const pattern = this.getActivePattern();
 
     if (this.isActive) {
       const subFrameDelta = Math.min(Math.max(0, (now - this.lastTickPerf) / 1000), 0.12);
