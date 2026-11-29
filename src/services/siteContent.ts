@@ -1,5 +1,15 @@
 import { useState, useEffect } from 'react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { getActiveAdminSession, getAdminAuthHeaders, isAuthorizedAdminEmail } from './adminAuth';
+
+const FIRESTORE_PROJECT_ID =
+  typeof firebaseConfig?.projectId === 'string' && firebaseConfig.projectId.trim()
+    ? firebaseConfig.projectId.trim()
+    : '';
+
+const FIRESTORE_DATABASE_ID =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  'ai-studio-aura432hzhealing-85fbf363-4de8-4570-b8b7-2edc94e71319';
 
 export interface CustomSocialLink {
   id: string;
@@ -199,9 +209,99 @@ function normalizeLegacySpotify(
   };
 }
 
+function parseUpdatedAtMs(value?: string | null): number {
+  if (!value || typeof value !== 'string') return 0;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function decodeFirestoreRestValue(val: any): any {
+  if (!val || typeof val !== 'object') return null;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('nullValue' in val) return null;
+  if ('arrayValue' in val) {
+    return Array.isArray(val.arrayValue?.values)
+      ? val.arrayValue.values.map(decodeFirestoreRestValue)
+      : [];
+  }
+  if ('mapValue' in val) {
+    const out: Record<string, any> = {};
+    const fields = val.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return null;
+}
+
+/**
+ * Lightweight zero-SDK public reader for Firestore `system_settings/site_content`
+ * (allowed for public `get` in firestore.rules) so visitors receive live Admin Studio
+ * updates immediately without downloading the Firebase client SDK.
+ */
+async function fetchPublicFirestoreSiteContent(): Promise<Partial<SiteContentConfig> | null> {
+  if (!FIRESTORE_PROJECT_ID) return null;
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIRESTORE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/system_settings/site_content`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const doc: any = await res.json();
+    if (!doc || !doc.fields || typeof doc.fields !== 'object') return null;
+    const decoded = decodeFirestoreRestValue({ mapValue: { fields: doc.fields } });
+    return decoded && typeof decoded === 'object' ? (decoded as Partial<SiteContentConfig>) : null;
+  } catch (e) {
+    console.debug('Public Firestore REST site_content fetch notice:', e);
+    return null;
+  }
+}
+
+function mergeTwoSiteContentSources(
+  older: Partial<SiteContentConfig> | null,
+  newer: Partial<SiteContentConfig> | null
+): Partial<SiteContentConfig> {
+  if (!older && !newer) return {};
+  if (!older) return newer || {};
+  if (!newer) return older;
+  return {
+    ...older,
+    ...newer,
+    social: {
+      ...(older.social || {}),
+      ...(newer.social || {}),
+      customLinks:
+        newer.social?.customLinks !== undefined
+          ? newer.social.customLinks
+          : older.social?.customLinks,
+    } as SocialLinksConfig,
+    socialVisibility: {
+      ...(older.socialVisibility || {}),
+      ...(newer.socialVisibility || {}),
+    } as SocialVisibilityConfig,
+    flags: {
+      ...(older.flags || {}),
+      ...(newer.flags || {}),
+    } as SiteFlagsConfig,
+    underConstruction: {
+      ...(older.underConstruction || {}),
+      ...(newer.underConstruction || {}),
+    } as UnderConstructionConfig,
+  };
+}
+
 /**
  * Synchronous local retrieval for instant render without flicker.
- * Injected server state (persisted by admin in site_content.json) is authoritative over visitor cache.
+ * Prefers whichever of localStorage cache vs injected server state has the newer `updatedAt`.
  */
 export function getLocalSiteContent(): SiteContentConfig {
   try {
@@ -217,21 +317,26 @@ export function getLocalSiteContent(): SiteContentConfig {
 
     const injected = typeof window !== 'undefined' ? (window as any).__AURA_INITIAL_SITE_CONTENT__ : null;
 
-    const hasExplicitSpotifyUrl =
-      injected?.social?.spotifyUrl !== undefined || localParsed?.social?.spotifyUrl !== undefined;
-    const hasExplicitSpotifyVis =
-      injected?.socialVisibility?.spotify !== undefined || localParsed?.socialVisibility?.spotify !== undefined;
+    const localTs = parseUpdatedAtMs(localParsed?.updatedAt);
+    const injectedTs = parseUpdatedAtMs(injected?.updatedAt);
+    const combined =
+      localParsed && injected
+        ? localTs > injectedTs
+          ? mergeTwoSiteContentSources(injected, localParsed)
+          : mergeTwoSiteContentSources(localParsed, injected)
+        : injected || localParsed || {};
+
+    const hasExplicitSpotifyUrl = combined?.social?.spotifyUrl !== undefined;
+    const hasExplicitSpotifyVis = combined?.socialVisibility?.spotify !== undefined;
 
     const rawSocial: SocialLinksConfig = {
       ...DEFAULT_SITE_CONTENT.social,
-      ...(localParsed?.social || {}),
-      ...(injected?.social || {}),
-      customLinks: injected?.social?.customLinks ?? localParsed?.social?.customLinks ?? [],
+      ...(combined?.social || {}),
+      customLinks: combined?.social?.customLinks ?? [],
     };
     const rawVisibility: SocialVisibilityConfig = {
       ...DEFAULT_SOCIAL_VISIBILITY,
-      ...(localParsed?.socialVisibility || {}),
-      ...(injected?.socialVisibility || {}),
+      ...(combined?.socialVisibility || {}),
     };
     const normalized = normalizeLegacySpotify(
       rawSocial,
@@ -240,23 +345,18 @@ export function getLocalSiteContent(): SiteContentConfig {
       hasExplicitSpotifyVis
     );
 
-    // Merge order: 1. Default fallback -> 2. LocalStorage cache -> 3. Injected server state (Admin authoritative)
-    // Server-persisted admin settings ALWAYS take precedence over client-side visitor cache
     const merged: SiteContentConfig = {
       ...DEFAULT_SITE_CONTENT,
-      ...(localParsed || {}),
-      ...(injected || {}),
+      ...combined,
       social: normalized.social,
       socialVisibility: normalized.socialVisibility,
       flags: {
         ...DEFAULT_SITE_FLAGS,
-        ...(localParsed?.flags || {}),
-        ...(injected?.flags || {}),
+        ...(combined?.flags || {}),
       },
       underConstruction: {
         ...DEFAULT_UNDER_CONSTRUCTION,
-        ...(localParsed?.underConstruction || {}),
-        ...(injected?.underConstruction || {}),
+        ...(combined?.underConstruction || {}),
       },
     };
 
@@ -268,42 +368,45 @@ export function getLocalSiteContent(): SiteContentConfig {
 }
 
 /**
- * Fetch latest site content from Server API and Firestore system_settings collection, with local fallback
+ * Fetch latest site content from Server API and Firestore system_settings/site_content in parallel,
+ * choosing whichever authoritative remote source has the newer `updatedAt` timestamp.
  */
 export async function fetchSiteContent(): Promise<SiteContentConfig> {
   const local = getLocalSiteContent();
-  let serverContent: Partial<SiteContentConfig> | null = null;
 
-  // 1. Fetch from server API (authoritative across all browsers & visitors)
-  try {
-    const res = await fetch('/api/site-content');
-    if (res.ok) {
-      const data: any = await res.json();
-      if (data && data.content && typeof data.content === 'object') {
-        serverContent = data.content;
+  // Fetch /api/site-content and public Firestore REST document in parallel (zero Firebase SDK needed)
+  const [serverContent, firestoreContent] = await Promise.all([
+    (async (): Promise<Partial<SiteContentConfig> | null> => {
+      try {
+        const res = await fetch('/api/site-content', { cache: 'no-store' });
+        if (res.ok) {
+          const data: any = await res.json();
+          if (data && data.content && typeof data.content === 'object') {
+            return data.content;
+          }
+        }
+      } catch (err) {
+        console.debug('Server site content fetch notice:', err);
       }
-    }
-  } catch (err) {
-    console.debug('Server site content fetch notice:', err);
-  }
+      return null;
+    })(),
+    fetchPublicFirestoreSiteContent(),
+  ]);
 
-  // 2. Fetch from Firestore system_settings ONLY if authorized admin session is active
-  // Normal visitors receive lightweight server API / inlined content without downloading the Firestore SDK
-  let firestoreContent: Partial<SiteContentConfig> | null = null;
-  const activeSession = getActiveAdminSession();
-  if (activeSession) {
-    try {
-      const { fetchFirestoreSiteContent } = await import('./adminFirestoreContent');
-      firestoreContent = await fetchFirestoreSiteContent();
-    } catch (e) {
-      console.debug('Firestore site content fetch notice:', e);
-    }
+  let remote: Partial<SiteContentConfig> = {};
+  if (firestoreContent && serverContent) {
+    const fsTs = parseUpdatedAtMs(firestoreContent.updatedAt);
+    const srvTs = parseUpdatedAtMs(serverContent.updatedAt);
+    // Prefer whichever remote source was updated more recently (Firestore wins on tie since static JSON is fallback)
+    remote =
+      fsTs >= srvTs
+        ? mergeTwoSiteContentSources(serverContent, firestoreContent)
+        : mergeTwoSiteContentSources(firestoreContent, serverContent);
+  } else if (firestoreContent) {
+    remote = firestoreContent;
+  } else if (serverContent) {
+    remote = serverContent;
   }
-
-  const remote = {
-    ...(firestoreContent || {}),
-    ...(serverContent || {}),
-  };
 
   if (Object.keys(remote).length > 0) {
     const hasExplicitSpotifyUrl = remote.social?.spotifyUrl !== undefined;
@@ -337,15 +440,23 @@ export async function fetchSiteContent(): Promise<SiteContentConfig> {
         ...DEFAULT_UNDER_CONSTRUCTION,
         ...(remote.underConstruction || {}),
       },
+      announcementEnabled:
+        typeof remote.flags?.announcementBar === 'boolean'
+          ? remote.flags.announcementBar
+          : typeof remote.announcementEnabled === 'boolean'
+            ? remote.announcementEnabled
+            : DEFAULT_SITE_CONTENT.announcementEnabled,
       updatedAt: remote.updatedAt || new Date().toISOString(),
     };
     if (typeof window !== 'undefined') {
       (window as any).__AURA_INITIAL_SITE_CONTENT__ = merged;
     }
-    // Cache authoritative server state locally
     try {
       localStorage.setItem(SITE_CONTENT_STORAGE_KEY, JSON.stringify(merged));
     } catch {}
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(SITE_CONTENT_EVENT, { detail: merged }));
+    }
     return merged;
   }
 
@@ -426,30 +537,44 @@ export async function updateSiteContent(
     );
   }
 
-  // 3. Persist to Server API with strict Bearer / HttpOnly cookie + CSRF authorization
-  try {
-    const res = await fetch('/api/site-content', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        ...getAdminAuthHeaders(),
-      },
-      body: JSON.stringify(merged),
-    });
-    if (!res.ok) {
-      console.warn('Server rejected site content update:', res.status);
-    }
-  } catch (err) {
-    console.debug('Failed to post to server site content API:', err);
-  }
+  // 3 & 4. Persist to Server API and Firestore system_settings/site_content in parallel
+  const [serverSaved, firestoreResult] = await Promise.all([
+    (async (): Promise<boolean> => {
+      try {
+        const res = await fetch('/api/site-content', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAdminAuthHeaders(),
+          },
+          body: JSON.stringify(merged),
+        });
+        if (res.ok) return true;
+        console.debug('Server site content API returned status:', res.status);
+        return false;
+      } catch (err) {
+        console.debug('Failed to post to server site content API:', err);
+        return false;
+      }
+    })(),
+    (async (): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const { saveFirestoreSiteContent } = await import('./adminFirestoreContent');
+        return await saveFirestoreSiteContent(merged);
+      } catch (e: any) {
+        console.warn('Firestore remote sync error:', e);
+        return { ok: false, error: e?.message || 'Firestore sync failed' };
+      }
+    })(),
+  ]);
 
-  // 4. Persist to Firestore system_settings/site_content
-  try {
-    const { saveFirestoreSiteContent } = await import('./adminFirestoreContent');
-    await saveFirestoreSiteContent(merged);
-  } catch (e) {
-    console.debug('Firestore remote sync notice:', e);
+  if (!serverSaved && !firestoreResult.ok) {
+    throw new Error(
+      firestoreResult.error
+        ? `Could not persist changes remotely (${firestoreResult.error}). Sign in with your authorized Google admin account and retry.`
+        : 'Could not persist changes to the server or Firestore database. Please re-authenticate and retry.'
+    );
   }
 
   return merged;
@@ -541,9 +666,18 @@ export function useSiteContent() {
       }
     };
 
+    // Sync across open tabs in the same browser
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === SITE_CONTENT_STORAGE_KEY && e.newValue) {
+        setContent(getLocalSiteContent());
+      }
+    };
+
     window.addEventListener(SITE_CONTENT_EVENT, handleUpdate);
+    window.addEventListener('storage', handleStorage);
     return () => {
       window.removeEventListener(SITE_CONTENT_EVENT, handleUpdate);
+      window.removeEventListener('storage', handleStorage);
     };
   }, []);
 

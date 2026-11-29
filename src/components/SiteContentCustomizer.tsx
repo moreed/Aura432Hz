@@ -60,6 +60,7 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
   const [activeSection, setActiveSection] = useState<'socials' | 'hero' | 'branding' | 'bulk' | 'construction'>(initialSection);
 
@@ -83,15 +84,18 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
     if (e) e.preventDefault();
     setSaving(true);
     setSaveSuccess(null);
+    setSaveError(null);
     try {
-      await updateSiteContent(formData, adminEmail);
+      const saved = await updateSiteContent(formData, adminEmail);
+      setFormData(saved);
       setSaveSuccess('Live site content & social links published successfully!');
       if (onSavedNotification) {
         onSavedNotification('Live site content & social links updated in real-time!');
       }
       setTimeout(() => setSaveSuccess(null), 4000);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error saving content:', err);
+      setSaveError(err?.message || 'Failed to publish changes remotely. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -392,12 +396,12 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
                 ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
                 : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300'
             }`}
-            title="Toggle visibility for all 6 social media icons in a single click"
+            title="Toggle visibility for all social media icons in a single click"
           >
             {activeSocialCount > 0 ? (
               <>
                 <EyeOff className="w-3.5 h-3.5" />
-                <span>Bulk Hide Socials ({activeSocialCount}/6)</span>
+                <span>Bulk Hide Socials ({activeSocialCount}/{totalSocialCount})</span>
               </>
             ) : (
               <>
@@ -444,6 +448,13 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
         <div className="p-3.5 bg-emerald-950/70 border border-emerald-500/60 rounded-xl text-xs text-emerald-200 flex items-center gap-2.5 shadow-lg shadow-emerald-950/50 animate-in fade-in">
           <Check className="w-4 h-4 text-emerald-400 shrink-0" />
           <span className="font-medium">{saveSuccess}</span>
+        </div>
+      )}
+
+      {saveError && (
+        <div className="p-3.5 bg-rose-950/70 border border-rose-500/60 rounded-xl text-xs text-rose-200 flex items-center gap-2.5 shadow-lg shadow-rose-950/50 animate-in fade-in">
+          <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+          <span className="font-medium">{saveError}</span>
         </div>
       )}
 

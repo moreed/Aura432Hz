@@ -20,14 +20,36 @@ export async function fetchFirestoreSiteContent(): Promise<Partial<SiteContentCo
   return null;
 }
 
-export async function saveFirestoreSiteContent(content: SiteContentConfig): Promise<void> {
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, any>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+export async function saveFirestoreSiteContent(
+  content: SiteContentConfig
+): Promise<{ ok: boolean; error?: string }> {
   try {
     const { doc, setDoc } = await import('firebase/firestore');
     const { db } = await import('./firebase');
     const docRef = doc(db, 'system_settings', 'site_content');
-    await setDoc(docRef, content, { merge: true });
-  } catch (err) {
-    console.debug('Failed to sync site content to Firestore:', err);
+    await setDoc(docRef, stripUndefinedDeep(content));
+    return { ok: true };
+  } catch (err: any) {
+    console.warn('[Aura] Failed to sync site content to Firestore:', err);
+    return { ok: false, error: err?.message || 'Firestore write failed' };
   }
 }
 

@@ -14,6 +14,7 @@
 
 import routesConfig from '../src/config/routes.json' with { type: 'json' };
 import defaultSiteContent from '../data/site_content.json' with { type: 'json' };
+import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 import { resolveSitePath } from '../src/config/htmlMetadata.mjs';
 import { handleEdgeAdminAuth, verifyEdgeAdminRequestSession } from './edge-admin-auth.mjs';
 
@@ -22,6 +23,13 @@ const ALT_HOST = 'www.aura432hz.com';
 const MAX_USAGE_EVENT_BYTES = 16 * 1024;
 const MAX_SITE_CONTENT_BYTES = 64 * 1024;
 const SITE_CONTENT_KV_KEY = 'site_content';
+const FIRESTORE_PROJECT_ID =
+  typeof firebaseConfig?.projectId === 'string' && firebaseConfig.projectId.trim()
+    ? firebaseConfig.projectId.trim()
+    : '';
+const FIRESTORE_DATABASE_ID =
+  firebaseConfig?.firestoreDatabaseId ||
+  'ai-studio-aura432hzhealing-85fbf363-4de8-4570-b8b7-2edc94e71319';
 
 const ALLOWED_CORS_ORIGINS = new Set([
   'https://aura432hz.com',
@@ -266,10 +274,10 @@ const ALLOWED_SITE_CONTENT_TOP_KEYS = new Set([
 function sanitizePlainObject(input, allowedKeys = null) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
   const clean = {};
-  for (const [key, value] of Object.entries(input)) {
+  for (const key of Object.keys(input).sort()) {
     if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
     if (allowedKeys && !allowedKeys.has(key)) continue;
-    clean[key] = value;
+    clean[key] = input[key];
   }
   return clean;
 }
@@ -334,6 +342,50 @@ function mergeSiteContentObjects(base, updates) {
   };
 }
 
+function decodeFirestoreRestValueEdge(val) {
+  if (!val || typeof val !== 'object') return null;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('nullValue' in val) return null;
+  if ('arrayValue' in val) {
+    return Array.isArray(val.arrayValue?.values)
+      ? val.arrayValue.values.map(decodeFirestoreRestValueEdge)
+      : [];
+  }
+  if ('mapValue' in val) {
+    const out = {};
+    const fields = val.mapValue?.fields || {};
+    for (const k of Object.keys(fields).sort()) {
+      out[k] = decodeFirestoreRestValueEdge(fields[k]);
+    }
+    return out;
+  }
+  return null;
+}
+
+async function readFirestoreSiteContentEdge() {
+  if (!FIRESTORE_PROJECT_ID) return null;
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIRESTORE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/system_settings/site_content`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const doc = await res.json();
+    if (!doc || !doc.fields || typeof doc.fields !== 'object') return null;
+    const decoded = decodeFirestoreRestValueEdge({ mapValue: { fields: doc.fields } });
+    return decoded && typeof decoded === 'object' ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
 async function readEdgeSiteContent(env) {
   const kv = env?.SITE_CONTENT_KV;
   if (kv && typeof kv.get === 'function') {
@@ -345,6 +397,10 @@ async function readEdgeSiteContent(env) {
     } catch (err) {
       console.error('[SiteWorker] Failed reading SITE_CONTENT_KV:', err);
     }
+  }
+  const firestoreDoc = await readFirestoreSiteContentEdge();
+  if (firestoreDoc) {
+    return { content: mergeSiteContentObjects(defaultSiteContent, firestoreDoc), fromKv: false };
   }
   return { content: defaultSiteContent, fromKv: false };
 }
