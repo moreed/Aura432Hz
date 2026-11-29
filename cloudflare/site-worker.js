@@ -289,7 +289,7 @@ function sanitizeHttpUrl(value) {
 
 function sanitizeSocialUpdates(input) {
   const clean = sanitizePlainObject(input);
-  for (const key of ['facebookUrl', 'instagramUrl', 'tiktokUrl', 'youtubeUrl', 'twitterUrl', 'telegramUrl']) {
+  for (const key of ['facebookUrl', 'instagramUrl', 'tiktokUrl', 'youtubeUrl', 'twitterUrl', 'telegramUrl', 'spotifyUrl']) {
     if (key in clean) {
       clean[key] = sanitizeHttpUrl(clean[key]);
     }

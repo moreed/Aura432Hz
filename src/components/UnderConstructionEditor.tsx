@@ -141,6 +141,7 @@ export const UnderConstructionEditor: React.FC<UnderConstructionEditorProps> = (
         youtubeUrl: (newAccounts.youtubeUrl || '').trim(),
         twitterUrl: (newAccounts.twitterUrl || '').trim(),
         telegramUrl: (newAccounts.telegramUrl || '').trim(),
+        spotifyUrl: (newAccounts.spotifyUrl || '').trim(),
         socialHeadline: newAccounts.socialHeadline || liveContent.social.socialHeadline,
         socialSubtext: newAccounts.socialSubtext || liveContent.social.socialSubtext,
         customLinks: newAccounts.customLinks || [],
@@ -169,6 +170,7 @@ export const UnderConstructionEditor: React.FC<UnderConstructionEditorProps> = (
         youtubeUrl: (socialForm.youtubeUrl || '').trim(),
         twitterUrl: (socialForm.twitterUrl || '').trim(),
         telegramUrl: (socialForm.telegramUrl || '').trim(),
+        spotifyUrl: (socialForm.spotifyUrl || '').trim(),
         customLinks: socialForm.customLinks || [],
       };
       await updateSiteContent(
@@ -257,6 +259,7 @@ export const UnderConstructionEditor: React.FC<UnderConstructionEditorProps> = (
             youtubeUrl: (socialForm.youtubeUrl || '').trim(),
             twitterUrl: (socialForm.twitterUrl || '').trim(),
             telegramUrl: (socialForm.telegramUrl || '').trim(),
+            spotifyUrl: (socialForm.spotifyUrl || '').trim(),
             customLinks: socialForm.customLinks || [],
           },
         },
@@ -1096,12 +1099,44 @@ export const UnderConstructionEditor: React.FC<UnderConstructionEditorProps> = (
                     />
                   </div>
 
-                  {/* 7. Custom Sanctuary Channels & Links */}
+                  {/* 7. Spotify */}
+                  <div className="sm:col-span-2 p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-emerald-400">Spotify</span>
+                      <div className="flex items-center gap-2">
+                        <label className="flex items-center gap-1 cursor-pointer text-xs select-none">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(liveContent.socialVisibility?.spotify ?? true)}
+                            onChange={(e) => handleToggleSingleVisibility('spotify', e.target.checked)}
+                            className="w-3.5 h-3.5 rounded text-emerald-400 accent-emerald-400"
+                          />
+                          <span className={`text-[10px] font-semibold ${liveContent.socialVisibility?.spotify ?? true ? 'text-emerald-300' : 'text-slate-500'}`}>
+                            {liveContent.socialVisibility?.spotify ?? true ? 'Visible' : 'Hidden'}
+                          </span>
+                        </label>
+                        {socialForm.spotifyUrl && (
+                          <a href={socialForm.spotifyUrl} target="_blank" rel="noopener noreferrer" className="text-emerald-400 hover:text-emerald-300">
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                    <input
+                      type="url"
+                      value={socialForm.spotifyUrl || ''}
+                      onChange={(e) => setSocialForm({ ...socialForm, spotifyUrl: e.target.value })}
+                      placeholder="https://open.spotify.com/artist/aura432hz"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-slate-200 font-mono focus:border-emerald-400 focus:outline-none"
+                    />
+                  </div>
+
+                  {/* 8. Custom Sanctuary Channels & Links */}
                   <div className="sm:col-span-2 p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <Link2 className="w-4 h-4 text-purple-400" />
-                        <span className="text-xs font-semibold text-purple-200">Custom Sanctuary Channels (Spotify, SoundCloud, Bandcamp, Website)</span>
+                        <span className="text-xs font-semibold text-purple-200">Custom Sanctuary Channels (SoundCloud, Apple Music, Bandcamp, Website)</span>
                       </div>
                       <button
                         type="button"
@@ -1386,6 +1421,7 @@ export const UnderConstructionEditor: React.FC<UnderConstructionEditorProps> = (
           youtubeUrl: socialForm.youtubeUrl || 'https://www.youtube.com/@Aura432Hz-d1g',
           twitterUrl: socialForm.twitterUrl || 'https://x.com',
           telegramUrl: socialForm.telegramUrl || '',
+          spotifyUrl: socialForm.spotifyUrl || '',
           socialHeadline: config.socialHeadline || socialForm.socialHeadline,
           socialSubtext: socialForm.socialSubtext,
           customLinks: socialForm.customLinks || [],

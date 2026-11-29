@@ -3,7 +3,7 @@ import { X, Check, ExternalLink, Sparkles, Eye, EyeOff, Zap, Plus, Trash2, Link2
 import { useSiteContent, updateSiteContent, bulkToggleAllSocialVisibility, CustomSocialLink } from '../services/siteContent';
 import { sanitizeExternalUrl } from '../services/safeUrl';
 
-export type SocialPlatform = 'facebook' | 'instagram' | 'tiktok' | 'youtube' | 'twitter' | 'telegram' | 'custom';
+export type SocialPlatform = 'facebook' | 'instagram' | 'tiktok' | 'youtube' | 'twitter' | 'telegram' | 'spotify' | 'custom';
 
 export interface SocialAccountsConfig {
   facebookUrl: string;
@@ -12,6 +12,7 @@ export interface SocialAccountsConfig {
   youtubeUrl?: string;
   twitterUrl?: string;
   telegramUrl?: string;
+  spotifyUrl?: string;
   socialHeadline?: string;
   socialSubtext?: string;
   customLinks?: CustomSocialLink[];
@@ -24,6 +25,7 @@ export const DEFAULT_SOCIAL_ACCOUNTS: SocialAccountsConfig = {
   youtubeUrl: 'https://www.youtube.com/@Aura432Hz-d1g',
   twitterUrl: 'https://x.com',
   telegramUrl: '',
+  spotifyUrl: 'https://open.spotify.com/artist/aura432hz',
   customLinks: [],
 };
 
@@ -81,6 +83,12 @@ export const SacredSocialIcon: React.FC<SacredSocialIconProps> = ({
           name: 'Telegram',
           defaultUrl: 'https://t.me',
           ariaLabel: 'Visit Aura 432 on Telegram',
+        };
+      case 'spotify':
+        return {
+          name: 'Spotify',
+          defaultUrl: 'https://open.spotify.com',
+          ariaLabel: 'Visit Aura 432 on Spotify',
         };
       case 'custom':
         return {
@@ -368,7 +376,41 @@ export const SacredSocialIcon: React.FC<SacredSocialIconProps> = ({
           </g>
         )}
 
-        {/* 7. CUSTOM SACRED GLYPH */}
+        {/* 7. SPOTIFY SACRED GLYPH */}
+        {platform === 'spotify' && (
+          <g className="transition-transform duration-300" style={{ transformOrigin: '24px 24px' }}>
+            <circle
+              cx="24"
+              cy="23"
+              r="11"
+              fill="#10b981"
+              fillOpacity={isHovered ? '0.28' : '0.14'}
+              stroke="#34d399"
+              strokeWidth="0.95"
+            />
+            {/* Three Sacred Harmonic Soundwave Arcs */}
+            <path
+              d="M 16.8 19.6 C 21.4 18.1, 26.9 18.4, 31.3 20.4"
+              stroke={isHovered ? '#fef08a' : '#34d399'}
+              strokeWidth="1.9"
+              strokeLinecap="round"
+            />
+            <path
+              d="M 18 23.2 C 21.9 22.1, 26.3 22.4, 29.8 24"
+              stroke={isHovered ? '#6ee7b7' : '#34d399'}
+              strokeWidth="1.6"
+              strokeLinecap="round"
+            />
+            <path
+              d="M 19.3 26.6 C 22.4 25.8, 25.7 26, 28.4 27.3"
+              stroke="#6ee7b7"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+            />
+          </g>
+        )}
+
+        {/* 8. CUSTOM SACRED GLYPH */}
         {platform === 'custom' && (
           <g className="transition-transform duration-300" style={{ transformOrigin: '24px 24px' }}>
             <circle
@@ -777,6 +819,52 @@ export const SocialAccountsModal: React.FC<SocialAccountsModalProps> = ({
             />
           </div>
 
+          {/* Spotify */}
+          <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-medium text-emerald-400 flex items-center gap-1.5">
+                <span>Spotify</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-1.5 cursor-pointer text-xs select-none">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(siteContent.socialVisibility?.spotify ?? true)}
+                    onChange={async (e) => {
+                      await updateSiteContent({
+                        socialVisibility: {
+                          ...siteContent.socialVisibility,
+                          spotify: e.target.checked,
+                        },
+                      });
+                    }}
+                    className="w-3.5 h-3.5 rounded text-emerald-500 bg-slate-900 border-slate-700 cursor-pointer accent-emerald-400"
+                  />
+                  <span className={`text-[10px] font-semibold ${siteContent.socialVisibility?.spotify ?? true ? 'text-emerald-300' : 'text-slate-500'}`}>
+                    {siteContent.socialVisibility?.spotify ?? true ? 'Visible' : 'Hidden'}
+                  </span>
+                </label>
+                {formData.spotifyUrl && (
+                  <a
+                    href={formData.spotifyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[10px] text-emerald-400 hover:underline flex items-center gap-0.5"
+                  >
+                    Test <ExternalLink className="w-2.5 h-2.5" />
+                  </a>
+                )}
+              </div>
+            </div>
+            <input
+              type="text"
+              value={formData.spotifyUrl || ''}
+              onChange={(e) => setFormData({ ...formData, spotifyUrl: e.target.value })}
+              placeholder="https://open.spotify.com/artist/aura432hz"
+              className="w-full bg-slate-900/80 border border-slate-750 rounded-xl px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400 font-mono"
+            />
+          </div>
+
           {/* Custom Sanctuary Channels & Links */}
           <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 space-y-3">
             <div className="flex items-center justify-between">
@@ -917,6 +1005,7 @@ export interface SacredSocialLinksProps {
   youtubeUrl?: string;
   twitterUrl?: string;
   telegramUrl?: string;
+  spotifyUrl?: string;
   customLinks?: CustomSocialLink[];
   className?: string;
   showLabels?: boolean;
@@ -933,6 +1022,7 @@ export const SacredSocialLinks: React.FC<SacredSocialLinksProps> = ({
   youtubeUrl: propYoutubeUrl,
   twitterUrl: propTwitterUrl,
   telegramUrl: propTelegramUrl,
+  spotifyUrl: propSpotifyUrl,
   customLinks: propCustomLinks,
   className = '',
   showLabels = false,
@@ -949,6 +1039,7 @@ export const SacredSocialLinks: React.FC<SacredSocialLinksProps> = ({
     youtube: true,
     twitter: true,
     telegram: false,
+    spotify: true,
   };
   const sectionEnabled = siteContent.flags ? siteContent.flags.socialSection !== false : true;
 
@@ -959,6 +1050,7 @@ export const SacredSocialLinks: React.FC<SacredSocialLinksProps> = ({
     youtubeUrl: propYoutubeUrl !== undefined ? propYoutubeUrl : (siteContent.social.youtubeUrl || 'https://www.youtube.com/@Aura432Hz-d1g'),
     twitterUrl: propTwitterUrl !== undefined ? propTwitterUrl : (siteContent.social.twitterUrl || 'https://x.com'),
     telegramUrl: propTelegramUrl !== undefined ? propTelegramUrl : (siteContent.social.telegramUrl || ''),
+    spotifyUrl: propSpotifyUrl !== undefined ? propSpotifyUrl : (siteContent.social.spotifyUrl || ''),
     socialHeadline: headline || siteContent.social.socialHeadline,
     socialSubtext: siteContent.social.socialSubtext,
     customLinks: propCustomLinks !== undefined ? propCustomLinks : (siteContent.social.customLinks || []),
@@ -976,6 +1068,7 @@ export const SacredSocialLinks: React.FC<SacredSocialLinksProps> = ({
     (visibility.youtube && Boolean(activeAccounts.youtubeUrl)) ||
     (visibility.twitter && Boolean(activeAccounts.twitterUrl)) ||
     (visibility.telegram && Boolean(activeAccounts.telegramUrl)) ||
+    (visibility.spotify && Boolean(activeAccounts.spotifyUrl)) ||
     (Boolean(activeAccounts.customLinks && activeAccounts.customLinks.some(l => l.visible !== false && l.url)));
 
   if (!anyVisible && !isAdmin) {
@@ -1032,6 +1125,14 @@ export const SacredSocialLinks: React.FC<SacredSocialLinksProps> = ({
             href={activeAccounts.telegramUrl}
             size={size}
             label="Aura 432Hz Sanctuary on Telegram"
+          />
+        )}
+        {visibility.spotify && activeAccounts.spotifyUrl && (
+          <SacredSocialIcon
+            platform="spotify"
+            href={activeAccounts.spotifyUrl}
+            size={size}
+            label="Aura 432Hz Sanctuary on Spotify"
           />
         )}
         {activeAccounts.customLinks?.filter(l => l.visible !== false && l.url).map((link) => (

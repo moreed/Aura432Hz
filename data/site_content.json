@@ -6,16 +6,10 @@
     "youtubeUrl": "https://www.youtube.com/@Aura432Hz-d1g",
     "twitterUrl": "https://x.com/aura432hz",
     "telegramUrl": "https://t.me/aura432hz",
+    "spotifyUrl": "https://open.spotify.com/artist/aura432hz",
     "socialHeadline": "Connect with the Global Sacred Community",
     "socialSubtext": "",
-    "customLinks": [
-      {
-        "id": "custom_1",
-        "label": "Spotify Sanctuary",
-        "url": "https://open.spotify.com/artist/aura432hz",
-        "visible": true
-      }
-    ]
+    "customLinks": []
   },
   "socialVisibility": {
     "facebook": true,
@@ -23,7 +17,8 @@
     "tiktok": true,
     "youtube": true,
     "twitter": true,
-    "telegram": false
+    "telegram": false,
+    "spotify": true
   },
   "underConstruction": {
     "enabled": false,

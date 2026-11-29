@@ -661,7 +661,7 @@ function sanitizeSafeUrlField(value: unknown): string {
 
 function sanitizeSocialRecord(input: unknown): Record<string, any> {
   const raw = sanitizePlainRecord(input);
-  const urlKeys = ['facebookUrl', 'instagramUrl', 'tiktokUrl', 'youtubeUrl', 'twitterUrl', 'telegramUrl'];
+  const urlKeys = ['facebookUrl', 'instagramUrl', 'tiktokUrl', 'youtubeUrl', 'twitterUrl', 'telegramUrl', 'spotifyUrl'];
   for (const k of urlKeys) {
     if (k in raw) {
       raw[k] = sanitizeSafeUrlField(raw[k]);

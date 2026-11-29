@@ -20,11 +20,15 @@ import {
   Moon,
   ArrowRightLeft,
   ShieldAlert,
+  Link2,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import {
   SiteContentConfig,
   SocialVisibilityConfig,
   SiteFlagsConfig,
+  CustomSocialLink,
   fetchSiteContent,
   updateSiteContent,
   resetSiteContent,
@@ -124,8 +128,8 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
       const updated = await bulkToggleAllSocialVisibility(visible, adminEmail);
       setFormData(updated);
       const msg = visible
-        ? 'Single Action Applied: Enabled visibility for all 6 social media platforms!'
-        : 'Single Action Applied: Disabled visibility for all social media platforms!';
+        ? 'Single Action Applied: Enabled visibility for all social media platforms & custom links!'
+        : 'Single Action Applied: Disabled visibility for all social media platforms & custom links!';
       setSaveSuccess(msg);
       if (onSavedNotification) onSavedNotification(msg);
       setTimeout(() => setSaveSuccess(null), 4000);
@@ -151,8 +155,22 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
         youtube: !currentVis.youtube,
         twitter: !currentVis.twitter,
         telegram: !currentVis.telegram,
+        spotify: !currentVis.spotify,
       };
-      const updated = await updateSiteContent({ socialVisibility: inverted }, adminEmail);
+      const invertedCustomLinks = (formData.social.customLinks || []).map((link) => ({
+        ...link,
+        visible: link.visible === false,
+      }));
+      const updated = await updateSiteContent(
+        {
+          socialVisibility: inverted,
+          social: {
+            ...formData.social,
+            customLinks: invertedCustomLinks,
+          },
+        },
+        adminEmail
+      );
       setFormData(updated);
       const msg = 'Single Action Applied: Inverted visibility states across all social links!';
       setSaveSuccess(msg);
@@ -296,9 +314,38 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
     await updateSiteContent({ socialVisibility: newVis }, adminEmail);
   };
 
+  const handleToggleCustomLinkVisibility = async (idx: number) => {
+    const currentLinks = formData.social.customLinks || [];
+    const updatedLinks = currentLinks.map((link, i) =>
+      i === idx ? { ...link, visible: link.visible === false } : link
+    );
+    const updated = await updateSiteContent(
+      {
+        social: {
+          ...formData.social,
+          customLinks: updatedLinks,
+        },
+      },
+      adminEmail
+    );
+    setFormData(updated);
+  };
+
   const vis = formData.socialVisibility || DEFAULT_SOCIAL_VISIBILITY;
   const flags = formData.flags || DEFAULT_SITE_FLAGS;
-  const activeSocialCount = [vis.facebook, vis.instagram, vis.tiktok, vis.youtube, vis.twitter, vis.telegram].filter(Boolean).length;
+  const customLinks = formData.social.customLinks || [];
+  const activeBuiltInCount = [
+    vis.facebook,
+    vis.instagram,
+    vis.tiktok,
+    vis.youtube,
+    vis.twitter,
+    vis.telegram,
+    vis.spotify,
+  ].filter(Boolean).length;
+  const activeCustomCount = customLinks.filter((l) => l.visible !== false && Boolean(l.url)).length;
+  const activeSocialCount = activeBuiltInCount + activeCustomCount;
+  const totalSocialCount = 7 + customLinks.length;
   const activeFlagCount = [flags.announcementBar, flags.dailyAffirmation, flags.socialSection, flags.offlineDownloadsEnabled, flags.communityFeaturesEnabled].filter(Boolean).length;
 
   if (loading) {
@@ -487,7 +534,7 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
                   <Zap className="w-4 h-4 text-amber-400" />
                   <span>Bulk Social Link Visibility Controller</span>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                    {activeSocialCount} / 6 Visible
+                    {activeSocialCount} / {totalSocialCount} Visible
                   </span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
@@ -502,7 +549,7 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
                   onClick={() => handleBulkToggleSocials(true)}
                   disabled={saving}
                   className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 transition-all flex items-center gap-1.5 active:scale-95 cursor-pointer"
-                  title="Enable visibility for Facebook, Instagram, TikTok, YouTube, Twitter & Telegram in a single action"
+                  title="Enable visibility for Facebook, Instagram, TikTok, YouTube, Twitter, Telegram, Spotify & custom links in a single action"
                 >
                   <Eye className="w-3.5 h-3.5" />
                   <span>Show All (1-Action)</span>
@@ -532,7 +579,7 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
               </div>
             </div>
 
-            {/* Grid of All 6 Platforms with Fast Toggles */}
+            {/* Grid of All 7 Built-in Platforms + Custom Links with Fast Toggles */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
               {[
                 { key: 'facebook' as const, name: 'Facebook', url: formData.social.facebookUrl, color: 'text-sky-400' },
@@ -541,6 +588,7 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
                 { key: 'youtube' as const, name: 'YouTube', url: formData.social.youtubeUrl, color: 'text-red-400' },
                 { key: 'twitter' as const, name: 'X / Twitter', url: formData.social.twitterUrl, color: 'text-indigo-400' },
                 { key: 'telegram' as const, name: 'Telegram', url: formData.social.telegramUrl, color: 'text-sky-300' },
+                { key: 'spotify' as const, name: 'Spotify', url: formData.social.spotifyUrl, color: 'text-emerald-400' },
               ].map((p) => {
                 const isVisible = vis[p.key] ?? false;
                 return (
@@ -555,13 +603,7 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div className="shrink-0">
-                        {p.key !== 'telegram' ? (
-                          <SacredSocialIcon platform={p.key} href={p.url} size={28} />
-                        ) : (
-                          <div className="w-7 h-7 rounded-full bg-sky-500/20 border border-sky-400/30 flex items-center justify-center text-sky-400 text-xs font-bold">
-                            TG
-                          </div>
-                        )}
+                        <SacredSocialIcon platform={p.key} href={p.url} size={28} />
                       </div>
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
@@ -578,6 +620,57 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
                         </div>
                         <div className="text-[10px] text-slate-500 truncate font-mono">
                           {p.url || 'No URL configured'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="shrink-0">
+                      <div
+                        className={`w-9 h-5 rounded-full transition-colors relative ${
+                          isVisible ? 'bg-emerald-500' : 'bg-slate-800'
+                        }`}
+                      >
+                        <div
+                          className={`w-4 h-4 rounded-full bg-white transition-transform absolute top-0.5 ${
+                            isVisible ? 'left-4.5 translate-x-0' : 'left-0.5'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {customLinks.map((link, idx) => {
+                const isVisible = link.visible !== false;
+                return (
+                  <div
+                    key={link.id || idx}
+                    onClick={() => handleToggleCustomLinkVisibility(idx)}
+                    className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                      isVisible
+                        ? 'bg-slate-950/80 border-purple-500/40 hover:border-purple-400/70 shadow-sm'
+                        : 'bg-slate-950/40 border-slate-850 opacity-60 hover:opacity-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="shrink-0">
+                        <SacredSocialIcon platform="custom" href={link.url} size={28} label={link.label} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                          <span className="truncate">{link.label || 'Custom Link'}</span>
+                          <span
+                            className={`text-[9px] px-1.5 py-0.2 rounded font-mono ${
+                              isVisible
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {isVisible ? 'Visible' : 'Hidden'}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 truncate font-mono">
+                          {link.url || 'No URL configured'}
                         </div>
                       </div>
                     </div>
@@ -769,7 +862,7 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
               </span>
               <div className="flex items-center gap-2">
                 <span className="text-[11px] text-amber-400 font-mono">
-                  {activeSocialCount} / 6 Active
+                  {activeSocialCount} / {totalSocialCount} Active
                 </span>
                 <span className="text-[11px] text-sky-400 font-mono">Sacred Lotus Styling</span>
               </div>
@@ -780,9 +873,10 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
                 {vis.facebook && <SacredSocialIcon platform="facebook" href={formData.social.facebookUrl} size={42} />}
                 {vis.instagram && <SacredSocialIcon platform="instagram" href={formData.social.instagramUrl} size={42} />}
                 {vis.tiktok && <SacredSocialIcon platform="tiktok" href={formData.social.tiktokUrl} size={42} />}
-                {vis.youtube && <SacredSocialIcon platform="youtube" href={formData.social.youtubeUrl} size={42} />}
-                {vis.twitter && <SacredSocialIcon platform="twitter" href={formData.social.twitterUrl} size={42} />}
-                {vis.telegram && <SacredSocialIcon platform="telegram" href={formData.social.telegramUrl} size={42} />}
+                {vis.youtube && formData.social.youtubeUrl && <SacredSocialIcon platform="youtube" href={formData.social.youtubeUrl} size={42} />}
+                {vis.twitter && formData.social.twitterUrl && <SacredSocialIcon platform="twitter" href={formData.social.twitterUrl} size={42} />}
+                {vis.telegram && formData.social.telegramUrl && <SacredSocialIcon platform="telegram" href={formData.social.telegramUrl} size={42} />}
+                {vis.spotify && formData.social.spotifyUrl && <SacredSocialIcon platform="spotify" href={formData.social.spotifyUrl} size={42} />}
                 {formData.social.customLinks?.filter((l) => l.visible !== false && l.url).map((link) => (
                   <SacredSocialIcon key={link.id} platform="custom" href={link.url} size={42} label={link.label} />
                 ))}
@@ -1051,6 +1145,180 @@ export const SiteContentCustomizer: React.FC<SiteContentCustomizerProps> = ({
               />
               <p className="text-[10px] text-slate-400">Direct link to your private or broadcast group.</p>
             </div>
+
+            {/* Spotify Channel / Artist */}
+            <div className={`p-4 rounded-2xl border transition-all space-y-2.5 md:col-span-2 ${
+              vis.spotify ? 'bg-slate-900/80 border-emerald-500/40' : 'bg-slate-950/60 border-slate-850 opacity-75'
+            }`}>
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5">
+                  <span>Spotify Artist / Sanctuary Channel</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <label className="flex items-center gap-1.5 cursor-pointer text-xs select-none bg-slate-950/80 px-2 py-0.5 rounded-lg border border-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(vis.spotify)}
+                      onChange={(e) => updateSocialVisibility('spotify', e.target.checked)}
+                      className="w-3.5 h-3.5 rounded text-emerald-500 bg-slate-900 border-slate-700 cursor-pointer accent-emerald-400"
+                    />
+                    <span className={`text-[10px] font-semibold ${vis.spotify ? 'text-emerald-300' : 'text-slate-500'}`}>
+                      {vis.spotify ? 'Visible' : 'Hidden'}
+                    </span>
+                  </label>
+                  {formData.social.spotifyUrl && (
+                    <a
+                      href={formData.social.spotifyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11px] text-emerald-400 hover:text-emerald-300 flex items-center gap-1"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+              <input
+                type="url"
+                value={formData.social.spotifyUrl || ''}
+                onChange={(e) => updateSocial('spotifyUrl', e.target.value)}
+                placeholder="https://open.spotify.com/artist/aura432hz"
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700/80 text-xs text-slate-200 focus:outline-none focus:border-emerald-400 transition-colors font-mono"
+              />
+              <p className="text-[10px] text-slate-400">Displays the Sacred Lotus Spotify icon in the social media bar. Clear URL or uncheck Visible to hide.</p>
+            </div>
+          </div>
+
+          {/* Custom Sanctuary Channels & Links Editor */}
+          <div className="p-4 rounded-2xl bg-slate-900/80 border border-purple-500/30 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Link2 className="w-4 h-4 text-purple-400" />
+                <span className="text-xs font-semibold text-purple-200">
+                  Custom Sanctuary Channels &amp; Links
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const newLinks: CustomSocialLink[] = [
+                    ...(formData.social.customLinks || []),
+                    {
+                      id: 'custom_' + Date.now(),
+                      label: '',
+                      url: '',
+                      visible: true,
+                    },
+                  ];
+                  setFormData((prev) => ({
+                    ...prev,
+                    social: {
+                      ...prev.social,
+                      customLinks: newLinks,
+                    },
+                  }));
+                }}
+                className="px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border border-purple-500/40 transition-all inline-flex items-center gap-1.5 cursor-pointer active:scale-95 self-start sm:self-auto"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Custom Link</span>
+              </button>
+            </div>
+
+            {(!formData.social.customLinks || formData.social.customLinks.length === 0) ? (
+              <p className="text-[11px] text-slate-400 italic">
+                No extra custom links added. Click &ldquo;Add Custom Link&rdquo; to add SoundCloud, Apple Music, Bandcamp, or any custom URL.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {formData.social.customLinks.map((link, idx) => (
+                  <div
+                    key={link.id || idx}
+                    className={`p-3 rounded-xl border space-y-2 transition-all ${
+                      link.visible !== false
+                        ? 'bg-slate-950/80 border-purple-500/40'
+                        : 'bg-slate-950/40 border-slate-800 opacity-75'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <input
+                        type="text"
+                        value={link.label}
+                        onChange={(e) => {
+                          const updated = [...(formData.social.customLinks || [])];
+                          updated[idx] = { ...updated[idx], label: e.target.value };
+                          setFormData((prev) => ({
+                            ...prev,
+                            social: { ...prev.social, customLinks: updated },
+                          }));
+                        }}
+                        placeholder="Channel Name (e.g. SoundCloud, Apple Music)"
+                        className="flex-1 min-w-0 bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-purple-400 font-medium"
+                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <label className="flex items-center gap-1 cursor-pointer text-xs select-none bg-slate-900 px-2 py-0.5 rounded-lg border border-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={link.visible !== false}
+                            onChange={(e) => {
+                              const updated = [...(formData.social.customLinks || [])];
+                              updated[idx] = { ...updated[idx], visible: e.target.checked };
+                              setFormData((prev) => ({
+                                ...prev,
+                                social: { ...prev.social, customLinks: updated },
+                              }));
+                            }}
+                            className="w-3.5 h-3.5 rounded text-purple-500 bg-slate-900 border-slate-700 cursor-pointer accent-purple-400"
+                          />
+                          <span className={`text-[10px] font-semibold ${link.visible !== false ? 'text-purple-300' : 'text-slate-500'}`}>
+                            {link.visible !== false ? 'Visible' : 'Hidden'}
+                          </span>
+                        </label>
+                        {link.url && (
+                          <a
+                            href={link.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1 text-purple-400 hover:text-purple-300"
+                            title="Test link"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = (formData.social.customLinks || []).filter((_, i) => i !== idx);
+                            setFormData((prev) => ({
+                              ...prev,
+                              social: { ...prev.social, customLinks: updated },
+                            }));
+                          }}
+                          className="p-1 text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
+                          title="Remove custom link"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="url"
+                      value={link.url}
+                      onChange={(e) => {
+                        const updated = [...(formData.social.customLinks || [])];
+                        updated[idx] = { ...updated[idx], url: e.target.value };
+                        setFormData((prev) => ({
+                          ...prev,
+                          social: { ...prev.social, customLinks: updated },
+                        }));
+                      }}
+                      placeholder="https://..."
+                      className="w-full bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-purple-400 font-mono"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Social Headline & Footer texts */}

@@ -15,6 +15,7 @@ export interface SocialLinksConfig {
   youtubeUrl: string;
   twitterUrl: string;
   telegramUrl: string;
+  spotifyUrl: string;
   socialHeadline: string;
   socialSubtext: string;
   customLinks?: CustomSocialLink[];
@@ -27,6 +28,7 @@ export interface SocialVisibilityConfig {
   youtube: boolean;
   twitter: boolean;
   telegram: boolean;
+  spotify: boolean;
 }
 
 export interface SiteFlagsConfig {
@@ -112,6 +114,7 @@ export const DEFAULT_SOCIAL_VISIBILITY: SocialVisibilityConfig = {
   youtube: true,
   twitter: true,
   telegram: false,
+  spotify: true,
 };
 
 export const DEFAULT_SITE_FLAGS: SiteFlagsConfig = {
@@ -130,6 +133,7 @@ export const DEFAULT_SITE_CONTENT: SiteContentConfig = {
     youtubeUrl: 'https://www.youtube.com/@Aura432Hz-d1g',
     twitterUrl: 'https://x.com',
     telegramUrl: '',
+    spotifyUrl: 'https://open.spotify.com/artist/aura432hz',
     socialHeadline: 'Connect with the Global Sacred Community',
     socialSubtext: '',
     customLinks: [],
@@ -157,6 +161,45 @@ const SITE_CONTENT_STORAGE_KEY = 'aura432_site_content_v2';
 const SITE_CONTENT_EVENT = 'aura_site_content_updated';
 
 /**
+ * Migrate any legacy pre-seeded Spotify custom link (e.g. id "custom_1") into the
+ * first-class `spotifyUrl` + `socialVisibility.spotify` fields without creating duplicates.
+ */
+function normalizeLegacySpotify(
+  social: SocialLinksConfig,
+  socialVisibility: SocialVisibilityConfig,
+  hasExplicitSpotifyUrl: boolean,
+  hasExplicitSpotifyVis: boolean
+): { social: SocialLinksConfig; socialVisibility: SocialVisibilityConfig } {
+  const customLinks = Array.isArray(social.customLinks) ? social.customLinks : [];
+  const legacyIndex = customLinks.findIndex((link) => {
+    if (!link) return false;
+    const label = (link.label || '').toLowerCase();
+    const url = (link.url || '').toLowerCase();
+    const isSpotify = label.includes('spotify') || url.includes('spotify.com');
+    if (!isSpotify) return false;
+    return link.id === 'custom_1' || !hasExplicitSpotifyUrl;
+  });
+
+  if (legacyIndex === -1) {
+    return { social, socialVisibility };
+  }
+
+  const legacy = customLinks[legacyIndex];
+  const remainingCustomLinks = customLinks.filter((_, i) => i !== legacyIndex);
+  return {
+    social: {
+      ...social,
+      spotifyUrl: hasExplicitSpotifyUrl ? social.spotifyUrl : (legacy.url || social.spotifyUrl || ''),
+      customLinks: remainingCustomLinks,
+    },
+    socialVisibility: {
+      ...socialVisibility,
+      spotify: hasExplicitSpotifyVis ? socialVisibility.spotify : legacy.visible !== false,
+    },
+  };
+}
+
+/**
  * Synchronous local retrieval for instant render without flicker.
  * Injected server state (persisted by admin in site_content.json) is authoritative over visitor cache.
  */
@@ -174,23 +217,37 @@ export function getLocalSiteContent(): SiteContentConfig {
 
     const injected = typeof window !== 'undefined' ? (window as any).__AURA_INITIAL_SITE_CONTENT__ : null;
 
+    const hasExplicitSpotifyUrl =
+      injected?.social?.spotifyUrl !== undefined || localParsed?.social?.spotifyUrl !== undefined;
+    const hasExplicitSpotifyVis =
+      injected?.socialVisibility?.spotify !== undefined || localParsed?.socialVisibility?.spotify !== undefined;
+
+    const rawSocial: SocialLinksConfig = {
+      ...DEFAULT_SITE_CONTENT.social,
+      ...(localParsed?.social || {}),
+      ...(injected?.social || {}),
+      customLinks: injected?.social?.customLinks ?? localParsed?.social?.customLinks ?? [],
+    };
+    const rawVisibility: SocialVisibilityConfig = {
+      ...DEFAULT_SOCIAL_VISIBILITY,
+      ...(localParsed?.socialVisibility || {}),
+      ...(injected?.socialVisibility || {}),
+    };
+    const normalized = normalizeLegacySpotify(
+      rawSocial,
+      rawVisibility,
+      hasExplicitSpotifyUrl,
+      hasExplicitSpotifyVis
+    );
+
     // Merge order: 1. Default fallback -> 2. LocalStorage cache -> 3. Injected server state (Admin authoritative)
     // Server-persisted admin settings ALWAYS take precedence over client-side visitor cache
     const merged: SiteContentConfig = {
       ...DEFAULT_SITE_CONTENT,
       ...(localParsed || {}),
       ...(injected || {}),
-      social: {
-        ...DEFAULT_SITE_CONTENT.social,
-        ...(localParsed?.social || {}),
-        ...(injected?.social || {}),
-        customLinks: injected?.social?.customLinks ?? localParsed?.social?.customLinks ?? [],
-      },
-      socialVisibility: {
-        ...DEFAULT_SOCIAL_VISIBILITY,
-        ...(localParsed?.socialVisibility || {}),
-        ...(injected?.socialVisibility || {}),
-      },
+      social: normalized.social,
+      socialVisibility: normalized.socialVisibility,
       flags: {
         ...DEFAULT_SITE_FLAGS,
         ...(localParsed?.flags || {}),
@@ -249,18 +306,29 @@ export async function fetchSiteContent(): Promise<SiteContentConfig> {
   };
 
   if (Object.keys(remote).length > 0) {
+    const hasExplicitSpotifyUrl = remote.social?.spotifyUrl !== undefined;
+    const hasExplicitSpotifyVis = remote.socialVisibility?.spotify !== undefined;
+    const rawSocial: SocialLinksConfig = {
+      ...DEFAULT_SITE_CONTENT.social,
+      ...(remote.social || {}),
+      customLinks: remote.social?.customLinks ?? local.social?.customLinks ?? [],
+    };
+    const rawVisibility: SocialVisibilityConfig = {
+      ...DEFAULT_SOCIAL_VISIBILITY,
+      ...(remote.socialVisibility || {}),
+    };
+    const normalized = normalizeLegacySpotify(
+      rawSocial,
+      rawVisibility,
+      hasExplicitSpotifyUrl,
+      hasExplicitSpotifyVis
+    );
+
     const merged: SiteContentConfig = {
       ...DEFAULT_SITE_CONTENT,
       ...remote,
-      social: {
-        ...DEFAULT_SITE_CONTENT.social,
-        ...(remote.social || {}),
-        customLinks: remote.social?.customLinks ?? local.social?.customLinks ?? [],
-      },
-      socialVisibility: {
-        ...DEFAULT_SOCIAL_VISIBILITY,
-        ...(remote.socialVisibility || {}),
-      },
+      social: normalized.social,
+      socialVisibility: normalized.socialVisibility,
       flags: {
         ...DEFAULT_SITE_FLAGS,
         ...(remote.flags || {}),
@@ -394,6 +462,7 @@ export async function bulkToggleAllSocialVisibility(
   visible: boolean,
   adminEmail: string = 'sanctuary-admin'
 ): Promise<SiteContentConfig> {
+  const current = getLocalSiteContent();
   const newVisibility: SocialVisibilityConfig = {
     facebook: visible,
     instagram: visible,
@@ -401,8 +470,22 @@ export async function bulkToggleAllSocialVisibility(
     youtube: visible,
     twitter: visible,
     telegram: visible,
+    spotify: visible,
   };
-  return updateSiteContent({ socialVisibility: newVisibility }, adminEmail);
+  const updatedCustomLinks = (current.social?.customLinks || []).map((link) => ({
+    ...link,
+    visible,
+  }));
+  return updateSiteContent(
+    {
+      socialVisibility: newVisibility,
+      social: {
+        ...current.social,
+        customLinks: updatedCustomLinks,
+      },
+    },
+    adminEmail
+  );
 }
 
 /**
