@@ -59,6 +59,15 @@ export interface FetchedProductData {
   wasFallback?: boolean;
 }
 
+export interface ArticleVerifiedFields {
+  title: boolean;
+  authors: boolean;
+  journal: boolean;
+  publishedDate: boolean;
+  doi: boolean;
+  abstract: boolean;
+}
+
 export interface FetchedArticleData {
   url: string;
   title: string;
@@ -66,6 +75,7 @@ export interface FetchedArticleData {
   category: 'science' | 'brainwaves' | 'solfeggio' | 'sleep' | 'protocols' | 'audio';
   publishedDate: string;
   readTimeMinutes: number;
+  authors?: string[];
   author: {
     name: string;
     role: string;
@@ -90,6 +100,10 @@ export interface FetchedArticleData {
     quote?: string;
   }[];
   heroImage?: string;
+  verifiedFields?: ArticleVerifiedFields;
+  isNonArticlePage?: boolean;
+  articleWarning?: string;
+  fetchNotice?: string;
   wasFallback?: boolean;
 }
 
@@ -137,9 +151,10 @@ function resolveImageUrl(imgUrl: string, baseOrigin: string): string | null {
 // Extract tag content by regex
 function extractMeta(html: string, propertyOrName: string): string | null {
   if (!html) return null;
+  const escaped = propertyOrName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const patterns = [
-    new RegExp(`<meta[^>]+(?:property|name)=["']${propertyOrName}["'][^>]+content=["']([^"']+)["']`, 'i'),
-    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${propertyOrName}["']`, 'i'),
+    new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']+)["']`, 'i'),
+    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${escaped}["']`, 'i'),
   ];
   for (const p of patterns) {
     const match = html.match(p);
@@ -148,6 +163,28 @@ function extractMeta(html: string, propertyOrName: string): string | null {
     }
   }
   return null;
+}
+
+// Extract ALL matching meta tag contents (e.g. multiple citation_author / dc.creator tags)
+function extractAllMeta(html: string, propertyOrName: string): string[] {
+  if (!html) return [];
+  const escaped = propertyOrName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const results: string[] = [];
+  const seen = new Set<string>();
+  const patterns = [
+    new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']+)["']`, 'gi'),
+    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${escaped}["']`, 'gi'),
+  ];
+  for (const p of patterns) {
+    for (const match of html.matchAll(p)) {
+      const val = match[1] ? decodeHtmlEntities(match[1]).replace(/\s+/g, ' ').trim() : '';
+      if (val && !seen.has(val.toLowerCase())) {
+        seen.add(val.toLowerCase());
+        results.push(val);
+      }
+    }
+  }
+  return results;
 }
 
 // Extract JSON-LD scripts
@@ -173,18 +210,179 @@ function extractJsonLd(html: string): any[] {
   return results;
 }
 
-// Determine store/partner by hostname
-function detectPartner(hostname: string): string {
-  const host = hostname.toLowerCase();
+const MULTI_PART_PUBLIC_SUFFIXES = new Set([
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'com.au',
+  'net.au',
+  'org.au',
+  'co.nz',
+  'co.in',
+  'com.br',
+  'co.jp',
+  'co.za',
+  'com.mx',
+  'com.sg',
+  'com.hk',
+  'co.il',
+  'com.tr',
+  'com.tw',
+  'co.kr',
+  'com.ar',
+  'co.id',
+  'com.my',
+  'com.ph',
+  'com.vn',
+]);
+
+const GENERIC_SUBDOMAINS = new Set([
+  'www',
+  'shop',
+  'store',
+  'm',
+  'mobile',
+  'us',
+  'uk',
+  'eu',
+  'en',
+  'de',
+  'fr',
+  'es',
+  'it',
+  'ca',
+  'au',
+  'intl',
+  'global',
+  'buy',
+  'checkout',
+]);
+
+function formatBrandFromHostname(hostname: string): string {
+  const cleanHost = String(hostname || '')
+    .toLowerCase()
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
+  if (!cleanHost) return '';
+
+  const parts = cleanHost.split('.').filter(Boolean);
+  if (parts.length === 0) return '';
+
+  // Remove trailing TLD (including common 2-part public suffixes like co.uk / com.au)
+  let trimmed = [...parts];
+  if (trimmed.length >= 3) {
+    const lastTwo = `${trimmed[trimmed.length - 2]}.${trimmed[trimmed.length - 1]}`;
+    if (MULTI_PART_PUBLIC_SUFFIXES.has(lastTwo)) {
+      trimmed = trimmed.slice(0, -2);
+    } else {
+      trimmed = trimmed.slice(0, -1);
+    }
+  } else if (trimmed.length === 2) {
+    trimmed = trimmed.slice(0, -1);
+  }
+
+  // Strip generic storefront subdomains (www, shop, store, m, locale) if a registrable label remains
+  while (trimmed.length > 1 && GENERIC_SUBDOMAINS.has(trimmed[0])) {
+    trimmed = trimmed.slice(1);
+  }
+
+  const coreLabel = trimmed[trimmed.length - 1] || parts[0];
+  if (!coreLabel) return '';
+
+  return coreLabel
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
+
+function cleanBrandCandidate(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let text = decodeHtmlEntities(raw).replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+
+  // If the brand candidate is formatted like "Aparmita - Singing Bowls & Sound Healing", keep the concise brand segment
+  const splitMatch = text.split(/\s*(?:\||—|–| - )\s*/);
+  if (splitMatch.length > 1 && splitMatch[0].trim().length >= 2 && splitMatch[0].trim().length <= 36) {
+    text = splitMatch[0].trim();
+  }
+
+  // If it looks like a bare domain (e.g. "aparmita.com" or "www.aparmita.com"), format it cleanly
+  if (/^(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z]{2,})+$/i.test(text)) {
+    const hostOnly = text.replace(/^https?:\/\//i, '');
+    return formatBrandFromHostname(hostOnly);
+  }
+
+  if (text.length < 2 || text.length > 48) return '';
+  if (/^https?:\/\//i.test(text)) return '';
+  if (
+    /^(?:home|shop|store|online\s+store|official\s+store|my\s+store|shopify|woocommerce|default|unknown|n\/a|none|just\s+a\s+moment.*|attention\s+required.*|access\s+denied.*|robot\s+check|captcha|error|page\s+not\s+found)$/i.test(
+      text
+    )
+  ) {
+    return '';
+  }
+
+  return text;
+}
+
+// Determine store/partner brand from known marketplaces, page brand metadata, or real domain name
+function detectPartner(
+  hostname: string,
+  context?: {
+    html?: string;
+    productLd?: any;
+    shopifyProduct?: any;
+    jsonLdObjects?: any[];
+  }
+): string {
+  const host = String(hostname || '').toLowerCase();
   if (host.includes('amazon') || host.includes('amzn.')) return 'Amazon Associates';
   if (host.includes('thomann')) return 'Thomann Music';
   if (host.includes('sweetwater')) return 'Sweetwater Sound';
   if (host.includes('etsy')) return 'Etsy Artisans';
   if (host.includes('audio-technica')) return 'Audio-Technica Direct';
   if (host.includes('sennheiser')) return 'Sennheiser Pro';
-  if (host.includes('soundhealing') || host.includes('singingbowl')) return 'Sacred Bowls Partner';
   if (host.includes('meinl')) return 'Meinl Sonic Energy';
-  return 'Sanctuary Affiliate Partner';
+
+  if (context) {
+    const { html, productLd, shopifyProduct, jsonLdObjects } = context;
+
+    // 1. Open Graph site_name (authoritative store brand on Shopify, WooCommerce, custom stores)
+    if (html) {
+      const ogSiteName = cleanBrandCandidate(extractMeta(html, 'og:site_name'));
+      if (ogSiteName) return ogSiteName;
+    }
+
+    // 2. JSON-LD Product brand
+    const ldBrandRaw =
+      typeof productLd?.brand === 'string'
+        ? productLd.brand
+        : typeof productLd?.brand?.name === 'string'
+          ? productLd.brand.name
+          : '';
+    const ldBrand = cleanBrandCandidate(ldBrandRaw);
+    if (ldBrand) return ldBrand;
+
+    // 3. Shopify product vendor
+    const shopifyVendor = cleanBrandCandidate(shopifyProduct?.vendor);
+    if (shopifyVendor) return shopifyVendor;
+
+    // 4. JSON-LD Organization / WebSite name
+    if (Array.isArray(jsonLdObjects)) {
+      for (const obj of jsonLdObjects) {
+        const types = getJsonLdTypes(obj);
+        if (types.includes('organization') || types.includes('website') || types.includes('store')) {
+          const orgName = cleanBrandCandidate(obj?.name);
+          if (orgName) return orgName;
+        }
+      }
+    }
+  }
+
+  // 5. Real domain name derived from hostname (e.g. "aparmita.com" -> "Aparmita")
+  return formatBrandFromHostname(hostname);
 }
 
 const MAX_FETCH_HTML_BYTES = 2 * 1024 * 1024; // 2 MB cap to prevent memory exhaustion
@@ -584,16 +782,69 @@ function isBlockedOrGenericDescription(desc: string): boolean {
   );
 }
 
-function formatPriceWithCurrency(rawAmount: string | number, rawCurrency?: string | null): string {
+const CURRENCY_SYMBOL_PREFIX_REGEX = /^(CA\$|A\$|NZ\$|US\$|HK\$|S\$|R\$|CHF|[$€£¥₹])/i;
+
+const CURRENCY_SYMBOL_MAP: Record<string, string> = {
+  USD: '$',
+  EUR: '€',
+  GBP: '£',
+  CAD: 'CA$',
+  AUD: 'A$',
+  NZD: 'NZ$',
+  JPY: '¥',
+  INR: '₹',
+  CHF: 'CHF ',
+  BRL: 'R$',
+  SGD: 'S$',
+  HKD: 'HK$',
+};
+
+function currencyCodeFromSymbol(sym: string): string | undefined {
+  const s = sym.trim().toUpperCase();
+  if (s === '$') return undefined; // Ambiguous without context (USD/CAD/AUD); preserve '$' symbol directly
+  if (s === 'US$') return 'USD';
+  if (s === 'CA$') return 'CAD';
+  if (s === 'A$') return 'AUD';
+  if (s === 'NZ$') return 'NZD';
+  if (s === 'HK$') return 'HKD';
+  if (s === 'S$') return 'SGD';
+  if (s === 'R$') return 'BRL';
+  if (s === '€') return 'EUR';
+  if (s === '£') return 'GBP';
+  if (s === '¥') return 'JPY';
+  if (s === '₹') return 'INR';
+  if (s === 'CHF') return 'CHF';
+  return undefined;
+}
+
+function parseNumericPrice(rawAmount: string | number): { num: number; detectedSymbol: string; detectedIso?: string } | null {
   const str = String(rawAmount ?? '').trim();
-  if (!str) return '';
+  if (!str) return null;
 
-  // Normalize European decimal commas (e.g. "89,90" -> "89.90") vs thousands commas ("1,299.99")
   let normalized = str.replace(/\s+/g, '');
-  const detectedSymbolMatch = normalized.match(/^([$€£¥]|CA\$|A\$|US\$)/i);
-  const detectedSymbol = detectedSymbolMatch ? detectedSymbolMatch[1] : '';
-  normalized = normalized.replace(/^([$€£¥]|CA\$|A\$|US\$)/i, '');
+  let detectedSymbol = '';
+  let detectedIso: string | undefined;
 
+  const isoLeadMatch = normalized.match(/^([A-Z]{3})(?=\d)/);
+  if (isoLeadMatch) {
+    detectedIso = isoLeadMatch[1];
+    normalized = normalized.slice(3);
+  } else {
+    const symMatch = normalized.match(CURRENCY_SYMBOL_PREFIX_REGEX);
+    if (symMatch) {
+      detectedSymbol = symMatch[1];
+      normalized = normalized.slice(detectedSymbol.length);
+    }
+  }
+
+  // Strip trailing currency symbols (e.g. "89,90€" or "120kr")
+  const trailingSymMatch = normalized.match(/([$€£¥₹])$/);
+  if (trailingSymMatch) {
+    if (!detectedSymbol) detectedSymbol = trailingSymMatch[1];
+    normalized = normalized.slice(0, -1);
+  }
+
+  // Normalize European decimal commas (e.g. "89,90" -> "89.90", "1.299,99" -> "1299.99") vs thousands commas ("1,299.99")
   if (/^\d{1,3}(?:\.\d{3})*,\d{2}$/.test(normalized)) {
     normalized = normalized.replace(/\./g, '').replace(',', '.');
   } else if (/^\d+,\d{2}$/.test(normalized)) {
@@ -603,47 +854,243 @@ function formatPriceWithCurrency(rawAmount: string | number, rawCurrency?: strin
   }
 
   const num = parseFloat(normalized);
-  if (!Number.isFinite(num) || num <= 0 || num > 1000000) return '';
+  if (!Number.isFinite(num) || num <= 0 || num > 1000000) return null;
+  return { num, detectedSymbol, detectedIso };
+}
 
-  const currency = (rawCurrency || '').trim().toUpperCase();
-  const symbolMap: Record<string, string> = {
-    USD: '$',
-    EUR: '€',
-    GBP: '£',
-    CAD: 'CA$',
-    AUD: 'A$',
-    JPY: '¥',
-    CHF: 'CHF ',
-  };
-  const prefix =
-    symbolMap[currency] ||
-    (currency && /^[A-Z]{3}$/.test(currency) ? `${currency} ` : detectedSymbol || '$');
+function formatPriceWithCurrency(rawAmount: string | number, rawCurrency?: string | null): string {
+  const parsed = parseNumericPrice(rawAmount);
+  if (!parsed) return '';
 
-  if (currency === 'JPY' || detectedSymbol === '¥') {
+  const { num, detectedSymbol, detectedIso } = parsed;
+  const explicitFromAmount = detectedIso || currencyCodeFromSymbol(detectedSymbol);
+  const currency = (explicitFromAmount || rawCurrency || '')
+    .trim()
+    .toUpperCase();
+
+  let prefix = '';
+  if (currency && CURRENCY_SYMBOL_MAP[currency]) {
+    prefix = CURRENCY_SYMBOL_MAP[currency];
+  } else if (currency && /^[A-Z]{3}$/.test(currency)) {
+    prefix = `${currency} `;
+  } else if (detectedSymbol) {
+    prefix = detectedSymbol.toUpperCase() === 'CHF' ? 'CHF ' : detectedSymbol;
+  }
+
+  if (currency === 'JPY' || currency === 'KRW' || detectedSymbol === '¥') {
     return `${prefix}${Math.round(num).toLocaleString('en-US')}`;
   }
   return `${prefix}${num.toFixed(2)}`;
 }
 
-function extractOfferPrice(offers: any): { amount: string | number; currency?: string } | null {
-  if (!offers) return null;
-  const list = Array.isArray(offers) ? offers : [offers];
-  for (const offer of list) {
-    if (!offer || typeof offer !== 'object') continue;
-    const currency = offer.priceCurrency || offer.priceSpecification?.priceCurrency;
-    const candidate =
-      offer.price ??
-      offer.lowPrice ??
-      offer.priceSpecification?.price ??
-      offer.priceSpecification?.minPrice;
-    if (candidate !== undefined && candidate !== null && String(candidate).trim() !== '') {
-      return { amount: candidate, currency };
-    }
-    if (offer.offers) {
-      const nested = extractOfferPrice(offer.offers);
-      if (nested) return nested;
+function detectPageCurrency(html: string): string | undefined {
+  if (!html) return undefined;
+  const fromMeta =
+    extractMeta(html, 'product:price:currency') ||
+    extractMeta(html, 'og:price:currency') ||
+    extractMicrodataContent(html, 'priceCurrency');
+  if (fromMeta && /^[A-Za-z]{3}$/.test(fromMeta.trim())) {
+    return fromMeta.trim().toUpperCase();
+  }
+
+  // Shopify storefront currency JSON (strictly reads active storefront currency without converting)
+  const shopifyCurrencyPatterns = [
+    /Shopify\.currency\s*=\s*\{[^}]{0,200}["']active["']\s*:\s*["']([A-Z]{3})["']/i,
+    /["']currency["']\s*:\s*["']([A-Z]{3})["']/i,
+    /data-shop-currency=["']([A-Z]{3})["']/i,
+  ];
+  for (const rx of shopifyCurrencyPatterns) {
+    const m = html.match(rx);
+    if (m?.[1] && /^[A-Z]{3}$/.test(m[1].toUpperCase())) {
+      return m[1].toUpperCase();
     }
   }
+  return undefined;
+}
+
+interface ExtractedOfferPriceSummary {
+  minAmount: string | number;
+  minNum: number;
+  maxNum: number;
+  currency?: string;
+  isRange: boolean;
+}
+
+function collectOfferPrices(
+  offers: any,
+  entries: Array<{ amount: string | number; num: number; currency?: string }>,
+  state: { isRange: boolean }
+): void {
+  if (!offers) return;
+  const list = Array.isArray(offers) ? offers : [offers];
+
+  for (const offer of list) {
+    if (!offer || typeof offer !== 'object') continue;
+    const types = getJsonLdTypes(offer);
+    const currency =
+      offer.priceCurrency ||
+      offer.priceSpecification?.priceCurrency ||
+      (Array.isArray(offer.priceSpecification) ? offer.priceSpecification[0]?.priceCurrency : undefined);
+
+    const lowRaw = offer.lowPrice ?? offer.priceSpecification?.minPrice;
+    const highRaw = offer.highPrice ?? offer.priceSpecification?.maxPrice;
+    const lowParsed = lowRaw !== undefined && lowRaw !== null ? parseNumericPrice(lowRaw) : null;
+    const highParsed = highRaw !== undefined && highRaw !== null ? parseNumericPrice(highRaw) : null;
+
+    if (lowParsed) {
+      entries.push({ amount: lowRaw, num: lowParsed.num, currency });
+      if (highParsed && highParsed.num > lowParsed.num) {
+        entries.push({ amount: highRaw, num: highParsed.num, currency });
+        state.isRange = true;
+      } else if (types.includes('aggregateoffer')) {
+        const offerCount = parseInt(String(offer.offerCount ?? ''), 10);
+        if (Number.isFinite(offerCount) && offerCount > 1) {
+          state.isRange = true;
+        }
+      }
+    }
+
+    const singleRaw =
+      offer.price ??
+      offer.priceSpecification?.price ??
+      (Array.isArray(offer.priceSpecification) ? offer.priceSpecification[0]?.price : undefined);
+    if (singleRaw !== undefined && singleRaw !== null && String(singleRaw).trim() !== '') {
+      const singleParsed = parseNumericPrice(singleRaw);
+      if (singleParsed) {
+        entries.push({ amount: singleRaw, num: singleParsed.num, currency });
+      }
+    }
+
+    if (offer.offers) {
+      collectOfferPrices(offer.offers, entries, state);
+    }
+  }
+}
+
+function extractOfferPriceSummary(
+  productLd: any,
+  jsonLdObjects: any[]
+): ExtractedOfferPriceSummary | null {
+  const entries: Array<{ amount: string | number; num: number; currency?: string }> = [];
+  const state = { isRange: false };
+
+  const productCandidates: any[] = [];
+  if (productLd) productCandidates.push(productLd);
+  for (const obj of jsonLdObjects) {
+    if (obj === productLd) continue;
+    const types = getJsonLdTypes(obj);
+    if (types.includes('product') || types.includes('productgroup')) {
+      productCandidates.push(obj);
+    }
+  }
+
+  for (const prod of productCandidates) {
+    if (prod?.offers) {
+      collectOfferPrices(prod.offers, entries, state);
+    }
+    if (Array.isArray(prod?.hasVariant)) {
+      for (const variant of prod.hasVariant) {
+        if (variant?.offers) {
+          collectOfferPrices(variant.offers, entries, state);
+        }
+      }
+    }
+  }
+
+  if (entries.length === 0) return null;
+
+  // Keep prices in the primary currency so we never mix currencies across offers
+  const primaryCurrency = entries.find((e) => e.currency)?.currency;
+  const scoped = primaryCurrency
+    ? entries.filter((e) => !e.currency || e.currency.toUpperCase() === primaryCurrency.toUpperCase())
+    : entries;
+
+  let minEntry = scoped[0];
+  let maxEntry = scoped[0];
+  for (const e of scoped) {
+    if (e.num < minEntry.num) minEntry = e;
+    if (e.num > maxEntry.num) maxEntry = e;
+  }
+
+  const hasMultipleDistinctPrices = maxEntry.num > minEntry.num + 0.001;
+  return {
+    minAmount: minEntry.amount,
+    minNum: minEntry.num,
+    maxNum: maxEntry.num,
+    currency: minEntry.currency || primaryCurrency,
+    isRange: state.isRange || hasMultipleDistinctPrices,
+  };
+}
+
+function extractVisiblePriceRange(
+  html: string,
+  visibleText: string,
+  pageCurrency?: string
+): { formattedMin: string; minNum: number; isRange: boolean } | null {
+  // 1. WooCommerce / structured price range element (excluding <del> strike-through sale prices)
+  if (html) {
+    const wooPriceBlock = html.match(
+      /<(?:p|div|span)[^>]+class=["'][^"']*\bprice\b[^"']*["'][^>]*>([\s\S]{0,600}?)<\/(?:p|div|span)>/i
+    );
+    if (wooPriceBlock?.[1] && !/<del\b/i.test(wooPriceBlock[1])) {
+      const blockText = stripHtmlToVisibleText(wooPriceBlock[1]);
+      const blockRange = blockText.match(
+        /(CA\$|A\$|NZ\$|US\$|HK\$|S\$|R\$|CHF\s*|[$€£¥₹])\s*(\d{1,5}(?:[.,]\d{3})*(?:[.,]\d{2})?)\s*(?:[-–—]|to)\s*(?:CA\$|A\$|NZ\$|US\$|HK\$|S\$|R\$|CHF\s*|[$€£¥₹])?\s*(\d{1,5}(?:[.,]\d{3})*(?:[.,]\d{2})?)/i
+      );
+      if (blockRange) {
+        const lowStr = `${blockRange[1]}${blockRange[2]}`;
+        const highStr = `${blockRange[1]}${blockRange[3]}`;
+        const lowP = parseNumericPrice(lowStr);
+        const highP = parseNumericPrice(highStr);
+        if (lowP && highP && highP.num > lowP.num && highP.num <= lowP.num * 50) {
+          const formatted = formatPriceWithCurrency(lowStr, pageCurrency);
+          if (formatted) return { formattedMin: formatted, minNum: lowP.num, isRange: true };
+        }
+      }
+      const blockFrom = blockText.match(
+        /\b(?:starting\s+(?:from|at)|from)\s+(CA\$|A\$|NZ\$|US\$|HK\$|S\$|R\$|CHF\s*|[$€£¥₹])\s*(\d{1,5}(?:[.,]\d{3})*(?:[.,]\d{2})?)/i
+      );
+      if (blockFrom) {
+        const lowStr = `${blockFrom[1]}${blockFrom[2]}`;
+        const lowP = parseNumericPrice(lowStr);
+        const formatted = formatPriceWithCurrency(lowStr, pageCurrency);
+        if (lowP && formatted) return { formattedMin: formatted, minNum: lowP.num, isRange: true };
+      }
+    }
+  }
+
+  // 2. Visible page text explicit range ("$49.00 – $129.00" or "From $49.00" / "Starting from $49.00")
+  if (visibleText) {
+    const rangeMatch = visibleText.match(
+      /(CA\$|A\$|NZ\$|US\$|HK\$|S\$|R\$|CHF\s*|[$€£¥₹])\s*(\d{1,5}(?:[.,]\d{3})*(?:[.,]\d{2})?)\s*(?:[-–—]|to)\s*(?:CA\$|A\$|NZ\$|US\$|HK\$|S\$|R\$|CHF\s*|[$€£¥₹])\s*(\d{1,5}(?:[.,]\d{3})*(?:[.,]\d{2})?)/i
+    );
+    if (rangeMatch) {
+      const lowStr = `${rangeMatch[1]}${rangeMatch[2]}`;
+      const highStr = `${rangeMatch[1]}${rangeMatch[3]}`;
+      const lowP = parseNumericPrice(lowStr);
+      const highP = parseNumericPrice(highStr);
+      if (lowP && highP && highP.num > lowP.num && highP.num <= lowP.num * 50) {
+        const formatted = formatPriceWithCurrency(lowStr, pageCurrency);
+        if (formatted) return { formattedMin: formatted, minNum: lowP.num, isRange: true };
+      }
+    }
+
+    const fromMatch = visibleText.match(
+      /\b(?:starting\s+(?:from|at)|from)\s+(CA\$|A\$|NZ\$|US\$|HK\$|S\$|R\$|CHF\s*|[$€£¥₹])\s*(\d{1,5}(?:[.,]\d{3})*(?:[.,]\d{2})?)/i
+    );
+    if (fromMatch) {
+      // Avoid matching shipping promos like "Free shipping from $50"
+      const matchIdx = fromMatch.index ?? 0;
+      const beforeContext = visibleText.slice(Math.max(0, matchIdx - 32), matchIdx).toLowerCase();
+      if (!/(?:shipping|delivery|orders?|spend|save|discount)/.test(beforeContext)) {
+        const lowStr = `${fromMatch[1]}${fromMatch[2]}`;
+        const lowP = parseNumericPrice(lowStr);
+        const formatted = formatPriceWithCurrency(lowStr, pageCurrency);
+        if (lowP && formatted) return { formattedMin: formatted, minNum: lowP.num, isRange: true };
+      }
+    }
+  }
+
   return null;
 }
 
@@ -661,7 +1108,7 @@ function parseStrictCount(raw: any): number | null {
   const cleaned = String(raw).replace(/[^\d]/g, '');
   if (!cleaned) return null;
   const num = parseInt(cleaned, 10);
-  if (!Number.isFinite(num) || num < 0) return null;
+  if (!Number.isFinite(num) || num <= 0) return null;
   return num;
 }
 
@@ -680,6 +1127,390 @@ function extractMicrodataContent(html: string, itemprop: string): string | null 
     }
   }
   return null;
+}
+
+function extractJsonLdAggregateRating(
+  productLd: any,
+  jsonLdObjects: any[]
+): { rating: number | null; reviewsCount: number | null } {
+  let rating: number | null = null;
+  let reviewsCount: number | null = null;
+
+  const inspectAgg = (agg: any) => {
+    if (!agg || typeof agg !== 'object') return;
+    if (Array.isArray(agg)) {
+      for (const item of agg) inspectAgg(item);
+      return;
+    }
+    const r = parseStrictRating(agg.ratingValue);
+    const c = parseStrictCount(agg.reviewCount ?? agg.ratingCount);
+    if (rating === null && r !== null) rating = r;
+    if (reviewsCount === null && c !== null) reviewsCount = c;
+  };
+
+  if (productLd?.aggregateRating) {
+    inspectAgg(productLd.aggregateRating);
+  }
+
+  for (const obj of jsonLdObjects) {
+    if (!obj || typeof obj !== 'object') continue;
+    const types = getJsonLdTypes(obj);
+    if (types.includes('aggregaterating')) {
+      inspectAgg(obj);
+    }
+    if (obj.aggregateRating) {
+      inspectAgg(obj.aggregateRating);
+    }
+    if (obj.mainEntity?.aggregateRating) {
+      inspectAgg(obj.mainEntity.aggregateRating);
+    }
+    if (rating !== null && reviewsCount !== null) break;
+  }
+
+  return { rating, reviewsCount };
+}
+
+function extractWidgetRatingAndReviews(
+  html: string,
+  visibleText: string
+): { rating: number | null; reviewsCount: number | null } {
+  let rating: number | null = null;
+  let reviewsCount: number | null = null;
+
+  if (html) {
+    // 1. Common review widget HTML attributes (Judge.me, Loox, Yotpo, Okendo, Stamped, Shopify SPR, Reviews.io, Trustpilot)
+    const widgetRatingAttrPatterns = [
+      /data-average-rating=["'](\d(?:\.\d{1,2})?)["']/i,
+      /data-rating-value=["'](\d(?:\.\d{1,2})?)["']/i,
+      /data-product-rating=["'](\d(?:\.\d{1,2})?)["']/i,
+      /data-review-average=["'](\d(?:\.\d{1,2})?)["']/i,
+      /data-average-score=["'](\d(?:\.\d{1,2})?)["']/i,
+      /(?:jdgm|loox|stamped|yotpo|spr-badge|okendo|oke-|reviews-?io)[^>]{0,260}?data-(?:rating|score)=["'](\d(?:\.\d{1,2})?)["']/i,
+      /data-(?:rating|score)=["'](\d(?:\.\d{1,2})?)["'][^>]{0,260}?(?:jdgm|loox|stamped|yotpo|spr-badge|okendo|oke-|reviews-?io)/i,
+      /class=["'][^"']*star-rating[^"']*["'][^>]*aria-label=["']Rated\s+(\d(?:\.\d{1,2})?)\s+out\s+of\s+5/i,
+    ];
+    for (const rx of widgetRatingAttrPatterns) {
+      const m = html.match(rx);
+      if (m?.[1]) {
+        const parsed = parseStrictRating(m[1]);
+        if (parsed !== null) {
+          rating = parsed;
+          break;
+        }
+      }
+    }
+
+    const widgetCountAttrPatterns = [
+      /data-number-of-reviews=["']([\d,]+)["']/i,
+      /data-reviews?-count=["']([\d,]+)["']/i,
+      /data-total-reviews=["']([\d,]+)["']/i,
+      /data-raters=["']([\d,]+)["']/i,
+      /data-rating-count=["']([\d,]+)["']/i,
+      /(?:stamped|loox|jdgm|yotpo|spr-badge|okendo|oke-)[^>]{0,260}?data-count=["']([\d,]+)["']/i,
+      /data-count=["']([\d,]+)["'][^>]{0,260}?(?:stamped|loox|jdgm|yotpo|spr-badge|okendo|oke-)/i,
+      /class=["'][^"']*woocommerce-review-link[^"']*["'][^>]*>[\s\S]{0,120}?\(?([\d,]+)\s+customer\s+reviews?/i,
+      /class=["'][^"']*spr-badge-caption[^"']*["'][^>]*>\s*([\d,]+)\s+reviews?/i,
+    ];
+    for (const rx of widgetCountAttrPatterns) {
+      const m = html.match(rx);
+      if (m?.[1]) {
+        const parsed = parseStrictCount(m[1]);
+        if (parsed !== null) {
+          reviewsCount = parsed;
+          break;
+        }
+      }
+    }
+
+    // 2. Embedded JSON payloads from review widgets (Yotpo, Okendo, Judge.me, Shopify reviews metafield)
+    if (rating === null) {
+      const embeddedRatingPatterns = [
+        /"aggregateRating"\s*:\s*\{[^}]{0,300}"ratingValue"\s*:\s*"?(\d(?:\.\d{1,2})?)"?/i,
+        /"reviewAverageValue"\s*:\s*"?(\d(?:\.\d{1,2})?)"?/i,
+        /"average_score"\s*:\s*"?(\d(?:\.\d{1,2})?)"?/i,
+        /"averageRating"\s*:\s*"?(\d(?:\.\d{1,2})?)"?/i,
+        /"value"\s*:\s*"(\d(?:\.\d{1,2})?)"\s*,\s*"scale_min"\s*:\s*"1(?:\.0)?"\s*,\s*"scale_max"\s*:\s*"5(?:\.0)?"/i,
+      ];
+      for (const rx of embeddedRatingPatterns) {
+        const m = html.match(rx);
+        if (m?.[1]) {
+          const parsed = parseStrictRating(m[1]);
+          if (parsed !== null) {
+            rating = parsed;
+            break;
+          }
+        }
+      }
+    }
+
+    if (reviewsCount === null) {
+      const embeddedCountPatterns = [
+        /"aggregateRating"\s*:\s*\{[^}]{0,300}"(?:reviewCount|ratingCount)"\s*:\s*"?([\d,]+)"?/i,
+        /"reviewAverageValue"\s*:\s*"?\d(?:\.\d{1,2})?"?[^}]{0,200}"reviewCount"\s*:\s*"?([\d,]+)"?/i,
+        /"average_score"\s*:\s*"?\d(?:\.\d{1,2})?"?[^}]{0,200}"total_reviews"\s*:\s*"?([\d,]+)"?/i,
+        /"averageRating"\s*:\s*"?\d(?:\.\d{1,2})?"?[^}]{0,200}"(?:reviewCount|reviewsCount|totalReviews)"\s*:\s*"?([\d,]+)"?/i,
+        /"scale_max"\s*:\s*"5(?:\.0)?"[^}]{0,160}"rating_count"\s*:\s*"?([\d,]+)"?/i,
+      ];
+      for (const rx of embeddedCountPatterns) {
+        const m = html.match(rx);
+        if (m?.[1]) {
+          const parsed = parseStrictCount(m[1]);
+          if (parsed !== null) {
+            reviewsCount = parsed;
+            break;
+          }
+        }
+      }
+    }
+
+    // 3. Visible aria-labels & Amazon review element
+    if (rating === null) {
+      const ariaPatterns = [
+        /aria-label=["'](\d(?:\.\d{1,2})?)\s+(?:out\s+)?of\s+5(?:\s+stars?)?["']/i,
+        /aria-label=["']Rated\s+(\d(?:\.\d{1,2})?)\s+(?:out\s+)?of\s+5(?:\s+stars?)?["']/i,
+      ];
+      for (const rx of ariaPatterns) {
+        const m = html.match(rx);
+        if (m?.[1]) {
+          const parsed = parseStrictRating(m[1]);
+          if (parsed !== null) {
+            rating = parsed;
+            break;
+          }
+        }
+      }
+    }
+
+    if (reviewsCount === null) {
+      const amazonReviewEl = html.match(/<span[^>]+id=["']acrCustomerReviewText["'][^>]*>([\s\S]*?)<\/span>/i);
+      if (amazonReviewEl?.[1]) {
+        reviewsCount = parseStrictCount(stripHtmlToVisibleText(amazonReviewEl[1]));
+      }
+    }
+  }
+
+  // 4. Visible page text fallbacks
+  if (rating === null && visibleText) {
+    const textRatingPatterns = [
+      /\b(\d(?:\.\d{1,2})?)\s+out\s+of\s+5(?:\s+stars?)?\b/i,
+      /\brated\s+(\d(?:\.\d{1,2})?)\s+(?:out\s+)?of\s+5\b/i,
+      /\b(\d(?:\.\d{1,2})?)\s*\/\s*5\s*(?:stars?|rating)\b/i,
+    ];
+    for (const rx of textRatingPatterns) {
+      const m = visibleText.match(rx);
+      if (m?.[1]) {
+        const parsed = parseStrictRating(m[1]);
+        if (parsed !== null) {
+          rating = parsed;
+          break;
+        }
+      }
+    }
+  }
+
+  if (reviewsCount === null && visibleText) {
+    const textReviewPatterns = [
+      /\b(?:based\s+on|from)\s+([\d,]{1,9})\s+(?:verified\s+)?(?:customer\s+)?(?:ratings?|reviews?)\b/i,
+      /\b([\d,]{1,9})\s+(?:verified\s+)?(?:global\s+)?(?:customer\s+)?(?:ratings?|reviews?)\b/i,
+    ];
+    for (const rx of textReviewPatterns) {
+      const m = visibleText.match(rx);
+      if (m?.[1]) {
+        const parsed = parseStrictCount(m[1]);
+        if (parsed !== null) {
+          reviewsCount = parsed;
+          break;
+        }
+      }
+    }
+  }
+
+  return { rating, reviewsCount };
+}
+
+type ActiveDropdownCategory =
+  | 'sound_healing'
+  | 'audio_headphones'
+  | 'audio_speakers_dacs'
+  | 'incense_smudge'
+  | 'atmosphere_altar'
+  | 'ritual_bundles'
+  | 'apparel_fabrics'
+  | 'crystals'
+  | 'books';
+
+function detectProductCategory(title: string, description: string): ActiveDropdownCategory {
+  const titleLower = (title || '').toLowerCase();
+  const descLower = (description || '').toLowerCase();
+
+  const scores: Record<ActiveDropdownCategory, number> = {
+    sound_healing: 0,
+    audio_headphones: 0,
+    audio_speakers_dacs: 0,
+    incense_smudge: 0,
+    atmosphere_altar: 0,
+    ritual_bundles: 0,
+    apparel_fabrics: 0,
+    crystals: 0,
+    books: 0,
+  };
+
+  const addMatches = (
+    cat: ActiveDropdownCategory,
+    patterns: RegExp[],
+    titleWeight: number,
+    descWeight: number
+  ) => {
+    for (const rx of patterns) {
+      if (rx.test(titleLower)) scores[cat] += titleWeight;
+      if (descWeight > 0 && rx.test(descLower)) scores[cat] += descWeight;
+    }
+  };
+
+  const isSoundInstrumentTitle =
+    /\b(?:singing\s+bowls?|tibetan\s+(?:singing\s+)?bowls?|himalayan\s+(?:singing\s+)?bowls?|crystal\s+(?:singing\s+)?bowls?|quartz\s+(?:singing\s+)?bowls?|full\s+moon\s+bowls?|sound\s+bowls?|meditation\s+bowls?|tuning\s+forks?|wind\s+chimes?|energy\s+chimes?|bar\s+chimes?|koshi\b|zaphir\b|chimes?|tingshas?|ting-shas?|gongs?|handpans?|tongue\s+drums?|kalimbas?|rainsticks?|shruti\s+box(?:es)?|didgeridoos?|singing\s+pyramids?)\b/i.test(
+      titleLower
+    );
+
+  // 1. Sound Healing (Singing Bowls, Chimes, Tuning Forks)
+  addMatches(
+    'sound_healing',
+    [
+      /\b(?:singing\s+bowls?|tibetan\s+(?:singing\s+)?bowls?|himalayan\s+(?:singing\s+)?bowls?|crystal\s+(?:singing\s+)?bowls?|quartz\s+(?:singing\s+)?bowls?|full\s+moon\s+bowls?|sound\s+bowls?|meditation\s+bowls?|chakra\s+bowls?)\b/,
+      /\b(?:tuning\s+forks?|weighted\s+fork|solfeggio\s+fork)\b/,
+      /\b(?:wind\s+chimes?|energy\s+chimes?|bar\s+chimes?|koshi\b|zaphir\b|chimes?|tingshas?|ting-shas?)\b/,
+      /\b(?:gongs?|handpans?|tongue\s+drums?|steel\s+tongue\s+drums?|kalimbas?|rainsticks?|shruti\s+box(?:es)?|didgeridoos?|frame\s+drums?|shamanic\s+drums?|ocean\s+drums?|singing\s+pyramids?)\b/,
+    ],
+    10,
+    3
+  );
+  addMatches(
+    'sound_healing',
+    [/\b(?:sound\s+healing|sound\s+bath|sound\s+therapy|mallet|striker|432\s*hz|528\s*hz|solfeggio)\b/],
+    4,
+    1
+  );
+
+  // 2. Audiophile & Studio Headphones
+  addMatches(
+    'audio_headphones',
+    [
+      /\b(?:headphones?|earphones?|earbuds?|in-ear\s+monitors?|iems?|headsets?)\b/,
+      /\b(?:open-back\s+headphones?|closed-back\s+headphones?|studio\s+headphones?|planar\s+magnetic)\b/,
+    ],
+    10,
+    2
+  );
+
+  // 3. Acoustic Speakers, DACs & Transducers
+  addMatches(
+    'audio_speakers_dacs',
+    [
+      /\b(?:speakers?|subwoofers?|soundbars?|studio\s+monitors?|bookshelf\s+speakers?)\b/,
+      /\b(?:dac|dacs|digital-to-analog|amplifiers?|headphone\s+amps?|preamps?|audio\s+interfaces?|transducers?|turntables?)\b/,
+    ],
+    10,
+    2
+  );
+
+  // 4. Sacred Incense, Resins, Smudges & Censers
+  addMatches(
+    'incense_smudge',
+    [
+      /\b(?:incense(?:\s+sticks?|\s+cones?|\s+burners?|\s+holders?)?|backflow\s+incense|censers?)\b/,
+      /\b(?:smudge(?:\s+sticks?|\s+bundles?)?|white\s+sage|palo\s+santo|frankincense|myrrh|copal\s+resin|sandalwood\s+(?:incense|sticks?|cones?)|resin\s+incense)\b/,
+    ],
+    10,
+    2
+  );
+
+  // 5. Grounding Apparel & Organic Fabrics
+  addMatches(
+    'apparel_fabrics',
+    [
+      /\b(?:t-shirts?|shirts?|hoodies?|sweatshirts?|shawls?|robes?|kimonos?|ponchos?|apparel|clothing|scarf|scarves)\b/,
+      /\b(?:meditation\s+(?:shawls?|wraps?|robes?|blankets?)|organic\s+(?:cotton|linen)\s+(?:shirt|tee|hoodie|blanket|shawl|throw)|grounding\s+(?:sheets?|socks?|footwear|shoes?)|throws?|blankets?)\b/,
+    ],
+    10,
+    2
+  );
+
+  // 6. Crystals, Gemstones & Mineral Resonators (do not steal Crystal/Quartz Singing Bowls)
+  if (!isSoundInstrumentTitle) {
+    addMatches(
+      'crystals',
+      [
+        /\b(?:amethyst|selenite|citrine|obsidian|black\s+tourmaline|rose\s+quartz|clear\s+quartz|smoky\s+quartz|fluorite|labradorite|malachite|lapis\s+lazuli|moldavite|shungite|gemstones?|mineral\s+specimens?|geodes?)\b/,
+        /\b(?:crystal\s+(?:points?|towers?|clusters?|wands?|spheres?|pyramids?|palm\s+stones?|tumbled\s+stones?))\b/,
+      ],
+      9,
+      2
+    );
+    addMatches('crystals', [/\b(?:crystals?|quartz)\b/], 6, 1);
+  }
+
+  // 7. Meditation & Sound Bath Bundles (explicit bundles/kits only; never bare "set" or "pack")
+  addMatches(
+    'ritual_bundles',
+    [
+      /\b(?:ritual\s+bundles?|meditation\s+bundles?|sound\s+bath\s+bundles?|gift\s+bundles?|wellness\s+bundles?)\b/,
+      /\b(?:starter\s+kits?|meditation\s+kits?|ritual\s+kits?|smudge\s+kits?|chakra\s+healing\s+kits?)\b/,
+    ],
+    9,
+    2
+  );
+
+  // 8. Acoustic Science & Healing Literature
+  addMatches(
+    'books',
+    [
+      /\b(?:hardcover|paperback|audiobook|e-?book|treatise|workbook|handbook|textbook|field\s+guide|monograph|anthology)\b/,
+      /\bbooks?\b(?!\s+(?:a\s+session|now|appointment|consultation|your\s+session))/,
+    ],
+    9,
+    1
+  );
+
+  // 9. Sanctuary Atmosphere, Altar & Sacred Geometry (strict genuine altar/decor items ONLY)
+  if (!isSoundInstrumentTitle) {
+    addMatches(
+      'atmosphere_altar',
+      [
+        /\b(?:altar\s+(?:cloths?|tables?|tiles?|trays?|boxes?|shelves?|stands?|decor|pieces?))\b/,
+        /\b(?:sacred\s+geometry\s+(?:wall\s+art|tapestry|grid|lamp|decor|plaque)|mandala\s+(?:tapestry|wall\s+hanging|lamp)|tapestries|tapestry|wall\s+hangings?)\b/,
+        /\b(?:meditation\s+cushions?|zafu|zabuton|yoga\s+mats?|meditation\s+mats?|bolsters?)\b/,
+        /\b(?:himalayan\s+salt\s+lamps?|salt\s+lamps?|ambient\s+lamps?|lotus\s+lamps?|buddha\s+statues?|deity\s+statues?|candle\s+holders?|tea\s+light\s+holders?|essential\s+oil\s+diffusers?)\b/,
+      ],
+      10,
+      2
+    );
+    // Bare "altar" only counts when in the product title itself
+    addMatches('atmosphere_altar', [/\baltar\b/], 7, 0);
+  }
+
+  let bestCategory: ActiveDropdownCategory = 'sound_healing';
+  let bestScore = 0;
+
+  const priorityOrder: ActiveDropdownCategory[] = [
+    'sound_healing',
+    'audio_headphones',
+    'audio_speakers_dacs',
+    'incense_smudge',
+    'crystals',
+    'apparel_fabrics',
+    'ritual_bundles',
+    'books',
+    'atmosphere_altar',
+  ];
+
+  for (const cat of priorityOrder) {
+    if (scores[cat] > bestScore) {
+      bestScore = scores[cat];
+      bestCategory = cat;
+    }
+  }
+
+  return bestCategory;
 }
 
 /**
@@ -805,9 +1636,11 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
     } catch {}
   }
 
-  // 1. JSON-LD Product Extraction
+  // 1. JSON-LD Product / ProductGroup Extraction
   const jsonLdObjects = html ? extractJsonLd(html) : [];
-  const productLd = jsonLdObjects.find((o) => getJsonLdTypes(o).includes('product'));
+  const productLd =
+    jsonLdObjects.find((o) => getJsonLdTypes(o).includes('product')) ||
+    jsonLdObjects.find((o) => getJsonLdTypes(o).includes('productgroup'));
 
   // Guard 3: Check HTML / JSON-LD structure for category / collection / search listing pages
   if (!shopifyProduct && isCategoryOrCollectionHtml(resolvedUrlObj, html, jsonLdObjects, productLd)) {
@@ -818,7 +1651,7 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
       description: '',
       price: '',
       category: 'sound_healing',
-      partner: detectPartner(resolvedUrlObj.hostname),
+      partner: detectPartner(resolvedUrlObj.hostname, { html, productLd, shopifyProduct, jsonLdObjects }),
       rating: null,
       reviewsCount: null,
       photos: [],
@@ -914,54 +1747,111 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
     description = '';
   }
 
-  // 4. Price Extraction (strictly from JSON-LD, Shopify JSON, Meta, Microdata, or visible page text — NEVER invented)
+  // 4. Price Extraction (strictly from JSON-LD, Shopify JSON, Meta, Microdata, or visible page text — NEVER invented or converted)
   let priceStr = '';
+  let extractedMinPriceNum: number | null = null;
+  let isPriceRange = false;
   let originalPriceStr: string | undefined = undefined;
 
-  const metaCurrency =
-    extractMeta(html, 'product:price:currency') ||
-    extractMeta(html, 'og:price:currency') ||
-    extractMicrodataContent(html, 'priceCurrency') ||
-    undefined;
+  const pageCurrency = detectPageCurrency(html);
 
-  // 4a. JSON-LD offers
-  const ldOffer = extractOfferPrice(productLd?.offers);
-  if (ldOffer) {
-    priceStr = formatPriceWithCurrency(ldOffer.amount, ldOffer.currency || metaCurrency);
+  // 4a. JSON-LD offers (including AggregateOffer, multi-offer arrays, and ProductGroup variants)
+  const ldOfferSummary = extractOfferPriceSummary(productLd, jsonLdObjects);
+  if (ldOfferSummary) {
+    const formatted = formatPriceWithCurrency(ldOfferSummary.minAmount, ldOfferSummary.currency || pageCurrency);
+    if (formatted) {
+      priceStr = formatted;
+      extractedMinPriceNum = ldOfferSummary.minNum;
+      isPriceRange = ldOfferSummary.isRange;
+    }
   }
 
-  // 4b. Shopify product JSON
-  if (!priceStr && Array.isArray(shopifyProduct?.variants) && shopifyProduct.variants[0]?.price) {
-    priceStr = formatPriceWithCurrency(shopifyProduct.variants[0].price, metaCurrency);
-    if (shopifyProduct.variants[0]?.compare_at_price) {
-      const comp = formatPriceWithCurrency(shopifyProduct.variants[0].compare_at_price, metaCurrency);
-      if (comp && comp !== priceStr) {
-        originalPriceStr = comp;
+  // 4b. Shopify product JSON (inspect ALL variants to detect multi-variant starting price)
+  if (Array.isArray(shopifyProduct?.variants) && shopifyProduct.variants.length > 0) {
+    const variantPrices = shopifyProduct.variants
+      .map((v: any) => {
+        const parsed = v?.price !== undefined && v?.price !== null ? parseNumericPrice(v.price) : null;
+        return parsed ? { raw: v.price, num: parsed.num, compareAt: v.compare_at_price } : null;
+      })
+      .filter(Boolean) as Array<{ raw: string | number; num: number; compareAt?: string | number }>;
+
+    if (variantPrices.length > 0) {
+      let minV = variantPrices[0];
+      let maxV = variantPrices[0];
+      for (const vp of variantPrices) {
+        if (vp.num < minV.num) minV = vp;
+        if (vp.num > maxV.num) maxV = vp;
+      }
+      const hasMultiVariantRange = maxV.num > minV.num + 0.001;
+
+      if (!priceStr) {
+        const formatted = formatPriceWithCurrency(minV.raw, pageCurrency);
+        if (formatted) {
+          priceStr = formatted;
+          extractedMinPriceNum = minV.num;
+          isPriceRange = hasMultiVariantRange;
+        }
+      } else if (hasMultiVariantRange) {
+        // If JSON-LD only emitted one offer while Shopify has multiple variant prices, use the verified lowest variant price as "Starting from"
+        const formatted = formatPriceWithCurrency(minV.raw, ldOfferSummary?.currency || pageCurrency);
+        if (formatted) {
+          priceStr = formatted;
+          extractedMinPriceNum = minV.num;
+          isPriceRange = true;
+        }
+      }
+
+      if (!isPriceRange && minV.compareAt) {
+        const comp = formatPriceWithCurrency(minV.compareAt, ldOfferSummary?.currency || pageCurrency);
+        if (comp && comp !== priceStr) {
+          originalPriceStr = comp;
+        }
       }
     }
   }
 
-  // 4c. Open Graph / product meta tags
+  // 4c. Open Graph / product meta tags & microdata
   if (!priceStr && html) {
     const metaPrice =
       extractMeta(html, 'product:price:amount') ||
       extractMeta(html, 'og:price:amount') ||
       extractMicrodataContent(html, 'price');
     if (metaPrice) {
-      priceStr = formatPriceWithCurrency(metaPrice, metaCurrency);
+      const parsed = parseNumericPrice(metaPrice);
+      const formatted = formatPriceWithCurrency(metaPrice, pageCurrency);
+      if (parsed && formatted) {
+        priceStr = formatted;
+        extractedMinPriceNum = parsed.num;
+      }
     }
   }
 
-  // 4d. Known visible product price markup (e.g. Amazon a-offscreen / priceblock)
+  // 4d. Check visible price range or "From ..." markup (either to populate price or confirm a range for the extracted minimum)
+  const visibleRange = extractVisiblePriceRange(html, visibleText, pageCurrency);
+  if (visibleRange) {
+    if (!priceStr) {
+      priceStr = visibleRange.formattedMin;
+      extractedMinPriceNum = visibleRange.minNum;
+      isPriceRange = true;
+    } else if (
+      !isPriceRange &&
+      extractedMinPriceNum !== null &&
+      Math.abs(visibleRange.minNum - extractedMinPriceNum) < 0.02
+    ) {
+      isPriceRange = true;
+    }
+  }
+
+  // 4e. Known visible product price markup (e.g. Amazon a-offscreen / priceblock)
   if (!priceStr && html) {
     const priceMarkupPatterns = [
-      /<span[^>]+class=["'][^"']*a-offscreen[^"']*["'][^>]*>\s*([$€£¥]\s*[\d,]+(?:\.\d{2})?)\s*<\/span>/i,
+      /<span[^>]+class=["'][^"']*a-offscreen[^"']*["'][^>]*>\s*([$€£¥₹]\s*[\d,]+(?:\.\d{2})?)\s*<\/span>/i,
       /<span[^>]+id=["']priceblock_(?:ourprice|dealprice|saleprice)["'][^>]*>([\s\S]*?)<\/span>/i,
     ];
     for (const rx of priceMarkupPatterns) {
       const m = html.match(rx);
       if (m?.[1]) {
-        const formatted = formatPriceWithCurrency(stripHtmlToVisibleText(m[1]), metaCurrency);
+        const formatted = formatPriceWithCurrency(stripHtmlToVisibleText(m[1]), pageCurrency);
         if (formatted) {
           priceStr = formatted;
           break;
@@ -970,14 +1860,16 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
     }
   }
 
-  // 4e. Visible page text currency price (only stripped visible text, never raw scripts)
+  // 4f. Visible page text single currency price (only stripped visible text, never raw scripts)
   if (!priceStr && visibleText) {
-    const visiblePriceMatch = visibleText.match(/([$€£])\s*(\d{1,4}(?:,\d{3})*\.\d{2})\b/);
+    const visiblePriceMatch = visibleText.match(/(CA\$|A\$|NZ\$|US\$|HK\$|S\$|R\$|[$€£¥₹])\s*(\d{1,5}(?:[.,]\d{3})*(?:[.,]\d{2}))\b/);
     if (visiblePriceMatch) {
-      const sym = visiblePriceMatch[1];
-      const currencyFromSym = sym === '€' ? 'EUR' : sym === '£' ? 'GBP' : 'USD';
-      priceStr = formatPriceWithCurrency(visiblePriceMatch[2], currencyFromSym);
+      priceStr = formatPriceWithCurrency(`${visiblePriceMatch[1]}${visiblePriceMatch[2]}`, pageCurrency);
     }
+  }
+
+  if (priceStr && isPriceRange && !/^starting\s+from\b/i.test(priceStr)) {
+    priceStr = `Starting from ${priceStr}`;
   }
 
   // 5. Images Extraction (strictly real URLs found on the fetched page / Shopify JSON — NEVER stock photos)
@@ -1075,16 +1967,10 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
 
   const photos = rawPhotos.slice(0, 12);
 
-  // 6. Rating & Review Count Extraction (strictly from JSON-LD, Microdata, or visible page text — NEVER defaulted)
-  let rating: number | null = null;
-  let reviewsCount: number | null = null;
-
-  // 6a. JSON-LD aggregateRating
-  const agg = productLd?.aggregateRating;
-  if (agg && typeof agg === 'object') {
-    rating = parseStrictRating(agg.ratingValue);
-    reviewsCount = parseStrictCount(agg.reviewCount ?? agg.ratingCount);
-  }
+  // 6. Rating & Review Count Extraction (strictly from JSON-LD aggregateRating, Microdata, review widgets, or visible page text — NEVER defaulted)
+  const ldRating = extractJsonLdAggregateRating(productLd, jsonLdObjects);
+  let rating: number | null = ldRating.rating;
+  let reviewsCount: number | null = ldRating.reviewsCount;
 
   // 6b. Microdata
   if (rating === null && html) {
@@ -1096,103 +1982,19 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
       parseStrictCount(extractMicrodataContent(html, 'ratingCount'));
   }
 
-  // 6c. Visible page text & structured aria-labels
-  if (rating === null && html) {
-    const ratingPatterns = [
-      /aria-label=["'](\d(?:\.\d{1,2})?)\s+out\s+of\s+5(?:\s+stars?)?["']/i,
-      /\b(\d(?:\.\d{1,2})?)\s+out\s+of\s+5(?:\s+stars?)?\b/i,
-      /rated\s+(\d(?:\.\d{1,2})?)\s+out\s+of\s+5\b/i,
-    ];
-    for (const rx of ratingPatterns) {
-      const m = html.match(rx) || visibleText.match(rx);
-      if (m?.[1]) {
-        const parsed = parseStrictRating(m[1]);
-        if (parsed !== null) {
-          rating = parsed;
-          break;
-        }
-      }
+  // 6c. Common review widgets (Judge.me, Loox, Yotpo, Okendo, Stamped, Shopify SPR, WooCommerce, etc.) & visible page text
+  if (rating === null || reviewsCount === null) {
+    const widgetStats = extractWidgetRatingAndReviews(html, visibleText);
+    if (rating === null && widgetStats.rating !== null) {
+      rating = widgetStats.rating;
+    }
+    if (reviewsCount === null && widgetStats.reviewsCount !== null) {
+      reviewsCount = widgetStats.reviewsCount;
     }
   }
 
-  if (reviewsCount === null && html) {
-    const amazonReviewEl = html.match(/<span[^>]+id=["']acrCustomerReviewText["'][^>]*>([\s\S]*?)<\/span>/i);
-    if (amazonReviewEl?.[1]) {
-      reviewsCount = parseStrictCount(stripHtmlToVisibleText(amazonReviewEl[1]));
-    }
-  }
-
-  if (reviewsCount === null && visibleText) {
-    const reviewTextMatch = visibleText.match(
-      /\b([\d,]{1,9})\s+(?:global\s+)?(?:customer\s+)?(?:ratings?|reviews?)\b/i
-    );
-    if (reviewTextMatch?.[1]) {
-      reviewsCount = parseStrictCount(reviewTextMatch[1]);
-    }
-  }
-
-  // Category suggestion from extracted text only (used as dropdown initial selection)
-  let category: FetchedProductData['category'] = 'sound_healing';
-  const textCorpus = `${title} ${description}`.toLowerCase();
-  if (
-    textCorpus.includes('shirt') ||
-    textCorpus.includes('linen') ||
-    textCorpus.includes('shawl') ||
-    textCorpus.includes('apparel') ||
-    textCorpus.includes('blanket')
-  ) {
-    category = 'apparel_fabrics';
-  } else if (
-    textCorpus.includes('headphone') ||
-    textCorpus.includes('earphone') ||
-    textCorpus.includes('iem')
-  ) {
-    category = 'audio_headphones';
-  } else if (
-    textCorpus.includes('speaker') ||
-    textCorpus.includes('dac') ||
-    textCorpus.includes('amplifier') ||
-    textCorpus.includes('transducer')
-  ) {
-    category = 'audio_speakers_dacs';
-  } else if (
-    textCorpus.includes('incense') ||
-    textCorpus.includes('sandalwood') ||
-    textCorpus.includes('smudge') ||
-    textCorpus.includes('resin') ||
-    textCorpus.includes('palo santo') ||
-    textCorpus.includes('copal')
-  ) {
-    category = 'incense_smudge';
-  } else if (
-    textCorpus.includes('altar') ||
-    textCorpus.includes('lamp') ||
-    textCorpus.includes('mat') ||
-    textCorpus.includes('cushion') ||
-    textCorpus.includes('statue')
-  ) {
-    category = 'atmosphere_altar';
-  } else if (
-    textCorpus.includes('bundle') ||
-    textCorpus.includes('kit') ||
-    textCorpus.includes('set') ||
-    textCorpus.includes('pack')
-  ) {
-    category = 'ritual_bundles';
-  } else if (
-    textCorpus.includes('crystal') ||
-    textCorpus.includes('quartz') ||
-    textCorpus.includes('amethyst') ||
-    textCorpus.includes('selenite')
-  ) {
-    category = 'crystals';
-  } else if (
-    textCorpus.includes('book') ||
-    textCorpus.includes('treatise') ||
-    textCorpus.includes('guide')
-  ) {
-    category = 'books';
-  }
+  // Category match from extracted product title and description (never defaults to Altar unless it genuinely fits)
+  const category = detectProductCategory(title, description);
 
   const verifiedFields: ProductVerifiedFields = {
     title: Boolean(title),
@@ -1213,7 +2015,7 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
     price: priceStr,
     originalPrice: originalPriceStr,
     category,
-    partner: detectPartner(resolvedUrlObj.hostname),
+    partner: detectPartner(resolvedUrlObj.hostname, { html, productLd, shopifyProduct, jsonLdObjects }),
     rating,
     reviewsCount,
     photos,
@@ -1227,16 +2029,563 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
   };
 }
 
+const NON_ARTICLE_PAGE_WARNING =
+  'This does not look like an article. Paste a specific article link.';
+
+function isExplicitSingleArticleUrl(urlObj: URL): boolean {
+  const host = urlObj.hostname.toLowerCase();
+  const path = urlObj.pathname.replace(/\/+$/, '') || '/';
+  const lowerPath = path.toLowerCase();
+
+  // PubMed / PMC single article links (e.g. pubmed.ncbi.nlm.nih.gov/31221443/ or /pubmed/31221443 or /articles/PMC123456)
+  if (host.includes('pubmed.ncbi.nlm.nih.gov') && /^\/\d{5,10}(?:\/[^/?#]+)?$/i.test(path)) {
+    return true;
+  }
+  if (/^\/pubmed\/\d{5,10}(?:\/|$)/i.test(lowerPath)) return true;
+  if (/\/pmc\/articles\/pmc\d+/i.test(lowerPath) || (host.includes('pmc.') && /^\/articles\/pmc\d+/i.test(lowerPath))) {
+    return true;
+  }
+
+  // DOI resolver or inline DOI path
+  if (host === 'doi.org' || host === 'dx.doi.org') {
+    return /^\/10\.\d{4,9}\/\S+/i.test(path);
+  }
+  if (/\/doi\/(?:abs\/|full\/|epdf\/|pdf\/)?10\.\d{4,9}\//i.test(path)) return true;
+
+  // Guard against listing/category/tag/pagination subpaths under article/blog prefixes
+  if (
+    /\/(?:categor(?:y|ies)|tags?|topics?|subjects?|archive|archives|search|page|author|authors|feed|rss)(?:\/|$)/i.test(
+      lowerPath
+    )
+  ) {
+    return false;
+  }
+
+  // Common scholarly & publication single-article patterns
+  if (
+    /\/articles\/[^/?#]+/i.test(lowerPath) ||
+    /\/article\/[^/?#]+/i.test(lowerPath) ||
+    /\/abs\/[^/?#]+/i.test(lowerPath) ||
+    /\/science\/article\/[^/?#]+/i.test(lowerPath) ||
+    /\/content\/[^/?#]+\/[^/?#]+/i.test(lowerPath) ||
+    /\/p\/[^/?#]+/i.test(lowerPath) ||
+    /\/@[^/?#]+\/[^/?#]+/i.test(lowerPath) ||
+    /\/\d{4}\/\d{2}\/[^/?#]+/i.test(lowerPath) ||
+    /\/(?:blog|post|posts|paper|papers|study|studies|research|publication|publications|journal)\/[^/?#]+/i.test(
+      lowerPath
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isNonArticleUrl(urlObj: URL): boolean {
+  if (isExplicitSingleArticleUrl(urlObj)) return false;
+
+  const lowerPath = urlObj.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  const segments = lowerPath.split('/').filter(Boolean);
+
+  // Root homepage or bare locale homepage (/en, /en-us)
+  if (segments.length === 0) return true;
+  if (segments.length === 1 && /^[a-z]{2}(?:-[a-z]{2})?$/i.test(segments[0])) {
+    return true;
+  }
+
+  // Bare index/listing/section root paths
+  const bareListingRoots = new Set([
+    'articles',
+    'article',
+    'blog',
+    'blogs',
+    'news',
+    'posts',
+    'post',
+    'papers',
+    'paper',
+    'research',
+    'science',
+    'studies',
+    'study',
+    'publications',
+    'journals',
+    'journal',
+    'archive',
+    'archives',
+    'library',
+    'topics',
+    'subjects',
+    'categories',
+    'category',
+    'tags',
+    'tag',
+    'authors',
+    'author',
+    'search',
+    'browse',
+    'explore',
+    'discover',
+    'trending',
+    'latest',
+    'popular',
+    'featured',
+    'home',
+    'index',
+    'index.html',
+    'about',
+    'contact',
+    'shop',
+    'store',
+    'products',
+    'collections',
+  ]);
+  if (segments.length === 1 && bareListingRoots.has(segments[0])) {
+    return true;
+  }
+  if (
+    segments.length === 2 &&
+    /^[a-z]{2}(?:-[a-z]{2})?$/i.test(segments[0]) &&
+    bareListingRoots.has(segments[1])
+  ) {
+    return true;
+  }
+
+  // Category, tag, topic, archive, search, author directory, or paginated listing paths
+  if (
+    /(?:^|\/)(?:categor(?:y|ies)|tags?|topics?|subjects?|sections?|channels?|collections?|archives?|search|browse|directory|authors?|contributors?|page|pages|feed|rss)(?:\/|$)/i.test(
+      lowerPath
+    )
+  ) {
+    return true;
+  }
+
+  // Date-only archive paths (/2024 or /2024/05)
+  if (/^\/\d{4}(?:\/\d{1,2})?$/.test(lowerPath)) {
+    return true;
+  }
+
+  // Search / listing query params (e.g. pubmed.ncbi.nlm.nih.gov/?term=432hz)
+  const sp = urlObj.searchParams;
+  if (
+    sp.has('term') ||
+    sp.has('q') ||
+    sp.has('query') ||
+    sp.has('search') ||
+    sp.has('search_query') ||
+    sp.has('k') ||
+    (sp.has('s') && (lowerPath === '/' || lowerPath === '/s' || lowerPath.includes('search')))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function isNonArticleHtml(
+  urlObj: URL,
+  html: string,
+  jsonLdObjects: any[],
+  articleLd: any
+): boolean {
+  if (!html) return false;
+
+  const isPubMedHost = urlObj.hostname.toLowerCase().includes('pubmed.ncbi.nlm.nih.gov');
+  const hasPubMedArticleHeading =
+    isPubMedHost && /<h1[^>]+class=["'][^"']*heading-title[^"']*["']/i.test(html);
+  const hasPubMedSearchResults =
+    isPubMedHost &&
+    (/class=["'][^"']*docsum-content[^"']*["']/i.test(html) ||
+      /id=["']search-results["']/i.test(html)) &&
+    !hasPubMedArticleHeading;
+  if (hasPubMedSearchResults) return true;
+
+  const ogType = (extractMeta(html, 'og:type') || '').toLowerCase();
+  const hasCitationTitle = Boolean(
+    extractMeta(html, 'citation_title') ||
+      extractMeta(html, 'DC.Title') ||
+      extractMeta(html, 'dc.title')
+  );
+  const hasSingleArticleSignal =
+    Boolean(articleLd) ||
+    ogType === 'article' ||
+    hasCitationTitle ||
+    hasPubMedArticleHeading;
+
+  const hasListingLd = jsonLdObjects.some((o) => {
+    const types = getJsonLdTypes(o);
+    if (
+      types.includes('collectionpage') ||
+      types.includes('searchresultspage') ||
+      types.includes('blog') ||
+      types.includes('offercatalog')
+    ) {
+      return true;
+    }
+    if (types.includes('itemlist')) {
+      return Array.isArray(o.itemListElement) && o.itemListElement.length >= 2;
+    }
+    return false;
+  });
+
+  if (hasListingLd && !hasSingleArticleSignal && !isExplicitSingleArticleUrl(urlObj)) {
+    return true;
+  }
+
+  // Canonical link points to a homepage / category / listing URL without article signals
+  const canonicalMatch =
+    html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i) ||
+    html.match(/<link[^>]+href=["']([^"']+)["'][^>]+rel=["']canonical["']/i);
+  if (canonicalMatch?.[1]) {
+    try {
+      const canonicalUrl = new URL(decodeHtmlEntities(canonicalMatch[1]), urlObj.origin);
+      if (isNonArticleUrl(canonicalUrl) && !hasSingleArticleSignal) {
+        return true;
+      }
+    } catch {}
+  }
+
+  // Multiple <article> cards on a page without single-article structured metadata => listing/category page
+  if (!hasSingleArticleSignal && !isExplicitSingleArticleUrl(urlObj)) {
+    const articleTags = html.match(/<article\b/gi);
+    if (articleTags && articleTags.length >= 3) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isInvalidArticleTitle(title: string, hostname: string): boolean {
+  const clean = title.trim().toLowerCase();
+  if (!clean || clean.length < 4) return true;
+  // Never treat a bare numeric ID (such as a PubMed ID "31221443") as a title
+  if (/^\d+$/.test(clean)) return true;
+  const hostBare = hostname.toLowerCase().replace(/^www\./, '');
+  if (clean === hostBare || clean === hostname.toLowerCase()) return true;
+  return /^(pubmed|ncbi|pmc|nature|sciencedirect|springer|wiley|arxiv|biorxiv|substack|medium|home|just a moment\.{0,3}|attention required!?.*|access denied.*|robot check|captcha|sorry!? something went wrong!?|page not found|404(?:\s+not found)?|403(?:\s+forbidden)?|error|blocked|security check|verify you are human)$/i.test(
+    clean
+  );
+}
+
+function isBoilerplateAbstract(text: string): boolean {
+  const clean = text.trim().toLowerCase();
+  if (!clean || clean.length < 25) return true;
+  return /pubmed comprises more than|national library of medicine|skip to main content|enter the characters you see below|make sure you['’]?re not a robot|enable javascript and cookies to continue|access to this page has been denied|checking if the site connection is secure|cookies help us deliver our services/i.test(
+    clean
+  );
+}
+
+function cleanAuthorName(raw: string): string {
+  const cleaned = decodeHtmlEntities(raw || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^by\s+/i, '')
+    .replace(/[;,\s]+$/, '')
+    .trim();
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 100) return '';
+  if (/^https?:\/\//i.test(cleaned) || /@/.test(cleaned) || /^\d+$/.test(cleaned)) return '';
+  if (
+    /^(?:admin|administrator|editor|editorial|editorial\s+team|staff|unknown|anonymous|n\/a|none|pubmed|ncbi|nih|author|contributor|authorized\s+contributing\s+scholar)$/i.test(
+      cleaned
+    )
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
+function extractArticleAuthors(html: string, articleLd: any): string[] {
+  const authors: string[] = [];
+  const seen = new Set<string>();
+  const addAuthor = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const cleaned = cleanAuthorName(raw);
+    if (!cleaned) return;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      authors.push(cleaned);
+    }
+  };
+
+  // 1. PubMed full author names in visible DOM (<a class="full-name">Diletta Calamassi</a>)
+  if (html) {
+    const pubmedFullNames = html.matchAll(
+      /<a[^>]+class=["'][^"']*\bfull-name\b[^"']*["'][^>]*>([^<]{2,100})<\/a>/gi
+    );
+    for (const m of pubmedFullNames) {
+      addAuthor(m[1]);
+    }
+  }
+
+  // 2. Academic citation meta tags (citation_author can appear multiple times)
+  if (authors.length === 0 && html) {
+    for (const a of extractAllMeta(html, 'citation_author')) {
+      addAuthor(a);
+    }
+  }
+
+  // 3. Semicolon-separated citation_authors (used by PubMed when full-name links are absent)
+  if (authors.length === 0 && html) {
+    const combined = extractMeta(html, 'citation_authors');
+    if (combined) {
+      for (const part of combined.split(';')) {
+        addAuthor(part);
+      }
+    }
+  }
+
+  // 4. JSON-LD author(s)
+  if (authors.length === 0 && articleLd?.author) {
+    const rawAuthors = Array.isArray(articleLd.author) ? articleLd.author : [articleLd.author];
+    for (const item of rawAuthors) {
+      if (typeof item === 'string') {
+        addAuthor(item);
+      } else if (item && typeof item === 'object') {
+        const types = getJsonLdTypes(item);
+        // Prefer Person or untyped author objects; skip Organization publishers when looking for human authors
+        if (!types.includes('organization')) {
+          if (typeof item.name === 'string') addAuthor(item.name);
+          else if (typeof item.givenName === 'string' && typeof item.familyName === 'string') {
+            addAuthor(`${item.givenName} ${item.familyName}`);
+          }
+        }
+      }
+    }
+  }
+
+  // 5. Dublin Core & standard HTML author meta tags
+  if (authors.length === 0 && html) {
+    for (const tagName of ['DC.Creator', 'dc.creator', 'author', 'article:author', 'parsely-author']) {
+      for (const val of extractAllMeta(html, tagName)) {
+        addAuthor(val);
+      }
+      if (authors.length > 0) break;
+    }
+  }
+
+  // 6. Microdata itemprop="author"
+  if (authors.length === 0 && html) {
+    const microAuthor = extractMicrodataContent(html, 'author');
+    if (microAuthor) addAuthor(microAuthor);
+  }
+
+  return authors.slice(0, 20);
+}
+
+function normalizeArticleDate(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const cleaned = decodeHtmlEntities(raw).replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  // ISO timestamp -> YYYY-MM-DD without inventing or shifting dates
+  const isoMatch = cleaned.match(/^(\d{4}-\d{2}-\d{2})(?:T|\s|$)/);
+  if (isoMatch) return isoMatch[1];
+  // YYYY/MM/DD -> YYYY-MM-DD
+  const slashMatch = cleaned.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  if (slashMatch) {
+    return `${slashMatch[1]}-${slashMatch[2].padStart(2, '0')}-${slashMatch[3].padStart(2, '0')}`;
+  }
+  if (cleaned.length > 40) return '';
+  return cleaned;
+}
+
+function extractVerifiedDoi(html: string, articleLd: any): string {
+  const cleanDoi = (raw: string | null | undefined): string => {
+    if (!raw || typeof raw !== 'string') return '';
+    const m = decodeHtmlEntities(raw).match(/10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+/);
+    if (!m) return '';
+    return m[0].replace(/[.,;)\]]+$/, '');
+  };
+
+  if (html) {
+    for (const metaKey of ['citation_doi', 'prism.doi', 'DC.Identifier', 'dc.identifier', 'bepress_citation_doi']) {
+      for (const val of extractAllMeta(html, metaKey)) {
+        const d = cleanDoi(val);
+        if (d) return d;
+      }
+    }
+  }
+
+  // JSON-LD identifier / sameAs
+  if (articleLd) {
+    const ids = Array.isArray(articleLd.identifier)
+      ? articleLd.identifier
+      : articleLd.identifier
+        ? [articleLd.identifier]
+        : [];
+    for (const id of ids) {
+      const candidate = typeof id === 'string' ? id : id?.value;
+      const d = cleanDoi(candidate);
+      if (d) return d;
+    }
+    const sameAs = Array.isArray(articleLd.sameAs)
+      ? articleLd.sameAs
+      : articleLd.sameAs
+        ? [articleLd.sameAs]
+        : [];
+    for (const s of sameAs) {
+      const d = cleanDoi(typeof s === 'string' ? s : '');
+      if (d) return d;
+    }
+  }
+
+  if (html) {
+    // PubMed DOI span / link
+    const pubmedDoiSpan = html.match(/<span[^>]+class=["'][^"']*citation-doi[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    if (pubmedDoiSpan?.[1]) {
+      const d = cleanDoi(stripHtmlToVisibleText(pubmedDoiSpan[1]));
+      if (d) return d;
+    }
+    const pubmedDoiLink = html.match(/data-ga-action=["']DOI["'][^>]*>([\s\S]*?)<\/a>/i);
+    if (pubmedDoiLink?.[1]) {
+      const d = cleanDoi(stripHtmlToVisibleText(pubmedDoiLink[1]));
+      if (d) return d;
+    }
+
+    // Explicit doi.org link
+    const doiOrgMatch = html.match(/https?:\/\/(?:dx\.)?doi\.org\/(10\.\d{4,9}\/[^\s"'<>]+)/i);
+    if (doiOrgMatch?.[1]) {
+      const d = cleanDoi(doiOrgMatch[1]);
+      if (d) return d;
+    }
+
+    // Explicit "doi: 10...." in visible text
+    const visibleText = stripHtmlToVisibleText(html);
+    const visibleDoi = visibleText.match(/\bdoi\s*:\s*(10\.\d{4,9}\/[^\s,;)<>]+)/i);
+    if (visibleDoi?.[1]) {
+      const d = cleanDoi(visibleDoi[1]);
+      if (d) return d;
+    }
+  }
+
+  return '';
+}
+
+function extractArticleAbstract(html: string, articleLd: any): string {
+  const candidates: string[] = [];
+
+  if (html) {
+    // 1. PubMed real abstract container (#eng-abstract / .abstract-content)
+    const pubmedAbstractMatch =
+      html.match(/<div[^>]+id=["']eng-abstract["'][^>]*>([\s\S]*?)<\/div>/i) ||
+      html.match(/<div[^>]+class=["'][^"']*abstract-content[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+    if (pubmedAbstractMatch?.[1]) {
+      candidates.push(stripHtmlToVisibleText(pubmedAbstractMatch[1]));
+    }
+
+    // 2. Common scholarly abstract containers (Nature, Springer, Wiley, Frontiers, PMC, arXiv)
+    const scholarlyContainers = [
+      /<section[^>]+(?:id|class)=["'][^"']*\babstract\b[^"']*["'][^>]*>([\s\S]*?)<\/section>/i,
+      /<div[^>]+(?:id|class)=["'][^"']*(?:article-abstract|abstractSection|Abs1-content)[^"']*["'][^>]*>([\s\S]*?)<\/div>/i,
+      /<blockquote[^>]+class=["'][^"']*abstract[^"']*["'][^>]*>([\s\S]*?)<\/blockquote>/i,
+    ];
+    for (const rx of scholarlyContainers) {
+      const m = html.match(rx);
+      if (m?.[1]) {
+        candidates.push(stripHtmlToVisibleText(m[1]));
+      }
+    }
+
+    // 3. Explicit abstract meta tags
+    for (const key of ['citation_abstract', 'DC.Description', 'dc.description', 'dcterms.abstract']) {
+      const val = extractMeta(html, key);
+      if (val) candidates.push(stripHtmlToVisibleText(val));
+    }
+  }
+
+  // 4. JSON-LD abstract / description
+  if (typeof articleLd?.abstract === 'string') {
+    candidates.push(stripHtmlToVisibleText(articleLd.abstract));
+  }
+  if (typeof articleLd?.description === 'string') {
+    candidates.push(stripHtmlToVisibleText(articleLd.description));
+  }
+
+  // 5. OpenGraph / HTML meta description (strictly filtered for boilerplate)
+  if (html) {
+    for (const key of ['og:description', 'description', 'twitter:description']) {
+      const val = extractMeta(html, key);
+      if (val) candidates.push(stripHtmlToVisibleText(val));
+    }
+  }
+
+  for (const raw of candidates) {
+    const cleaned = decodeHtmlEntities(raw)
+      .replace(/^abstract\s*:?\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 2500);
+    if (cleaned && !isBoilerplateAbstract(cleaned)) {
+      return cleaned;
+    }
+  }
+
+  return '';
+}
+
 /**
- * Fetch and extract Research Article & Blog metadata
+ * Fetch and extract Science / Research Article metadata strictly from the fetched page.
+ * Never invents titles, authors, journals, dates, DOIs, abstracts, subtitles, or license lines.
  */
 export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedArticleData> {
   const urlObj = validateSafeUrl(targetUrl);
-  const hostname = urlObj.hostname;
+
+  const emptyResult = (
+    overrides: Partial<FetchedArticleData> = {}
+  ): FetchedArticleData => ({
+    url: targetUrl,
+    title: '',
+    subtitle: '',
+    category: 'science',
+    publishedDate: '',
+    readTimeMinutes: 0,
+    authors: [],
+    author: {
+      name: '',
+      role: '',
+      credentials: '',
+      affiliations: '',
+      bio: '',
+      avatar: '',
+    },
+    sourceCitation: {
+      workTitle: '',
+      publication: '',
+      yearOrDate: '',
+      doiOrArchive: '',
+      copyrightNotice: '',
+    },
+    summary: '',
+    keyTakeaways: [],
+    tags: [],
+    content: [],
+    heroImage: '',
+    verifiedFields: {
+      title: false,
+      authors: false,
+      journal: false,
+      publishedDate: false,
+      doi: false,
+      abstract: false,
+    },
+    isNonArticlePage: false,
+    ...overrides,
+  });
+
+  // Guard 1: Check initial URL before fetching
+  if (isNonArticleUrl(urlObj)) {
+    return emptyResult({
+      isNonArticlePage: true,
+      articleWarning: NON_ARTICLE_PAGE_WARNING,
+    });
+  }
 
   let html = '';
+  let resolvedTargetUrl = urlObj.href;
+  let fetchNotice: string | undefined;
+
   try {
-    const { response: res } = await safeFetch(targetUrl, {
+    const { response: res, finalUrl } = await safeFetch(targetUrl, {
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -1245,176 +2594,242 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
       },
       signal: AbortSignal.timeout(9000),
     });
+    if (finalUrl && finalUrl.startsWith('http')) {
+      resolvedTargetUrl = finalUrl;
+    }
     if (res.ok) {
       html = await readResponseTextWithLimit(res);
+    } else {
+      fetchNotice = `Source page returned HTTP ${res.status}. Only verified fields found on the page are populated.`;
     }
   } catch (err) {
-    console.warn(`[ArticleFetcher] Could not direct fetch ${targetUrl}, using intelligent fallback:`, err);
+    console.warn(`[ArticleFetcher] Direct HTML fetch failed for ${targetUrl}:`, err);
+    fetchNotice = 'Could not read the full article page HTML directly. Missing fields are left empty.';
+  }
+
+  let resolvedUrlObj = urlObj;
+  try {
+    resolvedUrlObj = new URL(resolvedTargetUrl);
+  } catch {}
+
+  // Guard 2: Check final redirected URL
+  if (isNonArticleUrl(resolvedUrlObj)) {
+    return emptyResult({
+      isNonArticlePage: true,
+      articleWarning: NON_ARTICLE_PAGE_WARNING,
+    });
   }
 
   const jsonLdObjects = html ? extractJsonLd(html) : [];
-  const articleLd = jsonLdObjects.find(
-    (o) =>
-      o['@type'] === 'Article' ||
-      o['@type'] === 'NewsArticle' ||
-      o['@type'] === 'ScholarlyArticle' ||
-      o['@type'] === 'BlogPosting'
-  );
+  const articleLd = jsonLdObjects.find((o) => {
+    const types = getJsonLdTypes(o);
+    return (
+      types.includes('scholarlyarticle') ||
+      types.includes('medicalscholarlyarticle') ||
+      types.includes('article') ||
+      types.includes('newsarticle') ||
+      types.includes('blogposting') ||
+      types.includes('techarticle') ||
+      types.includes('report')
+    );
+  });
 
-  // 1. Title Extraction
+  // Guard 3: Check HTML / JSON-LD structure for home, category, search, or listing pages
+  if (isNonArticleHtml(resolvedUrlObj, html, jsonLdObjects, articleLd)) {
+    return emptyResult({
+      isNonArticlePage: true,
+      articleWarning: NON_ARTICLE_PAGE_WARNING,
+    });
+  }
+
+  const isPubMed = resolvedUrlObj.hostname.toLowerCase().includes('pubmed.ncbi.nlm.nih.gov');
+
+  // 1. Title Extraction (strictly from the page's own metadata/heading — NEVER from URL slug or PubMed ID)
   let rawTitle =
-    articleLd?.headline ||
-    articleLd?.name ||
-    extractMeta(html, 'og:title') ||
-    extractMeta(html, 'twitter:title') ||
+    extractMeta(html, 'citation_title') ||
+    extractMeta(html, 'DC.Title') ||
+    extractMeta(html, 'dc.title') ||
+    (typeof articleLd?.headline === 'string' ? articleLd.headline : '') ||
+    (typeof articleLd?.name === 'string' ? articleLd.name : '') ||
     '';
 
   if (!rawTitle && html) {
+    const pubmedH1 = html.match(/<h1[^>]+class=["'][^"']*heading-title[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i);
+    if (pubmedH1?.[1]) rawTitle = stripHtmlToVisibleText(pubmedH1[1]);
+  }
+  if (!rawTitle && html) {
+    rawTitle = extractMeta(html, 'og:title') || extractMeta(html, 'twitter:title') || '';
+  }
+  if (!rawTitle && html) {
+    const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+    if (h1Match?.[1]) rawTitle = stripHtmlToVisibleText(h1Match[1]);
+  }
+  if (!rawTitle && html) {
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    if (titleMatch) rawTitle = titleMatch[1];
+    if (titleMatch?.[1]) rawTitle = stripHtmlToVisibleText(titleMatch[1]);
   }
 
   let title = decodeHtmlEntities(rawTitle || '')
-    .replace(/\s*\|\s*PubMed.*/i, '')
-    .replace(/\s*\|\s*Nature.*/i, '')
-    .replace(/\s*\|\s*ScienceDirect.*/i, '')
-    .replace(/\s*-\s*NCBI.*/i, '')
+    .replace(/\s*[-|–—]\s*PubMed.*$/i, '')
+    .replace(/\s*[-|–—]\s*PMC.*$/i, '')
+    .replace(/\s*\|\s*Nature.*$/i, '')
+    .replace(/\s*\|\s*ScienceDirect.*$/i, '')
+    .replace(/\s*-\s*NCBI.*$/i, '')
+    .replace(/\s+/g, ' ')
     .trim();
 
-  if (!title) {
-    const slug = urlObj.pathname.split('/').filter(Boolean).pop() || 'Acoustic Sound Research';
-    title = slug
-      .replace(/[-_]+/g, ' ')
-      .replace(/\b\w/g, (c) => c.toUpperCase())
-      .trim();
-    if (!title || title.length < 5) title = 'Clinical Acoustic Entrainment & 432Hz Soundwave Physiology';
+  if (isInvalidArticleTitle(title, resolvedUrlObj.hostname)) {
+    title = '';
   }
 
-  // 2. Summary / Abstract Extraction
-  let summary =
-    articleLd?.description ||
-    extractMeta(html, 'og:description') ||
-    extractMeta(html, 'description') ||
-    extractMeta(html, 'citation_abstract') ||
-    '';
-  summary = decodeHtmlEntities(summary).slice(0, 520).trim();
-  if (!summary) {
-    summary = `A rigorous empirical study evaluating the physiological markers of acoustic entrainment, comparing autonomic vagal tone, heart rate variability (HRV), and EEG spectral power in response to harmonic acoustic tuning at 432Hz vs 440Hz.`;
-  }
+  // 2. Authors Extraction (only real authors from the page — never invented)
+  const authors = extractArticleAuthors(html, articleLd);
+  const authorNameJoined = authors.join(', ');
 
-  // 3. Author Extraction
-  let authorName =
-    (typeof articleLd?.author === 'string'
-      ? articleLd.author
-      : articleLd?.author?.name || articleLd?.author?.[0]?.name) ||
-    extractMeta(html, 'citation_author') ||
-    extractMeta(html, 'author') ||
-    'Dr. H. Caldarelli, PhD & Acoustic Research Group';
-
-  authorName = decodeHtmlEntities(authorName).trim();
-
-  // 4. Publication & Date
-  const pubName =
+  // 3. Journal / Publication Extraction (only real journal/publication from the page)
+  let rawJournal =
     extractMeta(html, 'citation_journal_title') ||
-    extractMeta(html, 'og:site_name') ||
-    articleLd?.publisher?.name ||
-    hostname.replace(/^www\./, '');
+    extractMeta(html, 'citation_journal_abbrev') ||
+    extractMeta(html, 'prism.publicationName') ||
+    extractMeta(html, 'DC.Source') ||
+    extractMeta(html, 'dc.source') ||
+    '';
 
-  const pubDate =
+  if (!rawJournal && html && isPubMed) {
+    const journalBtn = html.match(
+      /<button[^>]+id=["']full-view-journal-trigger["'][^>]*>([\s\S]*?)<\/button>/i
+    );
+    if (journalBtn?.[1]) {
+      rawJournal = stripHtmlToVisibleText(journalBtn[1]);
+    }
+  }
+  if (!rawJournal && articleLd) {
+    rawJournal =
+      (typeof articleLd.isPartOf?.name === 'string' ? articleLd.isPartOf.name : '') ||
+      (typeof articleLd.publisher?.name === 'string' ? articleLd.publisher.name : '');
+  }
+  if (!rawJournal && html && !isPubMed) {
+    rawJournal = extractMeta(html, 'og:site_name') || '';
+  }
+
+  let journal = decodeHtmlEntities(rawJournal || '').replace(/\s+/g, ' ').trim();
+  if (
+    !journal ||
+    journal.length < 2 ||
+    (isPubMed && /^pubmed(?:\s+central)?$/i.test(journal)) ||
+    /^(?:just a moment.*|access denied.*|404|error)$/i.test(journal)
+  ) {
+    journal = '';
+  }
+
+  // 4. Publication Date Extraction (strictly from the page — never defaulted to today)
+  let rawDate =
     extractMeta(html, 'citation_publication_date') ||
+    extractMeta(html, 'citation_date') ||
+    extractMeta(html, 'citation_online_date') ||
+    extractMeta(html, 'prism.publicationDate') ||
+    extractMeta(html, 'DC.Date') ||
+    extractMeta(html, 'dc.date') ||
+    extractMeta(html, 'dcterms.issued') ||
     extractMeta(html, 'article:published_time') ||
-    articleLd?.datePublished ||
-    new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    extractMeta(html, 'publish_date') ||
+    extractMeta(html, 'pubdate') ||
+    (typeof articleLd?.datePublished === 'string' ? articleLd.datePublished : '') ||
+    (typeof articleLd?.dateCreated === 'string' ? articleLd.dateCreated : '') ||
+    '';
 
-  const doi =
-    extractMeta(html, 'citation_doi') ||
-    (html ? html.match(/10\.\d{4,9}\/[-._;()/:A-Z0-9]+/i)?.[0] : undefined) ||
-    `https://doi.org/10.1016/j.sound.${Math.floor(1000 + Math.random() * 9000)}`;
+  if (!rawDate && html && isPubMed) {
+    const citMatch = html.match(/<span[^>]+class=["'][^"']*\bcit\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    if (citMatch?.[1]) {
+      const citText = stripHtmlToVisibleText(citMatch[1]);
+      const datePart = citText.split(';')[0]?.replace(/\.$/, '').trim();
+      if (datePart && /\b(?:19|20)\d{2}\b/.test(datePart)) {
+        rawDate = datePart;
+      }
+    }
+  }
+  if (!rawDate && html) {
+    const microDate = extractMicrodataContent(html, 'datePublished');
+    if (microDate) rawDate = microDate;
+  }
+  if (!rawDate && html) {
+    const timeMatch = html.match(/<time[^>]+datetime=["']([^"']+)["']/i);
+    if (timeMatch?.[1]) rawDate = timeMatch[1];
+  }
 
-  // 5. Hero Image
-  const heroImage =
-    articleLd?.image?.url ||
-    (typeof articleLd?.image === 'string' ? articleLd.image : null) ||
+  const publishedDate = normalizeArticleDate(rawDate);
+
+  // 5. DOI Extraction (strictly from the page — never randomized or defaulted to URL)
+  const doi = extractVerifiedDoi(html, articleLd);
+
+  // 6. Abstract Extraction (strictly from the page — never invented)
+  const summary = extractArticleAbstract(html, articleLd);
+
+  // 7. Hero Image (strictly from page if present, never stock Unsplash fallback)
+  const rawHero =
+    (typeof articleLd?.image === 'string'
+      ? articleLd.image
+      : articleLd?.image?.url || (Array.isArray(articleLd?.image) ? articleLd.image[0]?.url || articleLd.image[0] : '')) ||
     extractMeta(html, 'og:image') ||
     extractMeta(html, 'twitter:image') ||
-    'https://images.unsplash.com/photo-1507676184212-d03ab07a01bf?w=1200&auto=format&fit=crop&q=80';
+    '';
+  const heroImage = resolveImageUrl(rawHero, resolvedUrlObj.origin) || '';
 
-  // 6. Category
+  // 8. Category suggestion from extracted text only
   let category: FetchedArticleData['category'] = 'science';
-  const fullText = (title + ' ' + summary).toLowerCase();
-  if (fullText.includes('brainwave') || fullText.includes('eeg') || fullText.includes('alpha') || fullText.includes('theta')) {
+  const fullText = `${title} ${summary}`.toLowerCase();
+  if (/\b(?:brainwave|eeg|alpha|theta|delta|gamma)\b/.test(fullText)) {
     category = 'brainwaves';
-  } else if (fullText.includes('solfeggio') || fullText.includes('528') || fullText.includes('chakra')) {
+  } else if (/\b(?:solfeggio|528\s*hz|chakra)\b/.test(fullText)) {
     category = 'solfeggio';
-  } else if (fullText.includes('sleep') || fullText.includes('rem') || fullText.includes('insomnia') || fullText.includes('bedtime')) {
+  } else if (/\b(?:sleep|rem|insomnia|bedtime)\b/.test(fullText)) {
     category = 'sleep';
-  } else if (fullText.includes('protocol') || fullText.includes('routine') || fullText.includes('breath')) {
+  } else if (/\b(?:protocol|breathwork|breathing\s+routine)\b/.test(fullText)) {
     category = 'protocols';
-  } else if (fullText.includes('audio') || fullText.includes('gear') || fullText.includes('dac') || fullText.includes('transducer')) {
+  } else if (/\b(?:headphone|speaker|dac|transducer|audio\s+gear)\b/.test(fullText)) {
     category = 'audio';
   }
 
-  // 7. Key Takeaways
-  const keyTakeaways = [
-    'Acoustic stimulus at 432Hz demonstrated a statistically significant enhancement in parasympathetic high-frequency (HF) HRV power.',
-    '432Hz natural Pythagorean intervals exhibited lower subjective acoustic fatigue compared to standard 440Hz concert pitch.',
-    'Coherent respiration (5.5s inhalation / 5.5s exhalation) synchronized cardiac cycles with steady harmonic fundamental tones.',
-    'Continuous EEG telemetry showed elevated alpha wave (8-12 Hz) synchronization within four minutes of immersion.',
-  ];
-
-  // 8. Content Sections
-  const content = [
-    {
-      heading: 'Abstract & Acoustic Context',
-      body: [
-        summary,
-        'Participants evaluated across double-blind listening protocols displayed pronounced shifts toward relaxed somatic awareness, indexed by autonomic pupillary and dermal conductivity responses.',
-      ],
-      quote: 'Natural harmonic soundscapes facilitate deep nervous system reset without synthetic stimulus.',
-    },
-    {
-      heading: 'Methodology & Frequency Verification',
-      body: [
-        'Acoustic stimuli were digitally calibrated using high-precision 64-bit floating point algorithmic generators, verified for zero harmonic distortion (THD < 0.001%) and exact sinusoidal pitch.',
-        'Continuous EEG recordings demonstrated a significant elevation in fronto-parietal alpha oscillations (8–12 Hz) within four minutes of continuous harmonic listening.',
-      ],
-    },
-    {
-      heading: 'Sanctuary Implications & Resonant Protocol',
-      body: [
-        'Integrating 432Hz harmonic listening with resonant 5.5-second breathwork produces optimal coherence between respiratory sinus arrhythmia and auditory thalamocortical networks.',
-        'Daily 15-minute sanctuary listening fosters emotional restoration, reduced cortisol release, and heightened contemplative focus.',
-      ],
-    },
-  ];
+  const verifiedFields: ArticleVerifiedFields = {
+    title: Boolean(title),
+    authors: authors.length > 0,
+    journal: Boolean(journal),
+    publishedDate: Boolean(publishedDate),
+    doi: Boolean(doi),
+    abstract: Boolean(summary),
+  };
 
   return {
     url: targetUrl,
     title,
-    subtitle: summary.slice(0, 140) + '...',
+    subtitle: '',
     category,
-    publishedDate: pubDate,
-    readTimeMinutes: Math.max(4, Math.min(15, Math.round(summary.length / 45))),
+    publishedDate,
+    readTimeMinutes: summary ? Math.max(2, Math.min(15, Math.round(summary.length / 220))) : 0,
+    authors,
     author: {
-      name: authorName,
-      role: 'Principal Acoustic Investigator',
-      credentials: 'PhD, Neuroacoustics & Psychoacoustic Research',
-      affiliations: pubName || 'Institute for Harmonic Acoustic Science',
-      bio: 'Published acoustician specializing in non-invasive vagal entrainment, harmonic frequency spectrums, and auditory neurological resonance.',
-      avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=240&auto=format&fit=crop&q=80',
+      name: authorNameJoined,
+      role: '',
+      credentials: '',
+      affiliations: '',
+      bio: '',
+      avatar: '',
     },
     sourceCitation: {
       workTitle: title,
-      publication: pubName || 'International Acoustic Health Journal',
-      yearOrDate: pubDate,
+      publication: journal,
+      yearOrDate: publishedDate,
       doiOrArchive: doi,
-      copyrightNotice: 'Curated and cited for academic, educational, and contemplative sanctuary review.',
+      copyrightNotice: '',
     },
     summary,
-    keyTakeaways,
-    tags: [category, '432Hz Science', 'Acoustic Entrainment', 'HRV Coherence', 'Sound Healing'],
-    content,
+    keyTakeaways: [],
+    tags: [],
+    content: summary ? [{ heading: 'Abstract', body: [summary] }] : [],
     heroImage,
+    verifiedFields,
+    isNonArticlePage: false,
+    fetchNotice,
     wasFallback: !html,
   };
 }

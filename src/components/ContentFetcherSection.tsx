@@ -86,6 +86,132 @@ function isCategoryOrCollectionUrlClient(urlObj: URL): boolean {
   return false;
 }
 
+const ARTICLE_PAGE_WARNING =
+  'This does not look like an article. Paste a specific article link.';
+
+function isNonArticleUrlClient(urlObj: URL): boolean {
+  const host = urlObj.hostname.toLowerCase();
+  const path = urlObj.pathname.replace(/\/+$/, '') || '/';
+  const lowerPath = path.toLowerCase();
+
+  // Explicit single-article URLs (never flag these)
+  const isPubMedSingle =
+    (host.includes('pubmed.ncbi.nlm.nih.gov') && /^\/\d{5,10}(?:\/[^/?#]+)?$/i.test(path)) ||
+    /^\/pubmed\/\d{5,10}(?:\/|$)/i.test(lowerPath) ||
+    /\/pmc\/articles\/pmc\d+/i.test(lowerPath) ||
+    (host.includes('pmc.') && /^\/articles\/pmc\d+/i.test(lowerPath));
+  if (isPubMedSingle) return false;
+
+  if (
+    ((host === 'doi.org' || host === 'dx.doi.org') && /^\/10\.\d{4,9}\/\S+/i.test(path)) ||
+    /\/doi\/(?:abs\/|full\/|epdf\/|pdf\/)?10\.\d{4,9}\//i.test(path)
+  ) {
+    return false;
+  }
+
+  const hasListingSubpath =
+    /\/(?:categor(?:y|ies)|tags?|topics?|subjects?|archive|archives|search|page|author|authors|feed|rss)(?:\/|$)/i.test(
+      lowerPath
+    );
+
+  if (
+    !hasListingSubpath &&
+    (/\/articles\/[^/?#]+/i.test(lowerPath) ||
+      /\/article\/[^/?#]+/i.test(lowerPath) ||
+      /\/abs\/[^/?#]+/i.test(lowerPath) ||
+      /\/science\/article\/[^/?#]+/i.test(lowerPath) ||
+      /\/content\/[^/?#]+\/[^/?#]+/i.test(lowerPath) ||
+      /\/p\/[^/?#]+/i.test(lowerPath) ||
+      /\/@[^/?#]+\/[^/?#]+/i.test(lowerPath) ||
+      /\/\d{4}\/\d{2}\/[^/?#]+/i.test(lowerPath) ||
+      /\/(?:blog|post|posts|paper|papers|study|studies|research|publication|publications|journal)\/[^/?#]+/i.test(
+        lowerPath
+      ))
+  ) {
+    return false;
+  }
+
+  const segments = lowerPath.split('/').filter(Boolean);
+  if (segments.length === 0) return true;
+  if (segments.length === 1 && /^[a-z]{2}(?:-[a-z]{2})?$/i.test(segments[0])) return true;
+
+  const bareRoots = new Set([
+    'articles',
+    'article',
+    'blog',
+    'blogs',
+    'news',
+    'posts',
+    'post',
+    'papers',
+    'paper',
+    'research',
+    'science',
+    'studies',
+    'study',
+    'publications',
+    'journals',
+    'journal',
+    'archive',
+    'archives',
+    'library',
+    'topics',
+    'subjects',
+    'categories',
+    'category',
+    'tags',
+    'tag',
+    'authors',
+    'author',
+    'search',
+    'browse',
+    'explore',
+    'discover',
+    'trending',
+    'latest',
+    'popular',
+    'featured',
+    'home',
+    'index',
+    'index.html',
+    'about',
+    'contact',
+    'shop',
+    'store',
+    'products',
+    'collections',
+  ]);
+  if (segments.length === 1 && bareRoots.has(segments[0])) return true;
+  if (segments.length === 2 && /^[a-z]{2}(?:-[a-z]{2})?$/i.test(segments[0]) && bareRoots.has(segments[1])) {
+    return true;
+  }
+
+  if (
+    /(?:^|\/)(?:categor(?:y|ies)|tags?|topics?|subjects?|sections?|channels?|collections?|archives?|search|browse|directory|authors?|contributors?|page|pages|feed|rss)(?:\/|$)/i.test(
+      lowerPath
+    )
+  ) {
+    return true;
+  }
+
+  if (/^\/\d{4}(?:\/\d{1,2})?$/.test(lowerPath)) return true;
+
+  const sp = urlObj.searchParams;
+  if (
+    sp.has('term') ||
+    sp.has('q') ||
+    sp.has('query') ||
+    sp.has('search') ||
+    sp.has('search_query') ||
+    sp.has('k') ||
+    (sp.has('s') && (lowerPath === '/' || lowerPath === '/s' || lowerPath.includes('search')))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 function renderFieldStatusBadge(isVerified: boolean) {
   return isVerified ? (
     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-medium normal-case tracking-normal">
@@ -235,8 +361,10 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
   useEffect(() => {
     if (destination === 'shop' && !allowShop && allowBlog) {
       setDestination('blog');
+      setFetchError(null);
     } else if (destination === 'blog' && !allowBlog && allowShop) {
       setDestination('shop');
+      setFetchError(null);
     }
   }, [allowShop, allowBlog, destination]);
 
@@ -312,6 +440,14 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
       return;
     }
 
+    // Science Blog Rule 4: Block home / category / listing URLs immediately without creating a preview
+    if (destination === 'blog' && isNonArticleUrlClient(parsedUrl)) {
+      setExtractedProduct(null);
+      setExtractedArticle(null);
+      setFetchError(ARTICLE_PAGE_WARNING);
+      return;
+    }
+
     setIsFetching(true);
     setFetchError(null);
     setExtractedProduct(null);
@@ -379,7 +515,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
             : 'No structured product fields were found on this page. Missing fields are marked "Not found".'
         );
       } else {
-        // Blog destination
+        // Blog destination (strictly real page data — never invented defaults)
         const res = await fetch('/api/fetch-article-metadata', {
           method: 'POST',
           credentials: 'include',
@@ -389,13 +525,47 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
           },
           body: JSON.stringify({ url: queryUrl }),
         });
-        const data: any = await res.json();
-        if (data.success && data.article) {
-          setExtractedArticle(data.article);
-          showToast('Article and human author metadata successfully extracted.');
-        } else {
-          throw new Error(data.error || 'Failed to extract article metadata');
+
+        let data: any = null;
+        try {
+          data = await res.json();
+        } catch {}
+
+        if (data?.isNonArticlePage || data?.article?.isNonArticlePage) {
+          setExtractedArticle(null);
+          setFetchError(data?.error || data?.article?.articleWarning || ARTICLE_PAGE_WARNING);
+          return;
         }
+
+        if (!res.ok || !data?.success || !data?.article) {
+          setExtractedArticle(null);
+          setFetchError(
+            data?.error ||
+              'Could not fetch this article page to extract real data. Please verify the link and try again.'
+          );
+          return;
+        }
+
+        const art: FetchedArticleData = data.article;
+        const vf = art.verifiedFields || {
+          title: Boolean(art.title?.trim()),
+          authors: Boolean(art.author?.name?.trim()),
+          journal: Boolean(art.sourceCitation?.publication?.trim()),
+          publishedDate: Boolean(art.publishedDate?.trim()),
+          doi: Boolean(art.sourceCitation?.doiOrArchive?.trim()),
+          abstract: Boolean(art.summary?.trim()),
+        };
+        const verifiedCount = Object.values(vf).filter(Boolean).length;
+
+        setExtractedArticle({
+          ...art,
+          verifiedFields: vf,
+        });
+        showToast(
+          verifiedCount > 0
+            ? `Extracted ${verifiedCount} of 6 verified article fields from page. Missing fields are marked "Not found".`
+            : 'No structured article fields were found on this page. Missing fields are marked "Not found".'
+        );
       }
     } catch (err: any) {
       if (destination === 'shop') {
@@ -408,51 +578,12 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
         return;
       }
 
-      console.warn('[Fetcher] Article extraction notice, generating fallback draft:', err);
-      {
-        const urlObj = new URL(queryUrl);
-        const slug = urlObj.pathname.split('/').filter(Boolean).pop() || 'Acoustic Sound Research';
-        const title = slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-        setExtractedArticle({
-          url: queryUrl,
-          title: title || 'Acoustic Harmonics & Psychoacoustic Neural Entrainment Study',
-          subtitle: 'Empirical inquiry into human auditory resonance and autonomous restorative response.',
-          category: 'science',
-          publishedDate: '2026',
-          readTimeMinutes: 6,
-          author: {
-            name: 'Authorized Contributing Scholar',
-            role: 'Human Research Author & Acoustician',
-            credentials: 'Peer-Reviewed Acoustic Literature Contributor',
-            affiliations: 'Acoustic Neuroscience Collaborative',
-            bio: 'Investigates sound frequency physics, bio-resonance, and auditory cortical synchronization.',
-            avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&auto=format&fit=crop&q=80',
-          },
-          sourceCitation: {
-            workTitle: title,
-            publication: urlObj.hostname,
-            yearOrDate: '2026',
-            doiOrArchive: queryUrl,
-            copyrightNotice: 'Synthesized with full attribution under scholarly open access fair use.',
-          },
-          summary: 'A comprehensive study evaluating the biological and psychological effects of harmonic acoustic frequencies on stress markers, parasympathetic tone, and cerebral alpha rhythm synchrony.',
-          keyTakeaways: [
-            'Empirically confirms subjective calm during 432Hz acoustic sessions.',
-            'Links harmonic acoustic overtones to vagal autonomic down-regulation.',
-            'Highlights the importance of non-fatiguing acoustic listening environments.',
-          ],
-          tags: ['Acoustic Science', 'Human Author', 'Harmonic Resonance', '432Hz'],
-          content: [
-            {
-              heading: 'Theoretical Foundation & Empirical Scope',
-              body: [
-                'Recent psychoacoustic investigations reveal that non-standard acoustic tuning influences emotional valence and physiological recovery rates during meditative rest.',
-              ],
-            },
-          ],
-        });
-      }
-      showToast('Extracted link metadata with structured defaults.');
+      console.warn('[Fetcher] Science article extraction failed:', err);
+      setExtractedArticle(null);
+      setFetchError(
+        err?.message ||
+          'Could not fetch this article page to extract real data. No placeholder preview was created.'
+      );
     } finally {
       setIsFetching(false);
     }
@@ -715,6 +846,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                       setDestination('shop');
                       setExtractedProduct(null);
                       setExtractedArticle(null);
+                      setFetchError(null);
                     }}
                     className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                       destination === 'shop'
@@ -733,6 +865,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                       setDestination('blog');
                       setExtractedProduct(null);
                       setExtractedArticle(null);
+                      setFetchError(null);
                     }}
                     className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                       destination === 'blog'
@@ -1522,89 +1655,201 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
           {/* =============================================================== */}
           {extractedArticle && destination === 'blog' && (
             <div className="bg-slate-900 border border-indigo-500/40 rounded-2xl p-4 sm:p-6 space-y-4 shadow-xl animate-in fade-in">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
                 <div className="flex items-center gap-2 text-xs text-indigo-400 font-semibold">
                   <CheckCircle2 className="w-4 h-4" />
                   <span>Extracted Research Article Preview</span>
                 </div>
-                <span className="text-xs text-slate-400 font-mono">
-                  Publication: <strong className="text-sky-300">{extractedArticle.sourceCitation?.publication}</strong>
-                </span>
+                {extractedArticle.sourceCitation?.publication && (
+                  <span className="text-xs text-slate-400 font-mono">
+                    Journal: <strong className="text-sky-300">{extractedArticle.sourceCitation.publication}</strong>
+                  </span>
+                )}
               </div>
 
+              {extractedArticle.fetchNotice && (
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                  <span>{extractedArticle.fetchNotice}</span>
+                </div>
+              )}
+
               <div className="space-y-4">
-                {/* Headline & Subtitle */}
-                <div>
+                {/* 1. Article Title */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                      Title:
+                    </label>
+                    {renderFieldStatusBadge(
+                      Boolean(extractedArticle.verifiedFields?.title && extractedArticle.title.trim())
+                    )}
+                  </div>
                   <input
                     type="text"
                     value={extractedArticle.title}
                     onChange={(e) =>
-                      setExtractedArticle({ ...extractedArticle, title: e.target.value })
+                      setExtractedArticle({
+                        ...extractedArticle,
+                        title: e.target.value,
+                        sourceCitation: {
+                          ...extractedArticle.sourceCitation,
+                          workTitle: e.target.value,
+                        },
+                      })
                     }
-                    className="w-full text-base sm:text-lg font-bold text-slate-100 bg-transparent border-b border-slate-800 focus:border-sky-400 pb-1 focus:outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={extractedArticle.subtitle}
-                    onChange={(e) =>
-                      setExtractedArticle({ ...extractedArticle, subtitle: e.target.value })
-                    }
-                    className="w-full text-xs text-slate-400 bg-transparent border-b border-slate-800 focus:border-sky-400 pt-1 pb-1 focus:outline-none"
+                    placeholder="Not found on page"
+                    className="w-full text-base sm:text-lg font-bold text-slate-100 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
                   />
                 </div>
 
-                {/* Human Author Attribution Card */}
-                <div className="p-3.5 bg-slate-950/80 border border-slate-800 rounded-xl flex items-start gap-3">
-                  <img
-                    src={extractedArticle.author?.avatar || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&auto=format&fit=crop&q=80'}
-                    alt={extractedArticle.author?.name}
-                    className="w-12 h-12 rounded-xl object-cover border border-indigo-500/40 shrink-0"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-slate-100">
-                        {extractedArticle.author?.name}
-                      </span>
-                      <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 font-mono">
-                        Verified Human Author
-                      </span>
+                {/* 2. Authors (Shown only when real authors were extracted; never defaults or shows fake author card/photo/badges) */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                      Authors:
+                    </label>
+                    {renderFieldStatusBadge(
+                      Boolean(extractedArticle.verifiedFields?.authors && extractedArticle.author?.name?.trim())
+                    )}
+                  </div>
+                  {extractedArticle.verifiedFields?.authors ? (
+                    <input
+                      type="text"
+                      value={extractedArticle.author.name}
+                      onChange={(e) =>
+                        setExtractedArticle({
+                          ...extractedArticle,
+                          author: {
+                            ...extractedArticle.author,
+                            name: e.target.value,
+                          },
+                        })
+                      }
+                      className="w-full text-xs text-slate-100 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 focus:border-sky-400 focus:outline-none"
+                    />
+                  ) : (
+                    <p className="text-xs text-slate-500 bg-slate-950/60 border border-slate-800/80 rounded-xl px-3 py-2">
+                      No authors found on page.
+                    </p>
+                  )}
+                </div>
+
+                {/* 3, 4, 5. Journal, Publication Date, DOI */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <label className="text-[11px] font-semibold text-slate-400">
+                        Journal:
+                      </label>
+                      {renderFieldStatusBadge(
+                        Boolean(
+                          extractedArticle.verifiedFields?.journal &&
+                            extractedArticle.sourceCitation?.publication?.trim()
+                        )
+                      )}
                     </div>
-                    <p className="text-[11px] text-slate-400">
-                      {extractedArticle.author?.role} · {extractedArticle.author?.affiliations}
-                    </p>
-                    <p className="text-[10px] text-slate-500 italic">
-                      "{extractedArticle.author?.bio}"
-                    </p>
+                    <input
+                      type="text"
+                      value={extractedArticle.sourceCitation?.publication || ''}
+                      onChange={(e) =>
+                        setExtractedArticle({
+                          ...extractedArticle,
+                          sourceCitation: {
+                            ...extractedArticle.sourceCitation,
+                            publication: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder="Not found"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <label className="text-[11px] font-semibold text-slate-400">
+                        Publication Date:
+                      </label>
+                      {renderFieldStatusBadge(
+                        Boolean(
+                          extractedArticle.verifiedFields?.publishedDate &&
+                            extractedArticle.publishedDate?.trim()
+                        )
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={extractedArticle.publishedDate || ''}
+                      onChange={(e) =>
+                        setExtractedArticle({
+                          ...extractedArticle,
+                          publishedDate: e.target.value,
+                          sourceCitation: {
+                            ...extractedArticle.sourceCitation,
+                            yearOrDate: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder="Not found"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 font-mono placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <label className="text-[11px] font-semibold text-slate-400">
+                        DOI:
+                      </label>
+                      {renderFieldStatusBadge(
+                        Boolean(
+                          extractedArticle.verifiedFields?.doi &&
+                            extractedArticle.sourceCitation?.doiOrArchive?.trim()
+                        )
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={extractedArticle.sourceCitation?.doiOrArchive || ''}
+                      onChange={(e) =>
+                        setExtractedArticle({
+                          ...extractedArticle,
+                          sourceCitation: {
+                            ...extractedArticle.sourceCitation,
+                            doiOrArchive: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder="Not found"
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-sky-300 font-mono placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
+                    />
                   </div>
                 </div>
 
-                {/* Citation & DOI Box */}
-                <div className="p-3 bg-slate-950/60 border border-slate-800/80 rounded-xl text-xs space-y-1">
-                  <div className="flex items-center justify-between text-slate-400 text-[11px]">
-                    <span className="font-semibold text-slate-300">Scholarly Citation &amp; Source:</span>
-                    <span>DOI / Archive: {extractedArticle.sourceCitation?.doiOrArchive || 'Direct Record'}</span>
+                {/* 6. Abstract */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                      Abstract:
+                    </label>
+                    {renderFieldStatusBadge(
+                      Boolean(extractedArticle.verifiedFields?.abstract && extractedArticle.summary?.trim())
+                    )}
                   </div>
-                  <p className="text-slate-300 font-mono text-[11px]">
-                    {extractedArticle.sourceCitation?.workTitle} ({extractedArticle.sourceCitation?.publication}, {extractedArticle.sourceCitation?.yearOrDate})
-                  </p>
-                  <p className="text-[10px] text-slate-400">
-                    License: {extractedArticle.sourceCitation?.copyrightNotice}
-                  </p>
-                </div>
-
-                {/* Abstract Summary */}
-                <div>
-                  <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
-                    Abstract &amp; Synthesis:
-                  </span>
                   <textarea
-                    rows={3}
+                    rows={5}
                     value={extractedArticle.summary}
                     onChange={(e) =>
-                      setExtractedArticle({ ...extractedArticle, summary: e.target.value })
+                      setExtractedArticle({
+                        ...extractedArticle,
+                        summary: e.target.value,
+                        content: e.target.value.trim()
+                          ? [{ heading: 'Abstract', body: [e.target.value] }]
+                          : [],
+                      })
                     }
-                    className="w-full text-xs text-slate-300 bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 focus:border-sky-400 focus:outline-none"
+                    placeholder="Not found on page"
+                    className="w-full text-xs text-slate-300 bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
                   />
                 </div>
 

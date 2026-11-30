@@ -22,6 +22,7 @@ import {
   verifyEdgeTeamPermission,
 } from './edge-admin-auth.mjs';
 import { fetchEdgeProductMetadata } from './edge-product-fetcher.mjs';
+import { fetchEdgeArticleMetadata } from './edge-article-fetcher.mjs';
 
 const PRIMARY_HOST = 'aura432hz.com';
 const ALT_HOST = 'www.aura432hz.com';
@@ -865,6 +866,82 @@ async function handleApiRequest(request, url, env) {
         {
           success: false,
           error: err?.message || 'Failed to fetch product metadata',
+        },
+        400,
+        corsHeaders
+      );
+    }
+  }
+
+  if (pathname === '/api/fetch-article-metadata') {
+    if (method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: { ...corsHeaders, 'Cache-Control': 'no-store' },
+      });
+    }
+    if (method !== 'POST') {
+      return jsonResponse(
+        { ok: false, error: 'Method Not Allowed. Use POST.' },
+        405,
+        { ...corsHeaders, Allow: 'POST, OPTIONS' }
+      );
+    }
+
+    const adminVerified = await verifyEdgeAdminRequestSession(request, env, {
+      requireCsrfOnCookie: true,
+    });
+    if (!adminVerified?.session) {
+      const teamVerified = await verifyEdgeTeamPermission(request, ['manage_blog']);
+      if (!teamVerified.ok) {
+        return jsonResponse(
+          {
+            success: false,
+            error: 'Forbidden: Active administrator or Blog & Science Editor permission required.',
+          },
+          403,
+          corsHeaders
+        );
+      }
+    }
+
+    let body = {};
+    try {
+      const raw = await request.text();
+      if (raw && raw.length <= 16 * 1024) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed;
+      }
+    } catch {
+      return jsonResponse({ success: false, error: 'Malformed JSON payload.' }, 400, corsHeaders);
+    }
+
+    const targetUrl = typeof body.url === 'string' ? body.url.trim() : '';
+    if (!targetUrl) {
+      return jsonResponse({ success: false, error: 'Valid URL is required' }, 400, corsHeaders);
+    }
+
+    try {
+      const article = await fetchEdgeArticleMetadata(targetUrl);
+      if (article?.isNonArticlePage) {
+        return jsonResponse(
+          {
+            success: false,
+            isNonArticlePage: true,
+            error:
+              article.articleWarning ||
+              'This does not look like an article. Paste a specific article link.',
+          },
+          422,
+          corsHeaders
+        );
+      }
+      return jsonResponse({ success: true, article }, 200, corsHeaders);
+    } catch (err) {
+      return jsonResponse(
+        {
+          success: false,
+          error: err?.message || 'Failed to fetch article metadata',
         },
         400,
         corsHeaders

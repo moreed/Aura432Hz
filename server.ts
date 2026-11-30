@@ -426,6 +426,15 @@ app.post('/api/fetch-article-metadata', async (req, res) => {
       return res.status(400).json({ error: 'Valid URL is required' });
     }
     const article = await fetchArticleMetadata(url.trim());
+    if (article.isNonArticlePage) {
+      return res.status(422).json({
+        success: false,
+        isNonArticlePage: true,
+        error:
+          article.articleWarning ||
+          'This does not look like an article. Paste a specific article link.',
+      });
+    }
     return res.json({ success: true, article });
   } catch (error: any) {
     console.error('Error fetching article metadata:', error);
