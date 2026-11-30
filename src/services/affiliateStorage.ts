@@ -178,117 +178,42 @@ class AffiliateStorageService {
    * Fetch external product link metadata via server API endpoint or fallback extractor
    */
   public async fetchProductFromUrl(url: string): Promise<FetchedProductData> {
-    try {
-      let authHeaders: Record<string, string> = { ...getAdminAuthHeaders() };
-      if (!authHeaders.Authorization) {
-        try {
-          const { getStaffOrAdminAuthHeaders } = await import('./firebase');
-          authHeaders = await getStaffOrAdminAuthHeaders();
-        } catch {}
-      }
-      const response = await fetch('/api/fetch-product-metadata', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders,
-        },
-        body: JSON.stringify({ url }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Server returned ${response.status}`);
-      }
-
-      const data: any = await response.json();
-      if (data.success && data.product) {
-        return data.product;
-      }
-      throw new Error(data.error || 'Failed to extract product data');
-    } catch (err) {
-      console.warn('[AffiliateStorage] API fetch failed, generating client-side fallback parsing:', err);
-      // Client-side fallback extractor
-      const urlObj = new URL(url);
-      const slug = urlObj.pathname.split('/').filter(Boolean).pop() || 'Acoustic Product';
-      const cleanTitle = slug
-        .replace(/[-_]+/g, ' ')
-        .replace(/\b(dp|product|item|ref|gp)\b/gi, '')
-        .replace(/\b\w/g, (c) => c.toUpperCase())
-        .trim();
-
-      // Check if URL is an Amazon product link to extract genuine ASIN photos
-      const asinRegexes = [
-        /(?:dp|gp\/product|product|d)\/([A-Z0-9]{10})/i,
-        /[?&]asin=([A-Z0-9]{10})/i,
-        /\/([A-Z0-9]{10})(?:[/?#]|$)/i,
-      ];
-      let asin: string | null = null;
-      for (const rx of asinRegexes) {
-        const m = url.match(rx);
-        if (m && m[1] && m[1].length === 10) {
-          asin = m[1].toUpperCase();
-          break;
-        }
-      }
-
-      const realPhotos: string[] = [];
-      if (asin) {
-        realPhotos.push(
-          `https://images-na.ssl-images-amazon.com/images/P/${asin}.01.MAIN.LZZZZZZZ.jpg`,
-          `https://m.media-amazon.com/images/P/${asin}.01._SCLZZZZZZZ_.jpg`,
-          `https://images-na.ssl-images-amazon.com/images/P/${asin}.01.PT01.LZZZZZZZ.jpg`,
-          `https://images-na.ssl-images-amazon.com/images/P/${asin}.01.PT02.LZZZZZZZ.jpg`,
-          `https://images-na.ssl-images-amazon.com/images/P/${asin}.01.PT03.LZZZZZZZ.jpg`
-        );
-      } else {
-        realPhotos.push(
-          'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
-          'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=800&auto=format&fit=crop&q=80'
-        );
-      }
-
-      const defaultHarmonic = '432Hz Concert Pitch (Natural Harmonic / Heart Tuning)';
-      const mainDesc =
-        'High-resonance instrument tested for 432Hz harmonic alignment and serene meditative contemplation.';
-      const shortDesc = 'High-resonance instrument tested for 432Hz harmonic alignment and meditative peace.';
-      const longDesc = `${mainDesc}\n\nSanctuary Harmonic Dossier:\n- Harmonic Tuning: Calibrated for ${defaultHarmonic}.\n- Audio Compatibility: Pairs seamlessly with 432Hz Sanctuary ambient sine waves.\n- Meditative Protocol: Ideal for daily intention setting and restorative alpha brainwave entrainment.`;
-
-      return {
-        url,
-        title: cleanTitle || '432Hz Sacred Acoustic Sanctuary Product',
-        tagline: 'Acoustic Sound Healing & Meditative Tool',
-        description: mainDesc,
-        shortDescription: shortDesc,
-        longDescription: longDesc,
-        harmonicSupported: defaultHarmonic,
-        price: '$79.00',
-        category: 'sound_healing',
-        partner: url.includes('amazon')
-          ? 'Amazon Associates'
-          : url.includes('thomann')
-          ? 'Thomann Music'
-          : 'Affiliate Partner',
-        rating: 4.9,
-        reviewsCount: 142,
-        photos: realPhotos,
-        image: realPhotos[0],
-        badge: '★ 432Hz Verified',
-        pros: [
-          'Acoustic tested for natural 432Hz resonance',
-          'Ethically sourced natural materials',
-          'Fast tracked delivery & verified warranty',
-        ],
-        sampleReviews: [
-          {
-            author: 'Elena R. (Sound Healer)',
-            rating: 5,
-            text: 'Resonant acoustic tone with outstanding sustain. Perfect for meditation sessions.',
-            date: 'Verified buyer',
-          },
-        ],
-        wasFallback: true,
-      };
+    let authHeaders: Record<string, string> = { ...getAdminAuthHeaders() };
+    if (!authHeaders.Authorization) {
+      try {
+        const { getStaffOrAdminAuthHeaders } = await import('./firebase');
+        authHeaders = await getStaffOrAdminAuthHeaders();
+      } catch {}
     }
+    const response = await fetch('/api/fetch-product-metadata', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
+      body: JSON.stringify({ url }),
+    });
+
+    let data: any = null;
+    try {
+      data = await response.json();
+    } catch {}
+
+    if (data?.isCategoryPage) {
+      throw new Error(
+        data.error || 'This looks like a category page. Paste a specific product link.'
+      );
+    }
+
+    if (!response.ok) {
+      throw new Error(data?.error || `Server returned ${response.status}`);
+    }
+
+    if (data?.success && data?.product) {
+      return data.product;
+    }
+    throw new Error(data?.error || 'Failed to extract product data');
   }
 }
 

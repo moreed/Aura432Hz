@@ -398,6 +398,13 @@ app.post('/api/fetch-product-metadata', async (req, res) => {
       return res.status(400).json({ error: 'Valid URL is required' });
     }
     const product = await fetchProductMetadata(url.trim());
+    if (product.isCategoryPage) {
+      return res.status(422).json({
+        success: false,
+        isCategoryPage: true,
+        error: product.categoryWarning || 'This looks like a category page. Paste a specific product link.',
+      });
+    }
     return res.json({ success: true, product });
   } catch (error: any) {
     console.error('Error fetching product metadata:', error);

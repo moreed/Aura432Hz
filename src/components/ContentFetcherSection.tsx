@@ -27,11 +27,78 @@ import {
   Send,
   RotateCcw,
 } from 'lucide-react';
-import { FetchedProductData, FetchedArticleData } from '../server/metadataFetcher';
+import type { FetchedProductData, FetchedArticleData } from '../server/metadataFetcher';
 import { stagingStorage, StagedContentDraft } from '../services/stagingStorage';
-import { affiliateStorage } from '../services/affiliateStorage';
 import { getAdminAuthHeaders } from '../services/adminAuth';
 import { MinimalPermissionUser } from '../services/teamPermissions';
+
+const CATEGORY_PAGE_WARNING =
+  'This looks like a category page. Paste a specific product link.';
+
+function isCategoryOrCollectionUrlClient(urlObj: URL): boolean {
+  const path = urlObj.pathname;
+  const lowerPath = path.toLowerCase().replace(/\/+$/, '') || '/';
+
+  // Explicit single-product URLs (never flag these as category pages)
+  if (
+    /(?:\/dp\/|\/gp\/product\/|\/gp\/aw\/d\/)[a-z0-9]{10}(?:[/?#]|$)/i.test(path) ||
+    /\/products\/[^/?#]+/i.test(lowerPath) ||
+    /\/product\/[^/?#]+/i.test(lowerPath) ||
+    /\/listing\/\d+/i.test(lowerPath) ||
+    /\/item\/[^/?#]+/i.test(lowerPath) ||
+    /\/p\/[^/?#]+/i.test(lowerPath) ||
+    /\/ip\/[^/?#]+/i.test(lowerPath) ||
+    /\/store\/detail\/[^/?#]+/i.test(lowerPath) ||
+    /\/pd\/[^/?#]+/i.test(lowerPath)
+  ) {
+    return false;
+  }
+
+  const segments = lowerPath.split('/').filter(Boolean);
+  if (segments.length === 0) return true;
+  if (segments.length === 1 && /^[a-z]{2}(?:-[a-z]{2})?$/i.test(segments[0])) {
+    return true;
+  }
+
+  const categoryPathRegex =
+    /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:collections?|categor(?:y|ies)|product-category|product-tag|cat|c|b|s|search|browse|catalog(?:ue)?|departments?|brands?|tags?|market|deals|offers|sale|new-arrivals|bestsellers|best-sellers|gp\/bestsellers|gp\/browse|gp\/new-releases|store\/category|shop\/category)(?:\/|$)/i;
+  if (categoryPathRegex.test(lowerPath)) return true;
+
+  if (/^\/c\d+(?:--|-|\/|$)/i.test(lowerPath)) return true;
+  if (/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:products|items|shop|store|all|all-products)$/i.test(lowerPath)) {
+    return true;
+  }
+
+  const sp = urlObj.searchParams;
+  if (
+    sp.has('k') ||
+    sp.has('q') ||
+    sp.has('search') ||
+    sp.has('query') ||
+    sp.has('search_query') ||
+    sp.has('node') ||
+    sp.has('rh') ||
+    (sp.has('s') && (lowerPath === '/' || lowerPath === '/s' || lowerPath.includes('search')))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function renderFieldStatusBadge(isVerified: boolean) {
+  return isVerified ? (
+    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-medium normal-case tracking-normal">
+      <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+      <span>Verified from page</span>
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/90 border border-slate-700 text-amber-300 text-[10px] font-medium normal-case tracking-normal">
+      <AlertCircle className="w-2.5 h-2.5 shrink-0" />
+      <span>Not found</span>
+    </span>
+  );
+}
 
 export const SANCTUARY_CATEGORIES: {
   value: FetchedProductData['category'];
@@ -229,10 +296,19 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
       return;
     }
 
+    let parsedUrl: URL;
     try {
-      new URL(queryUrl);
+      parsedUrl = new URL(queryUrl);
     } catch {
       setFetchError('Invalid URL structure. Ensure it begins with http:// or https://');
+      return;
+    }
+
+    // Rule 3: Block category / collection / search URLs immediately without creating a draft
+    if (destination === 'shop' && isCategoryOrCollectionUrlClient(parsedUrl)) {
+      setExtractedProduct(null);
+      setExtractedArticle(null);
+      setFetchError(CATEGORY_PAGE_WARNING);
       return;
     }
 
@@ -260,28 +336,48 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
           },
           body: JSON.stringify({ url: queryUrl }),
         });
-        const data: any = await res.json();
-        let prod: FetchedProductData;
-        if (data.success && data.product) {
-          prod = data.product;
-          showToast(`Product metadata & ${prod.photos?.length || 0} real photos successfully extracted!`);
-        } else {
-          // Client-side fallback via affiliateStorage
-          prod = await affiliateStorage.fetchProductFromUrl(queryUrl);
-          showToast('Product metadata extracted via fallback parser.');
+
+        let data: any = null;
+        try {
+          data = await res.json();
+        } catch {}
+
+        if (data?.isCategoryPage || data?.product?.isCategoryPage) {
+          setExtractedProduct(null);
+          setFetchError(data?.error || data?.product?.categoryWarning || CATEGORY_PAGE_WARNING);
+          return;
         }
 
-        if (!prod.harmonicSupported) {
-          prod.harmonicSupported = '432Hz Concert Pitch (Natural Harmonic / Heart Tuning)';
+        if (!res.ok || !data?.success || !data?.product) {
+          setExtractedProduct(null);
+          setFetchError(
+            data?.error ||
+              'Could not fetch this product page to extract real data. Please verify the link and try again.'
+          );
+          return;
         }
-        if (!prod.shortDescription) {
-          prod.shortDescription = handleAutoGenerateShort(prod);
-        }
-        if (!prod.longDescription) {
-          prod.longDescription = handleGenerateHarmonicTemplate(prod);
-        }
-        setExtractedProduct(prod);
+
+        const prod: FetchedProductData = data.product;
+        const vf = prod.verifiedFields || {
+          title: Boolean(prod.title?.trim()),
+          price: Boolean(prod.price?.trim()),
+          description: Boolean(prod.description?.trim()),
+          images: Array.isArray(prod.photos) && prod.photos.length > 0,
+          rating: prod.rating !== null && prod.rating !== undefined,
+          reviewsCount: prod.reviewsCount !== null && prod.reviewsCount !== undefined,
+        };
+        const verifiedCount = Object.values(vf).filter(Boolean).length;
+
+        setExtractedProduct({
+          ...prod,
+          verifiedFields: vf,
+        });
         setProductDescTab('original');
+        showToast(
+          verifiedCount > 0
+            ? `Extracted ${verifiedCount} of 6 verified fields from page. Missing fields are marked "Not found".`
+            : 'No structured product fields were found on this page. Missing fields are marked "Not found".'
+        );
       } else {
         // Blog destination
         const res = await fetch('/api/fetch-article-metadata', {
@@ -302,11 +398,18 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
         }
       }
     } catch (err: any) {
-      console.warn('[Fetcher] Extraction notice, generating intelligent fallback draft:', err);
       if (destination === 'shop') {
-        const fallback = await affiliateStorage.fetchProductFromUrl(queryUrl);
-        setExtractedProduct(fallback);
-      } else {
+        console.warn('[Fetcher] Shop product extraction failed:', err);
+        setExtractedProduct(null);
+        setFetchError(
+          err?.message ||
+            'Could not fetch this product page to extract real data. No placeholder draft was created.'
+        );
+        return;
+      }
+
+      console.warn('[Fetcher] Article extraction notice, generating fallback draft:', err);
+      {
         const urlObj = new URL(queryUrl);
         const slug = urlObj.pathname.split('/').filter(Boolean).pop() || 'Acoustic Sound Research';
         const title = slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
@@ -768,53 +871,100 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                     Partner: <strong className="text-sky-300">{extractedProduct.partner}</strong>
                   </span>
                   <span className="text-slate-600">·</span>
-                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono font-bold">
-                    {extractedProduct.photos?.length || 0} Real Photos Found
-                  </span>
+                  {extractedProduct.photos && extractedProduct.photos.length > 0 ? (
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono font-bold">
+                      {extractedProduct.photos.length} Real Photos Found
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-amber-300 text-[10px] font-mono font-bold">
+                      Images: Not found
+                    </span>
+                  )}
                 </div>
               </div>
+
+              {extractedProduct.fetchNotice && (
+                <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-500/35 text-xs text-amber-200 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
+                  <span>{extractedProduct.fetchNotice}</span>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 {/* ========================================================= */}
                 {/* LEFT COLUMN: REAL PHOTO MANAGER & GALLERY (5 of 12 cols)  */}
                 {/* ========================================================= */}
                 <div className="lg:col-span-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                      <ImageIcon className="w-3.5 h-3.5 text-sky-400" />
-                      <span>Real Product Photos ({extractedProduct.photos?.length || 0})</span>
-                    </span>
-                    <span className="text-[10px] text-slate-400">
-                      Click any photo to set as cover
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                        <ImageIcon className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Images ({extractedProduct.photos?.length || 0})</span>
+                      </span>
+                      {renderFieldStatusBadge(
+                        Boolean(
+                          extractedProduct.verifiedFields?.images &&
+                            extractedProduct.photos &&
+                            extractedProduct.photos.length > 0
+                        )
+                      )}
+                    </div>
+                    {extractedProduct.photos && extractedProduct.photos.length > 0 && (
+                      <span className="text-[10px] text-slate-400">
+                        Click any photo to set as cover
+                      </span>
+                    )}
                   </div>
 
                   {/* Primary Large Cover Photo */}
-                  <div className="aspect-square rounded-2xl bg-slate-950 border border-slate-800 overflow-hidden relative group/img shadow-inner">
-                    <img
-                      src={extractedProduct.image || extractedProduct.photos?.[0]}
-                      alt={extractedProduct.title}
-                      className="w-full h-full object-cover transition-transform duration-500 group-hover/img:scale-105"
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src =
-                          'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80';
-                      }}
-                    />
-                    <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-slate-950/85 backdrop-blur-md border border-emerald-500/40 text-emerald-300 text-[10px] font-bold font-mono flex items-center gap-1 shadow-md">
-                      <Check className="w-3 h-3 text-emerald-400" />
-                      <span>Primary Cover Photo</span>
-                    </div>
+                  <div className="aspect-square rounded-2xl bg-slate-950 border border-slate-800 overflow-hidden relative group/img shadow-inner flex items-center justify-center">
+                    {extractedProduct.image || extractedProduct.photos?.[0] ? (
+                      <>
+                        <img
+                          src={extractedProduct.image || extractedProduct.photos?.[0]}
+                          alt={extractedProduct.title || 'Extracted product image'}
+                          className="w-full h-full object-cover transition-transform duration-500 group-hover/img:scale-105"
+                          referrerPolicy="no-referrer"
+                          onError={() => {
+                            const broken = extractedProduct.image || extractedProduct.photos?.[0];
+                            const remaining = (extractedProduct.photos || []).filter((p) => p !== broken);
+                            setExtractedProduct({
+                              ...extractedProduct,
+                              photos: remaining,
+                              image: remaining[0] || '',
+                              verifiedFields: {
+                                title: Boolean(extractedProduct.verifiedFields?.title),
+                                price: Boolean(extractedProduct.verifiedFields?.price),
+                                description: Boolean(extractedProduct.verifiedFields?.description),
+                                rating: Boolean(extractedProduct.verifiedFields?.rating),
+                                reviewsCount: Boolean(extractedProduct.verifiedFields?.reviewsCount),
+                                images: remaining.length > 0 && Boolean(extractedProduct.verifiedFields?.images),
+                              },
+                            });
+                          }}
+                        />
+                        <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-slate-950/85 backdrop-blur-md border border-emerald-500/40 text-emerald-300 text-[10px] font-bold font-mono flex items-center gap-1 shadow-md">
+                          <Check className="w-3 h-3 text-emerald-400" />
+                          <span>Primary Cover Photo</span>
+                        </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setPreviewPhotoModalUrl(extractedProduct.image || extractedProduct.photos?.[0])}
-                      className="absolute bottom-2.5 right-2.5 p-2 rounded-xl bg-slate-950/80 hover:bg-slate-900 border border-slate-700 text-slate-300 text-[11px] font-medium flex items-center gap-1 backdrop-blur-sm cursor-pointer transition-colors shadow-md"
-                      title="Inspect full resolution"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>Enlarge</span>
-                    </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewPhotoModalUrl(extractedProduct.image || extractedProduct.photos?.[0])}
+                          className="absolute bottom-2.5 right-2.5 p-2 rounded-xl bg-slate-950/80 hover:bg-slate-900 border border-slate-700 text-slate-300 text-[11px] font-medium flex items-center gap-1 backdrop-blur-sm cursor-pointer transition-colors shadow-md"
+                          title="Inspect full resolution"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Enlarge</span>
+                        </button>
+                      </>
+                    ) : (
+                      <div className="p-6 text-center space-y-2">
+                        <ImageIcon className="w-8 h-8 text-slate-600 mx-auto" />
+                        <p className="text-xs font-semibold text-slate-400">No product images found on page</p>
+                        <div>{renderFieldStatusBadge(false)}</div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Extracted Photos Thumbnails Strip */}
@@ -932,17 +1082,22 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                 <div className="lg:col-span-7 space-y-4">
                   {/* Title & Tagline */}
                   <div className="space-y-1.5">
-                    <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block">
-                      Product Title &amp; Tagline:
-                    </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                        Product Title:
+                      </label>
+                      {renderFieldStatusBadge(
+                        Boolean(extractedProduct.verifiedFields?.title && extractedProduct.title.trim())
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={extractedProduct.title}
                       onChange={(e) =>
                         setExtractedProduct({ ...extractedProduct, title: e.target.value })
                       }
-                      placeholder="Product Name"
-                      className="w-full text-base sm:text-lg font-bold text-slate-100 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 focus:border-sky-400 focus:outline-none"
+                      placeholder="Not found on page"
+                      className="w-full text-base sm:text-lg font-bold text-slate-100 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
                     />
                     <input
                       type="text"
@@ -950,36 +1105,34 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                       onChange={(e) =>
                         setExtractedProduct({ ...extractedProduct, tagline: e.target.value })
                       }
-                      placeholder="Product Subtitle / Tagline"
-                      className="w-full text-xs text-slate-400 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 focus:border-sky-400 focus:outline-none"
+                      placeholder="Optional subtitle / tagline"
+                      className="w-full text-xs text-slate-400 bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
                     />
                   </div>
 
-                  {/* Price, Rating, Partner Row */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {/* Price, Rating, Review Count & Partner Row */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                        Price:
-                      </label>
+                      <div className="flex items-center justify-between gap-1.5 mb-1">
+                        <label className="text-[11px] font-semibold text-slate-400">
+                          Price:
+                        </label>
+                        {renderFieldStatusBadge(
+                          Boolean(extractedProduct.verifiedFields?.price && extractedProduct.price.trim())
+                        )}
+                      </div>
                       <input
                         type="text"
                         value={extractedProduct.price}
                         onChange={(e) =>
                           setExtractedProduct({ ...extractedProduct, price: e.target.value })
                         }
-                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-emerald-400 font-bold font-mono focus:border-sky-400 focus:outline-none"
+                        placeholder="Not found"
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-emerald-400 font-bold font-mono placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
                       />
                     </div>
+
                     <div>
-                      <label className="text-[11px] font-semibold text-slate-400 block mb-1">
-                        Rating &amp; Reviews:
-                      </label>
-                      <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-xl px-2 py-1.5 text-xs font-mono text-amber-300">
-                        <span>★ {extractedProduct.rating}</span>
-                        <span className="text-slate-500">({extractedProduct.reviewsCount})</span>
-                      </div>
-                    </div>
-                    <div className="col-span-2 sm:col-span-1">
                       <label className="text-[11px] font-semibold text-slate-400 block mb-1">
                         Partner Brand:
                       </label>
@@ -990,6 +1143,69 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                           setExtractedProduct({ ...extractedProduct, partner: e.target.value })
                         }
                         className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-300 focus:border-sky-400 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-1.5 mb-1">
+                        <label className="text-[11px] font-semibold text-slate-400">
+                          Rating:
+                        </label>
+                        {renderFieldStatusBadge(
+                          Boolean(
+                            extractedProduct.verifiedFields?.rating &&
+                              extractedProduct.rating !== null &&
+                              extractedProduct.rating !== undefined
+                          )
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        max="5"
+                        value={extractedProduct.rating ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          const parsed = raw === '' ? null : parseFloat(raw);
+                          setExtractedProduct({
+                            ...extractedProduct,
+                            rating: parsed !== null && Number.isFinite(parsed) ? parsed : null,
+                          });
+                        }}
+                        placeholder="Not found"
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-mono text-amber-300 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-1.5 mb-1">
+                        <label className="text-[11px] font-semibold text-slate-400">
+                          Review Count:
+                        </label>
+                        {renderFieldStatusBadge(
+                          Boolean(
+                            extractedProduct.verifiedFields?.reviewsCount &&
+                              extractedProduct.reviewsCount !== null &&
+                              extractedProduct.reviewsCount !== undefined
+                          )
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        value={extractedProduct.reviewsCount ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          const parsed = raw === '' ? null : parseInt(raw, 10);
+                          setExtractedProduct({
+                            ...extractedProduct,
+                            reviewsCount: parsed !== null && Number.isFinite(parsed) ? parsed : null,
+                          });
+                        }}
+                        placeholder="Not found"
+                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-mono text-slate-200 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
                       />
                     </div>
                   </div>
@@ -1082,10 +1298,18 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                   {/* ======================================================= */}
                   <div className="space-y-2 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
-                      <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                        <FileText className="w-3.5 h-3.5 text-sky-400" />
-                        <span>Description Suite: Edit Original, Short or Long</span>
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                          <FileText className="w-3.5 h-3.5 text-sky-400" />
+                          <span>Description</span>
+                        </span>
+                        {renderFieldStatusBadge(
+                          Boolean(
+                            extractedProduct.verifiedFields?.description &&
+                              extractedProduct.description.trim()
+                          )
+                        )}
+                      </div>
 
                       {/* Segmented Tabs */}
                       <div className="flex items-center gap-1 p-0.5 bg-slate-900 rounded-lg border border-slate-800 shrink-0">
@@ -1143,8 +1367,8 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                               description: e.target.value,
                             })
                           }
-                          placeholder="Original product description..."
-                          className="w-full text-xs text-slate-200 bg-slate-900 border border-slate-700/80 rounded-xl p-3 focus:border-sky-400 focus:outline-none"
+                          placeholder="Not found on page"
+                          className="w-full text-xs text-slate-200 bg-slate-900 border border-slate-700/80 rounded-xl p-3 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
                         />
                       </div>
                     )}
@@ -1847,16 +2071,22 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                       Product Photos ({editingDraft.productData.photos?.length || 0}):
                     </label>
                     <div className="flex items-start gap-4">
-                      <div className="w-24 h-24 rounded-xl bg-slate-950 border border-slate-800 overflow-hidden shrink-0 relative">
-                        <img
-                          src={editingDraft.productData.image || editingDraft.productData.photos?.[0]}
-                          alt="Cover"
-                          className="w-full h-full object-cover"
-                          referrerPolicy="no-referrer"
-                        />
-                        <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[9px] text-emerald-300 font-bold">
-                          Cover
-                        </span>
+                      <div className="w-24 h-24 rounded-xl bg-slate-950 border border-slate-800 overflow-hidden shrink-0 relative flex items-center justify-center">
+                        {editingDraft.productData.image || editingDraft.productData.photos?.[0] ? (
+                          <>
+                            <img
+                              src={editingDraft.productData.image || editingDraft.productData.photos?.[0]}
+                              alt="Cover"
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                            <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[9px] text-emerald-300 font-bold">
+                              Cover
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-[10px] text-slate-500 text-center px-1">Not found</span>
+                        )}
                       </div>
 
                       <div className="flex-1 space-y-2">

@@ -140,8 +140,8 @@ export const AffiliateDashboard: React.FC<AffiliateDashboardProps> = ({
           : 'sound_healing',
       price: fetchedData.price,
       priceEstimate: parseFloat(fetchedData.price.replace(/[^0-9.]/g, '')) || 79,
-      rating: fetchedData.rating,
-      reviewCount: fetchedData.reviewsCount,
+      rating: fetchedData.rating ?? 0,
+      reviewCount: fetchedData.reviewsCount ?? 0,
       badge: fetchedData.badge || '★ Harmonic Verified',
       commissionBadge: 'Partner Affiliate (4-8% Commission)',
       affiliatePartner: fetchedData.partner,
@@ -504,10 +504,14 @@ export const AffiliateDashboard: React.FC<AffiliateDashboardProps> = ({
                     <div className="flex items-center gap-3 text-xs text-slate-400 mt-1">
                       <div className="flex items-center text-amber-400 gap-1 font-bold">
                         <Star className="w-3.5 h-3.5 fill-current" />
-                        <span>{fetchedData.rating}</span>
+                        <span>{fetchedData.rating ?? 'Not found'}</span>
                       </div>
                       <span>•</span>
-                      <span>{fetchedData.reviewsCount.toLocaleString()} Verified Reviews</span>
+                      <span>
+                        {fetchedData.reviewsCount !== null && fetchedData.reviewsCount !== undefined
+                          ? `${fetchedData.reviewsCount.toLocaleString()} Verified Reviews`
+                          : 'Reviews: Not found'}
+                      </span>
                       <span>•</span>
                       <span className="text-emerald-400 font-semibold font-mono text-sm">
                         {fetchedData.price}

@@ -21,6 +21,7 @@ import {
   verifyEdgeAdminRequestSession,
   verifyEdgeTeamPermission,
 } from './edge-admin-auth.mjs';
+import { fetchEdgeProductMetadata } from './edge-product-fetcher.mjs';
 
 const PRIMARY_HOST = 'aura432hz.com';
 const ALT_HOST = 'www.aura432hz.com';
@@ -790,6 +791,82 @@ async function handleApiRequest(request, url, env) {
       return jsonResponse(
         { success: true, emailSent: false, queued: true, provider: 'firestore_inbox' },
         200,
+        corsHeaders
+      );
+    }
+  }
+
+  if (pathname === '/api/fetch-product-metadata') {
+    if (method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: { ...corsHeaders, 'Cache-Control': 'no-store' },
+      });
+    }
+    if (method !== 'POST') {
+      return jsonResponse(
+        { ok: false, error: 'Method Not Allowed. Use POST.' },
+        405,
+        { ...corsHeaders, Allow: 'POST, OPTIONS' }
+      );
+    }
+
+    const adminVerified = await verifyEdgeAdminRequestSession(request, env, {
+      requireCsrfOnCookie: true,
+    });
+    if (!adminVerified?.session) {
+      const teamVerified = await verifyEdgeTeamPermission(request, ['manage_shop']);
+      if (!teamVerified.ok) {
+        return jsonResponse(
+          {
+            success: false,
+            error: 'Forbidden: Active administrator or Shop Editor permission required.',
+          },
+          403,
+          corsHeaders
+        );
+      }
+    }
+
+    let body = {};
+    try {
+      const raw = await request.text();
+      if (raw && raw.length <= 16 * 1024) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed;
+      }
+    } catch {
+      return jsonResponse({ success: false, error: 'Malformed JSON payload.' }, 400, corsHeaders);
+    }
+
+    const targetUrl = typeof body.url === 'string' ? body.url.trim() : '';
+    if (!targetUrl) {
+      return jsonResponse({ success: false, error: 'Valid URL is required' }, 400, corsHeaders);
+    }
+
+    try {
+      const product = await fetchEdgeProductMetadata(targetUrl);
+      if (product?.isCategoryPage) {
+        return jsonResponse(
+          {
+            success: false,
+            isCategoryPage: true,
+            error:
+              product.categoryWarning ||
+              'This looks like a category page. Paste a specific product link.',
+          },
+          422,
+          corsHeaders
+        );
+      }
+      return jsonResponse({ success: true, product }, 200, corsHeaders);
+    } catch (err) {
+      return jsonResponse(
+        {
+          success: false,
+          error: err?.message || 'Failed to fetch product metadata',
+        },
+        400,
         corsHeaders
       );
     }

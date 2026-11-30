@@ -7,6 +7,15 @@
 import dns from 'dns';
 import net from 'net';
 
+export interface ProductVerifiedFields {
+  title: boolean;
+  price: boolean;
+  description: boolean;
+  images: boolean;
+  rating: boolean;
+  reviewsCount: boolean;
+}
+
 export interface FetchedProductData {
   url: string;
   title: string;
@@ -31,8 +40,8 @@ export interface FetchedProductData {
     | 'incense'
     | 'books';
   partner: string;
-  rating: number;
-  reviewsCount: number;
+  rating: number | null;
+  reviewsCount: number | null;
   photos: string[];
   image: string;
   badge?: string;
@@ -43,6 +52,10 @@ export interface FetchedProductData {
     text: string;
     date: string;
   }[];
+  verifiedFields?: ProductVerifiedFields;
+  isCategoryPage?: boolean;
+  categoryWarning?: string;
+  fetchNotice?: string;
   wasFallback?: boolean;
 }
 
@@ -374,16 +387,343 @@ async function safeFetch(
   throw new Error('Too many redirects while fetching external URL.');
 }
 
+export const CATEGORY_PAGE_WARNING =
+  'This looks like a category page. Paste a specific product link.';
+
+function stripHtmlToVisibleText(html: string): string {
+  if (!html) return '';
+  return decodeHtmlEntities(
+    html
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
+      .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6]|\/tr)\b[^>]*>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/[ \t\r]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n')
+    .trim();
+}
+
+function isExplicitSingleProductUrl(urlObj: URL): boolean {
+  const path = urlObj.pathname;
+  const lowerPath = path.toLowerCase();
+
+  // Amazon single-product ASIN patterns
+  if (/(?:\/dp\/|\/gp\/product\/|\/gp\/aw\/d\/)[a-z0-9]{10}(?:[/?#]|$)/i.test(path)) {
+    return true;
+  }
+  // Shopify product URL (including /collections/<handle>/products/<product-handle>)
+  if (/\/products\/[^/?#]+/i.test(lowerPath)) {
+    return true;
+  }
+  // Common single-product URL patterns across e-commerce platforms
+  if (
+    /\/product\/[^/?#]+/i.test(lowerPath) ||
+    /\/listing\/\d+/i.test(lowerPath) ||
+    /\/item\/[^/?#]+/i.test(lowerPath) ||
+    /\/p\/[^/?#]+/i.test(lowerPath) ||
+    /\/ip\/[^/?#]+/i.test(lowerPath) ||
+    /\/store\/detail\/[^/?#]+/i.test(lowerPath) ||
+    /\/pd\/[^/?#]+/i.test(lowerPath)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isCategoryOrCollectionUrl(urlOrObj: string | URL): boolean {
+  let urlObj: URL;
+  try {
+    urlObj = typeof urlOrObj === 'string' ? new URL(urlOrObj) : urlOrObj;
+  } catch {
+    return false;
+  }
+
+  if (isExplicitSingleProductUrl(urlObj)) {
+    return false;
+  }
+
+  const lowerPath = urlObj.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  const segments = lowerPath.split('/').filter(Boolean);
+
+  // Bare homepage or locale-only homepage (e.g. /, /en, /en-us, /gb)
+  if (segments.length === 0) return true;
+  if (segments.length === 1 && /^[a-z]{2}(?:-[a-z]{2})?$/i.test(segments[0])) {
+    return true;
+  }
+
+  // Known category / collection / search / directory path segments
+  const categoryPathRegex =
+    /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:collections?|categor(?:y|ies)|product-category|product-tag|cat|c|b|s|search|browse|catalog(?:ue)?|departments?|brands?|tags?|market|deals|offers|sale|new-arrivals|bestsellers|best-sellers|gp\/bestsellers|gp\/browse|gp\/new-releases|store\/category|shop\/category)(?:\/|$)/i;
+  if (categoryPathRegex.test(lowerPath)) {
+    return true;
+  }
+
+  // Sweetwater category paths like /c590--Singing_Bowls
+  if (/^\/c\d+(?:--|-|\/|$)/i.test(lowerPath)) {
+    return true;
+  }
+
+  // Bare index pages without a specific item slug
+  if (/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:products|items|shop|store|all|all-products)$/i.test(lowerPath)) {
+    return true;
+  }
+
+  // Search / browse query parameters (without an explicit product path)
+  const sp = urlObj.searchParams;
+  if (
+    sp.has('k') ||
+    sp.has('q') ||
+    sp.has('search') ||
+    sp.has('query') ||
+    sp.has('search_query') ||
+    sp.has('node') ||
+    sp.has('rh') ||
+    (sp.has('s') && (lowerPath === '/' || lowerPath === '/s' || lowerPath.includes('search')))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function getJsonLdTypes(obj: any): string[] {
+  if (!obj || typeof obj !== 'object') return [];
+  const raw = obj['@type'];
+  if (Array.isArray(raw)) return raw.map((t) => String(t).toLowerCase());
+  if (typeof raw === 'string') return [raw.toLowerCase()];
+  return [];
+}
+
+function isCategoryOrCollectionHtml(
+  urlObj: URL,
+  html: string,
+  jsonLdObjects: any[],
+  productLd: any
+): boolean {
+  if (!html) return false;
+
+  const productLdCount = jsonLdObjects.filter((o) => getJsonLdTypes(o).includes('product')).length;
+  const hasCollectionLd = jsonLdObjects.some((o) => {
+    const types = getJsonLdTypes(o);
+    if (
+      types.includes('collectionpage') ||
+      types.includes('searchresultspage') ||
+      types.includes('offercatalog')
+    ) {
+      return true;
+    }
+    if (types.includes('itemlist')) {
+      const elems = o.itemListElement;
+      return Array.isArray(elems) && elems.length >= 2;
+    }
+    return false;
+  });
+
+  const ogType = (extractMeta(html, 'og:type') || '').toLowerCase();
+  const isOgProduct = ogType === 'product' || ogType === 'og:product' || ogType === 'product.item';
+
+  // Multiple top-level Product schemas on one page strongly indicate a product grid/category page
+  if (productLdCount >= 3 && !isExplicitSingleProductUrl(urlObj)) {
+    return true;
+  }
+
+  // CollectionPage / SearchResultsPage / ItemList without a standalone single Product schema
+  if (hasCollectionLd && !productLd && !isOgProduct && !isExplicitSingleProductUrl(urlObj)) {
+    return true;
+  }
+
+  // Canonical URL points to a category/collection path
+  const canonicalMatch =
+    html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i) ||
+    html.match(/<link[^>]+href=["']([^"']+)["'][^>]+rel=["']canonical["']/i);
+  if (canonicalMatch?.[1]) {
+    try {
+      const canonicalUrl = new URL(decodeHtmlEntities(canonicalMatch[1]), urlObj.origin);
+      if (isCategoryOrCollectionUrl(canonicalUrl) && !productLd && !isOgProduct) {
+        return true;
+      }
+    } catch {}
+  }
+
+  // Amazon search results grid marker
+  if (/data-component-type=["']s-search-result["']/i.test(html) && !isExplicitSingleProductUrl(urlObj)) {
+    return true;
+  }
+
+  // Multiple Microdata Product cards without a single Product JSON-LD
+  if (!productLd && !isOgProduct && !isExplicitSingleProductUrl(urlObj)) {
+    const microdataProducts = html.match(/itemtype=["']https?:\/\/schema\.org\/Product["']/gi);
+    if (microdataProducts && microdataProducts.length >= 4) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isBlockedOrGenericTitle(title: string, hostname: string): boolean {
+  const clean = title.trim().toLowerCase();
+  if (!clean || clean.length < 2) return true;
+  const hostBare = hostname.toLowerCase().replace(/^www\./, '');
+  if (clean === hostBare || clean === hostname.toLowerCase()) return true;
+  return /^(amazon(?:\.[a-z.]+)?|etsy|thomann|sweetwater|just a moment\.{0,3}|attention required!?.*|access denied.*|robot check|captcha|sorry!? something went wrong!?|page not found|404(?:\s+not found)?|403(?:\s+forbidden)?|error|blocked|security check|verify you are human|pardon our interruption.*)$/i.test(
+    clean
+  );
+}
+
+function isBlockedOrGenericDescription(desc: string): boolean {
+  const clean = desc.trim().toLowerCase();
+  if (!clean || clean.length < 4) return true;
+  return /enter the characters you see below|make sure you['’]?re not a robot|enable javascript and cookies to continue|access to this page has been denied|checking if the site connection is secure/i.test(
+    clean
+  );
+}
+
+function formatPriceWithCurrency(rawAmount: string | number, rawCurrency?: string | null): string {
+  const str = String(rawAmount ?? '').trim();
+  if (!str) return '';
+
+  // Normalize European decimal commas (e.g. "89,90" -> "89.90") vs thousands commas ("1,299.99")
+  let normalized = str.replace(/\s+/g, '');
+  const detectedSymbolMatch = normalized.match(/^([$€£¥]|CA\$|A\$|US\$)/i);
+  const detectedSymbol = detectedSymbolMatch ? detectedSymbolMatch[1] : '';
+  normalized = normalized.replace(/^([$€£¥]|CA\$|A\$|US\$)/i, '');
+
+  if (/^\d{1,3}(?:\.\d{3})*,\d{2}$/.test(normalized)) {
+    normalized = normalized.replace(/\./g, '').replace(',', '.');
+  } else if (/^\d+,\d{2}$/.test(normalized)) {
+    normalized = normalized.replace(',', '.');
+  } else {
+    normalized = normalized.replace(/,/g, '');
+  }
+
+  const num = parseFloat(normalized);
+  if (!Number.isFinite(num) || num <= 0 || num > 1000000) return '';
+
+  const currency = (rawCurrency || '').trim().toUpperCase();
+  const symbolMap: Record<string, string> = {
+    USD: '$',
+    EUR: '€',
+    GBP: '£',
+    CAD: 'CA$',
+    AUD: 'A$',
+    JPY: '¥',
+    CHF: 'CHF ',
+  };
+  const prefix =
+    symbolMap[currency] ||
+    (currency && /^[A-Z]{3}$/.test(currency) ? `${currency} ` : detectedSymbol || '$');
+
+  if (currency === 'JPY' || detectedSymbol === '¥') {
+    return `${prefix}${Math.round(num).toLocaleString('en-US')}`;
+  }
+  return `${prefix}${num.toFixed(2)}`;
+}
+
+function extractOfferPrice(offers: any): { amount: string | number; currency?: string } | null {
+  if (!offers) return null;
+  const list = Array.isArray(offers) ? offers : [offers];
+  for (const offer of list) {
+    if (!offer || typeof offer !== 'object') continue;
+    const currency = offer.priceCurrency || offer.priceSpecification?.priceCurrency;
+    const candidate =
+      offer.price ??
+      offer.lowPrice ??
+      offer.priceSpecification?.price ??
+      offer.priceSpecification?.minPrice;
+    if (candidate !== undefined && candidate !== null && String(candidate).trim() !== '') {
+      return { amount: candidate, currency };
+    }
+    if (offer.offers) {
+      const nested = extractOfferPrice(offer.offers);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+function parseStrictRating(raw: any): number | null {
+  if (raw === undefined || raw === null) return null;
+  const str = String(raw).trim().replace(',', '.');
+  if (!str) return null;
+  const num = parseFloat(str);
+  if (!Number.isFinite(num) || num <= 0 || num > 5) return null;
+  return Math.round(num * 100) / 100;
+}
+
+function parseStrictCount(raw: any): number | null {
+  if (raw === undefined || raw === null) return null;
+  const cleaned = String(raw).replace(/[^\d]/g, '');
+  if (!cleaned) return null;
+  const num = parseInt(cleaned, 10);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return num;
+}
+
+function extractMicrodataContent(html: string, itemprop: string): string | null {
+  if (!html) return null;
+  const patterns = [
+    new RegExp(`<meta[^>]+itemprop=["']${itemprop}["'][^>]+content=["']([^"']+)["']`, 'i'),
+    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+itemprop=["']${itemprop}["']`, 'i'),
+    new RegExp(`<[^>]+itemprop=["']${itemprop}["'][^>]+content=["']([^"']+)["']`, 'i'),
+    new RegExp(`<[^>]+itemprop=["']${itemprop}["'][^>]*>([^<]{1,120})<`, 'i'),
+  ];
+  for (const rx of patterns) {
+    const m = html.match(rx);
+    if (m && m[1] && m[1].trim()) {
+      return decodeHtmlEntities(m[1].trim());
+    }
+  }
+  return null;
+}
+
 /**
- * Fetch and extract Affiliate Product metadata with high-resolution photos & detailed specs
+ * Fetch and extract Affiliate Product metadata strictly from real values on the fetched page.
+ * Never invents defaults, placeholders, stock images, prices, ratings, or review counts.
  */
 export async function fetchProductMetadata(targetUrl: string): Promise<FetchedProductData> {
   const urlObj = validateSafeUrl(targetUrl);
   const hostname = urlObj.hostname;
   const partner = detectPartner(hostname);
 
+  // Guard 1: Check initial URL before fetching
+  if (isCategoryOrCollectionUrl(urlObj)) {
+    return {
+      url: targetUrl,
+      title: '',
+      tagline: '',
+      description: '',
+      price: '',
+      category: 'sound_healing',
+      partner,
+      rating: null,
+      reviewsCount: null,
+      photos: [],
+      image: '',
+      pros: [],
+      sampleReviews: [],
+      verifiedFields: {
+        title: false,
+        price: false,
+        description: false,
+        images: false,
+        rating: false,
+        reviewsCount: false,
+      },
+      isCategoryPage: true,
+      categoryWarning: CATEGORY_PAGE_WARNING,
+    };
+  }
+
   let html = '';
   let resolvedTargetUrl = urlObj.href;
+  let fetchNotice: string | undefined;
+
   try {
     const { response: res, finalUrl } = await safeFetch(targetUrl, {
       headers: {
@@ -399,171 +739,54 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
     }
     if (res.ok) {
       html = await readResponseTextWithLimit(res);
+    } else {
+      fetchNotice = `Source page returned HTTP ${res.status}. Only verified fields found on the page are populated.`;
     }
   } catch (err) {
-    console.warn(`[AffiliateFetcher] Could not direct fetch ${targetUrl}, using intelligent fallback:`, err);
+    console.warn(`[AffiliateFetcher] Direct HTML fetch failed for ${targetUrl}:`, err);
+    fetchNotice = 'Could not read the full page HTML directly. Missing fields are left empty.';
   }
 
-  // 1. JSON-LD Product Extraction
-  const jsonLdObjects = html ? extractJsonLd(html) : [];
-  const productLd = jsonLdObjects.find(
-    (o) => o['@type'] === 'Product' || (Array.isArray(o['@type']) && o['@type'].includes('Product'))
-  );
-
-  // 2. Title Extraction
-  let rawTitle =
-    productLd?.name ||
-    extractMeta(html, 'og:title') ||
-    extractMeta(html, 'twitter:title') ||
-    '';
-
-  if (!rawTitle && html) {
-    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    if (titleMatch) rawTitle = titleMatch[1];
+  // Guard 2: Check final redirected URL (e.g. shortened link that resolves to a category/search page)
+  let resolvedUrlObj = urlObj;
+  try {
+    resolvedUrlObj = new URL(resolvedTargetUrl);
+  } catch {}
+  if (isCategoryOrCollectionUrl(resolvedUrlObj)) {
+    return {
+      url: targetUrl,
+      title: '',
+      tagline: '',
+      description: '',
+      price: '',
+      category: 'sound_healing',
+      partner: detectPartner(resolvedUrlObj.hostname),
+      rating: null,
+      reviewsCount: null,
+      photos: [],
+      image: '',
+      pros: [],
+      sampleReviews: [],
+      verifiedFields: {
+        title: false,
+        price: false,
+        description: false,
+        images: false,
+        rating: false,
+        reviewsCount: false,
+      },
+      isCategoryPage: true,
+      categoryWarning: CATEGORY_PAGE_WARNING,
+    };
   }
 
-  // Clean raw title
-  let title = decodeHtmlEntities(rawTitle || '')
-    .replace(/Amazon\.com:\s*/i, '')
-    .replace(/\s*:\s*Amazon\.com.*/i, '')
-    .replace(/\s*\|\s*Thomann.*/i, '')
-    .replace(/\s*\|\s*Etsy.*/i, '')
-    .replace(/\s*\|\s*Sweetwater.*/i, '')
-    .trim();
-
-  // If title is missing, infer from URL pathname
-  if (!title) {
-    const slug = urlObj.pathname.split('/').filter(Boolean).pop() || 'Acoustic Sound Healing Item';
-    title = slug
-      .replace(/[-_]+/g, ' ')
-      .replace(/\b(dp|product|item|ref|gp)\b/gi, '')
-      .replace(/\b\w/g, (c) => c.toUpperCase())
-      .trim();
-    if (!title || title.length < 5) title = '432Hz Sound Healing Instrument & Acoustic Gear';
-  }
-
-  // 3. Description Extraction
-  let description =
-    productLd?.description ||
-    extractMeta(html, 'og:description') ||
-    extractMeta(html, 'description') ||
-    extractMeta(html, 'twitter:description') ||
-    '';
-  description = decodeHtmlEntities(description).slice(0, 420).trim();
-  if (!description) {
-    description = `Premium acoustic grade instrument and meditation sanctuary companion, verified for harmonic tuning, natural resonance, and mindful acoustic presence.`;
-  }
-
-  // 4. Price & Discount Extraction
-  let priceStr = '';
-  let originalPriceStr: string | undefined = undefined;
-
-  if (productLd?.offers) {
-    const offers = Array.isArray(productLd.offers) ? productLd.offers[0] : productLd.offers;
-    if (offers?.price) {
-      const p = parseFloat(offers.price);
-      if (!isNaN(p)) {
-        priceStr = `$${p.toFixed(2)}`;
-        originalPriceStr = `$${(p * 1.25).toFixed(2)}`;
-      }
-    }
-  }
-
-  if (!priceStr) {
-    const metaPrice = extractMeta(html, 'product:price:amount') || extractMeta(html, 'og:price:amount');
-    if (metaPrice) {
-      const p = parseFloat(metaPrice);
-      if (!isNaN(p)) {
-        priceStr = `$${p.toFixed(2)}`;
-        originalPriceStr = `$${(p * 1.22).toFixed(2)}`;
-      }
-    }
-  }
-
-  if (!priceStr && html) {
-    const priceRegex = /\$\s*(\d{1,4}(?:\.\d{2})?)/g;
-    const priceMatches = [...html.matchAll(priceRegex)];
-    if (priceMatches.length > 0) {
-      for (const m of priceMatches) {
-        const val = parseFloat(m[1]);
-        if (val >= 10 && val <= 2500) {
-          priceStr = `$${val.toFixed(2)}`;
-          originalPriceStr = `$${(val * 1.25).toFixed(2)}`;
-          break;
-        }
-      }
-    }
-  }
-  if (!priceStr) {
-    priceStr = '$89.00';
-    originalPriceStr = '$119.00';
-  }
-
-  // 5. Photos Extraction Engine (Multi-Angle Real Photos)
-  const photos: string[] = [];
-
-  // Strategy A: Use already SSRF-validated canonical URL resolved during initial fetch
-
-  // Strategy B: Direct Amazon ASIN Multi-Angle Real Photo Resolution
-  const asinRegexes = [
-    /(?:dp|gp\/product|product|d)\/([A-Z0-9]{10})/i,
-    /[?&]asin=([A-Z0-9]{10})/i,
-    /\/([A-Z0-9]{10})(?:[/?#]|$)/i,
-  ];
-  let detectedAsin: string | null = null;
-  for (const regex of asinRegexes) {
-    const m = targetUrl.match(regex) || resolvedTargetUrl.match(regex);
-    if (m && m[1] && m[1].length === 10) {
-      detectedAsin = m[1].toUpperCase();
-      break;
-    }
-  }
-
-  if (detectedAsin) {
-    const asinCandidates = [
-      `https://images-na.ssl-images-amazon.com/images/P/${detectedAsin}.01.MAIN.LZZZZZZZ.jpg`,
-      `https://m.media-amazon.com/images/P/${detectedAsin}.01._SL1500_.jpg`,
-      `https://images-na.ssl-images-amazon.com/images/P/${detectedAsin}.01.PT01.LZZZZZZZ.jpg`,
-      `https://images-na.ssl-images-amazon.com/images/P/${detectedAsin}.01.PT02.LZZZZZZZ.jpg`,
-      `https://images-na.ssl-images-amazon.com/images/P/${detectedAsin}.01.PT03.LZZZZZZZ.jpg`,
-      `https://images-na.ssl-images-amazon.com/images/P/${detectedAsin}.01.PT04.LZZZZZZZ.jpg`,
-      `https://images-na.ssl-images-amazon.com/images/P/${detectedAsin}.01.PT05.LZZZZZZZ.jpg`,
-    ];
-
-    for (const cand of asinCandidates) {
-      if (photos.includes(cand)) continue;
-      try {
-        const testRes = await fetch(cand, {
-          method: 'GET',
-          redirect: 'manual',
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          },
-          signal: AbortSignal.timeout(2500),
-        });
-        if (testRes.ok) {
-          const cl = testRes.headers.get('content-length');
-          if (cl && parseInt(cl, 10) > 600) {
-            photos.push(cand);
-          } else if (!cl) {
-            const buf = await testRes.arrayBuffer();
-            if (buf.byteLength > 600) {
-              photos.push(cand);
-            }
-          }
-        }
-      } catch {}
-      if (photos.length >= 6) break;
-    }
-  }
-
-  // Strategy C: Shopify Public JSON API Resolver
-  if (urlObj.pathname.includes('/products/')) {
+  // Optional Shopify Public Product JSON API (strictly real structured product data for /products/<handle>)
+  let shopifyProduct: any = null;
+  if (resolvedUrlObj.pathname.includes('/products/')) {
     try {
-      const shopifyHandle = urlObj.pathname.split('/products/')[1]?.split(/[/?#]/)[0];
+      const shopifyHandle = resolvedUrlObj.pathname.split('/products/')[1]?.split(/[/?#]/)[0];
       if (shopifyHandle) {
-        const shopifyJsonUrl = `${urlObj.origin}/products/${shopifyHandle}.json`;
+        const shopifyJsonUrl = `${resolvedUrlObj.origin}/products/${shopifyHandle}.json`;
         const { response: sRes } = await safeFetch(shopifyJsonUrl, {
           headers: {
             Accept: 'application/json',
@@ -574,186 +797,433 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
         });
         if (sRes.ok) {
           const sData: any = await sRes.json();
-          if (sData?.product?.images && Array.isArray(sData.product.images)) {
-            for (const item of sData.product.images) {
-              const src = typeof item === 'string' ? item : item.src;
-              const resolved = resolveImageUrl(src, urlObj.origin);
-              if (resolved && !photos.includes(resolved)) photos.push(resolved);
-            }
+          if (sData?.product && typeof sData.product === 'object') {
+            shopifyProduct = sData.product;
           }
         }
       }
     } catch {}
   }
 
-  // Strategy D: JSON-LD Product Images
-  if (productLd?.image) {
-    if (Array.isArray(productLd.image)) {
-      for (const img of productLd.image) {
-        const u = typeof img === 'string' ? img : img.url || img.contentUrl;
-        const resolved = resolveImageUrl(u, urlObj.origin);
-        if (resolved && !photos.includes(resolved)) photos.push(resolved);
+  // 1. JSON-LD Product Extraction
+  const jsonLdObjects = html ? extractJsonLd(html) : [];
+  const productLd = jsonLdObjects.find((o) => getJsonLdTypes(o).includes('product'));
+
+  // Guard 3: Check HTML / JSON-LD structure for category / collection / search listing pages
+  if (!shopifyProduct && isCategoryOrCollectionHtml(resolvedUrlObj, html, jsonLdObjects, productLd)) {
+    return {
+      url: targetUrl,
+      title: '',
+      tagline: '',
+      description: '',
+      price: '',
+      category: 'sound_healing',
+      partner: detectPartner(resolvedUrlObj.hostname),
+      rating: null,
+      reviewsCount: null,
+      photos: [],
+      image: '',
+      pros: [],
+      sampleReviews: [],
+      verifiedFields: {
+        title: false,
+        price: false,
+        description: false,
+        images: false,
+        rating: false,
+        reviewsCount: false,
+      },
+      isCategoryPage: true,
+      categoryWarning: CATEGORY_PAGE_WARNING,
+    };
+  }
+
+  const visibleText = html ? stripHtmlToVisibleText(html) : '';
+
+  // 2. Title Extraction (strictly from JSON-LD, Shopify JSON, Open Graph, or visible page text)
+  let rawTitle =
+    (typeof productLd?.name === 'string' ? productLd.name : '') ||
+    (typeof shopifyProduct?.title === 'string' ? shopifyProduct.title : '') ||
+    extractMeta(html, 'og:title') ||
+    extractMeta(html, 'twitter:title') ||
+    '';
+
+  if (!rawTitle && html) {
+    const amazonTitleMatch = html.match(/<span[^>]+id=["']productTitle["'][^>]*>([\s\S]*?)<\/span>/i);
+    if (amazonTitleMatch?.[1]) {
+      rawTitle = stripHtmlToVisibleText(amazonTitleMatch[1]);
+    }
+  }
+  if (!rawTitle && html) {
+    const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+    if (h1Match?.[1]) {
+      rawTitle = stripHtmlToVisibleText(h1Match[1]);
+    }
+  }
+  if (!rawTitle && html) {
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    if (titleMatch?.[1]) {
+      rawTitle = stripHtmlToVisibleText(titleMatch[1]);
+    }
+  }
+
+  let title = decodeHtmlEntities(rawTitle || '')
+    .replace(/^Amazon\.com\s*:\s*/i, '')
+    .replace(/\s*:\s*Amazon\.com.*$/i, '')
+    .replace(/\s*\|\s*Thomann.*$/i, '')
+    .replace(/\s*\|\s*Etsy.*$/i, '')
+    .replace(/\s*\|\s*Sweetwater.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (isBlockedOrGenericTitle(title, resolvedUrlObj.hostname)) {
+    title = '';
+  }
+
+  // 3. Description Extraction (strictly from JSON-LD, Shopify JSON, Open Graph/Meta, or visible page text)
+  let rawDescription =
+    (typeof productLd?.description === 'string' ? stripHtmlToVisibleText(productLd.description) : '') ||
+    (typeof shopifyProduct?.body_html === 'string' ? stripHtmlToVisibleText(shopifyProduct.body_html) : '') ||
+    extractMeta(html, 'og:description') ||
+    extractMeta(html, 'description') ||
+    extractMeta(html, 'twitter:description') ||
+    '';
+
+  if (!rawDescription && html) {
+    const descMatches = [
+      html.match(/<div[^>]+id=["']productDescription["'][^>]*>([\s\S]*?)<\/div>/i),
+      html.match(/<div[^>]+id=["']feature-bullets["'][^>]*>([\s\S]*?)<\/div>/i),
+    ];
+    for (const m of descMatches) {
+      if (m?.[1]) {
+        const cleaned = stripHtmlToVisibleText(m[1]);
+        if (cleaned && !isBlockedOrGenericDescription(cleaned)) {
+          rawDescription = cleaned;
+          break;
+        }
       }
-    } else if (typeof productLd.image === 'string') {
-      const resolved = resolveImageUrl(productLd.image, urlObj.origin);
-      if (resolved && !photos.includes(resolved)) photos.push(resolved);
-    } else if (productLd.image.url || productLd.image.contentUrl) {
-      const resolved = resolveImageUrl(productLd.image.url || productLd.image.contentUrl, urlObj.origin);
-      if (resolved && !photos.includes(resolved)) photos.push(resolved);
     }
   }
 
-  // Strategy E: OpenGraph & Twitter Cards
-  const metaProperties = ['og:image', 'og:image:secure_url', 'twitter:image', 'image'];
-  for (const prop of metaProperties) {
-    const val = extractMeta(html, prop);
-    if (val) {
-      const resolved = resolveImageUrl(val, urlObj.origin);
-      if (resolved && !photos.includes(resolved)) photos.push(resolved);
+  let description = decodeHtmlEntities(rawDescription || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 1200);
+
+  if (isBlockedOrGenericDescription(description)) {
+    description = '';
+  }
+
+  // 4. Price Extraction (strictly from JSON-LD, Shopify JSON, Meta, Microdata, or visible page text — NEVER invented)
+  let priceStr = '';
+  let originalPriceStr: string | undefined = undefined;
+
+  const metaCurrency =
+    extractMeta(html, 'product:price:currency') ||
+    extractMeta(html, 'og:price:currency') ||
+    extractMicrodataContent(html, 'priceCurrency') ||
+    undefined;
+
+  // 4a. JSON-LD offers
+  const ldOffer = extractOfferPrice(productLd?.offers);
+  if (ldOffer) {
+    priceStr = formatPriceWithCurrency(ldOffer.amount, ldOffer.currency || metaCurrency);
+  }
+
+  // 4b. Shopify product JSON
+  if (!priceStr && Array.isArray(shopifyProduct?.variants) && shopifyProduct.variants[0]?.price) {
+    priceStr = formatPriceWithCurrency(shopifyProduct.variants[0].price, metaCurrency);
+    if (shopifyProduct.variants[0]?.compare_at_price) {
+      const comp = formatPriceWithCurrency(shopifyProduct.variants[0].compare_at_price, metaCurrency);
+      if (comp && comp !== priceStr) {
+        originalPriceStr = comp;
+      }
     }
   }
 
-  // Clean photos
-  const cleanPhotos = photos.filter((p) => {
-    const lower = p.toLowerCase();
-    return (
-      !lower.includes('1x1') &&
-      !lower.includes('pixel') &&
-      !lower.includes('spacer.gif') &&
-      !lower.includes('spinner') &&
-      !lower.includes('transparent.png')
+  // 4c. Open Graph / product meta tags
+  if (!priceStr && html) {
+    const metaPrice =
+      extractMeta(html, 'product:price:amount') ||
+      extractMeta(html, 'og:price:amount') ||
+      extractMicrodataContent(html, 'price');
+    if (metaPrice) {
+      priceStr = formatPriceWithCurrency(metaPrice, metaCurrency);
+    }
+  }
+
+  // 4d. Known visible product price markup (e.g. Amazon a-offscreen / priceblock)
+  if (!priceStr && html) {
+    const priceMarkupPatterns = [
+      /<span[^>]+class=["'][^"']*a-offscreen[^"']*["'][^>]*>\s*([$€£¥]\s*[\d,]+(?:\.\d{2})?)\s*<\/span>/i,
+      /<span[^>]+id=["']priceblock_(?:ourprice|dealprice|saleprice)["'][^>]*>([\s\S]*?)<\/span>/i,
+    ];
+    for (const rx of priceMarkupPatterns) {
+      const m = html.match(rx);
+      if (m?.[1]) {
+        const formatted = formatPriceWithCurrency(stripHtmlToVisibleText(m[1]), metaCurrency);
+        if (formatted) {
+          priceStr = formatted;
+          break;
+        }
+      }
+    }
+  }
+
+  // 4e. Visible page text currency price (only stripped visible text, never raw scripts)
+  if (!priceStr && visibleText) {
+    const visiblePriceMatch = visibleText.match(/([$€£])\s*(\d{1,4}(?:,\d{3})*\.\d{2})\b/);
+    if (visiblePriceMatch) {
+      const sym = visiblePriceMatch[1];
+      const currencyFromSym = sym === '€' ? 'EUR' : sym === '£' ? 'GBP' : 'USD';
+      priceStr = formatPriceWithCurrency(visiblePriceMatch[2], currencyFromSym);
+    }
+  }
+
+  // 5. Images Extraction (strictly real URLs found on the fetched page / Shopify JSON — NEVER stock photos)
+  const rawPhotos: string[] = [];
+  const pushPhoto = (candidate: string | null | undefined) => {
+    if (!candidate || typeof candidate !== 'string') return;
+    const resolved = resolveImageUrl(candidate, resolvedUrlObj.origin);
+    if (!resolved) return;
+    const lower = resolved.toLowerCase();
+    if (
+      lower.includes('1x1') ||
+      lower.includes('pixel') ||
+      lower.includes('spacer.gif') ||
+      lower.includes('spinner') ||
+      lower.includes('transparent.png') ||
+      lower.includes('sprite') ||
+      lower.includes('favicon') ||
+      lower.endsWith('.svg')
+    ) {
+      return;
+    }
+    if (!rawPhotos.includes(resolved)) {
+      rawPhotos.push(resolved);
+    }
+  };
+
+  // 5a. Shopify product images
+  if (Array.isArray(shopifyProduct?.images)) {
+    for (const item of shopifyProduct.images) {
+      pushPhoto(typeof item === 'string' ? item : item?.src);
+    }
+  }
+
+  // 5b. JSON-LD Product images
+  if (productLd?.image) {
+    const ldImages = Array.isArray(productLd.image) ? productLd.image : [productLd.image];
+    for (const img of ldImages) {
+      const u = typeof img === 'string' ? img : img?.url || img?.contentUrl;
+      pushPhoto(u);
+    }
+  }
+
+  // 5c. Open Graph & Twitter Card images
+  for (const prop of ['og:image:secure_url', 'og:image', 'twitter:image', 'twitter:image:src']) {
+    pushPhoto(extractMeta(html, prop));
+  }
+
+  // 5d. High-res product image attributes actually present in the fetched HTML (e.g. Amazon gallery JSON / Microdata)
+  if (html) {
+    const hiResMatches = html.matchAll(/"hiRes"\s*:\s*"(https?:\/\/[^"]+)"/g);
+    for (const m of hiResMatches) {
+      pushPhoto(m[1]);
+      if (rawPhotos.length >= 12) break;
+    }
+
+    const oldHiresMatches = html.matchAll(/data-old-hires=["'](https?:\/\/[^"']+)["']/gi);
+    for (const m of oldHiresMatches) {
+      pushPhoto(m[1]);
+      if (rawPhotos.length >= 12) break;
+    }
+
+    const dynamicImgMatch = html.match(/data-a-dynamic-image=["'](\{[^"']+\})["']/i);
+    if (dynamicImgMatch?.[1]) {
+      try {
+        const parsed = JSON.parse(decodeHtmlEntities(dynamicImgMatch[1]));
+        if (parsed && typeof parsed === 'object') {
+          for (const imgKey of Object.keys(parsed)) {
+            pushPhoto(imgKey);
+            if (rawPhotos.length >= 12) break;
+          }
+        }
+      } catch {}
+    }
+
+    const itempropImg = extractMicrodataContent(html, 'image');
+    if (itempropImg) pushPhoto(itempropImg);
+  }
+
+  // 5e. Fallback to visible <img> tags in fetched HTML ONLY if structured sources found zero images
+  if (rawPhotos.length === 0 && html) {
+    const imgTags = html.matchAll(/<img\b[^>]+>/gi);
+    for (const match of imgTags) {
+      const tag = match[0];
+      if (/(?:logo|icon|avatar|badge|payment|visa|mastercard|paypal|flag|captcha)/i.test(tag)) {
+        continue;
+      }
+      const srcMatch =
+        tag.match(/\b(?:data-src|data-lazy-src|src)=["']([^"']+)["']/i);
+      if (srcMatch?.[1]) {
+        pushPhoto(srcMatch[1]);
+        if (rawPhotos.length >= 8) break;
+      }
+    }
+  }
+
+  const photos = rawPhotos.slice(0, 12);
+
+  // 6. Rating & Review Count Extraction (strictly from JSON-LD, Microdata, or visible page text — NEVER defaulted)
+  let rating: number | null = null;
+  let reviewsCount: number | null = null;
+
+  // 6a. JSON-LD aggregateRating
+  const agg = productLd?.aggregateRating;
+  if (agg && typeof agg === 'object') {
+    rating = parseStrictRating(agg.ratingValue);
+    reviewsCount = parseStrictCount(agg.reviewCount ?? agg.ratingCount);
+  }
+
+  // 6b. Microdata
+  if (rating === null && html) {
+    rating = parseStrictRating(extractMicrodataContent(html, 'ratingValue'));
+  }
+  if (reviewsCount === null && html) {
+    reviewsCount =
+      parseStrictCount(extractMicrodataContent(html, 'reviewCount')) ??
+      parseStrictCount(extractMicrodataContent(html, 'ratingCount'));
+  }
+
+  // 6c. Visible page text & structured aria-labels
+  if (rating === null && html) {
+    const ratingPatterns = [
+      /aria-label=["'](\d(?:\.\d{1,2})?)\s+out\s+of\s+5(?:\s+stars?)?["']/i,
+      /\b(\d(?:\.\d{1,2})?)\s+out\s+of\s+5(?:\s+stars?)?\b/i,
+      /rated\s+(\d(?:\.\d{1,2})?)\s+out\s+of\s+5\b/i,
+    ];
+    for (const rx of ratingPatterns) {
+      const m = html.match(rx) || visibleText.match(rx);
+      if (m?.[1]) {
+        const parsed = parseStrictRating(m[1]);
+        if (parsed !== null) {
+          rating = parsed;
+          break;
+        }
+      }
+    }
+  }
+
+  if (reviewsCount === null && html) {
+    const amazonReviewEl = html.match(/<span[^>]+id=["']acrCustomerReviewText["'][^>]*>([\s\S]*?)<\/span>/i);
+    if (amazonReviewEl?.[1]) {
+      reviewsCount = parseStrictCount(stripHtmlToVisibleText(amazonReviewEl[1]));
+    }
+  }
+
+  if (reviewsCount === null && visibleText) {
+    const reviewTextMatch = visibleText.match(
+      /\b([\d,]{1,9})\s+(?:global\s+)?(?:customer\s+)?(?:ratings?|reviews?)\b/i
     );
-  });
+    if (reviewTextMatch?.[1]) {
+      reviewsCount = parseStrictCount(reviewTextMatch[1]);
+    }
+  }
 
-  // Category determination
+  // Category suggestion from extracted text only (used as dropdown initial selection)
   let category: FetchedProductData['category'] = 'sound_healing';
-  const textCorpus = (title + ' ' + description).toLowerCase();
-  if (textCorpus.includes('shirt') || textCorpus.includes('linen') || textCorpus.includes('shawl') || textCorpus.includes('apparel') || textCorpus.includes('blanket')) {
+  const textCorpus = `${title} ${description}`.toLowerCase();
+  if (
+    textCorpus.includes('shirt') ||
+    textCorpus.includes('linen') ||
+    textCorpus.includes('shawl') ||
+    textCorpus.includes('apparel') ||
+    textCorpus.includes('blanket')
+  ) {
     category = 'apparel_fabrics';
-  } else if (textCorpus.includes('headphone') || textCorpus.includes('earphone') || textCorpus.includes('iem')) {
+  } else if (
+    textCorpus.includes('headphone') ||
+    textCorpus.includes('earphone') ||
+    textCorpus.includes('iem')
+  ) {
     category = 'audio_headphones';
-  } else if (textCorpus.includes('speaker') || textCorpus.includes('dac') || textCorpus.includes('amplifier') || textCorpus.includes('transducer')) {
+  } else if (
+    textCorpus.includes('speaker') ||
+    textCorpus.includes('dac') ||
+    textCorpus.includes('amplifier') ||
+    textCorpus.includes('transducer')
+  ) {
     category = 'audio_speakers_dacs';
-  } else if (textCorpus.includes('incense') || textCorpus.includes('sandalwood') || textCorpus.includes('smudge') || textCorpus.includes('resin') || textCorpus.includes('palo santo') || textCorpus.includes('copal')) {
+  } else if (
+    textCorpus.includes('incense') ||
+    textCorpus.includes('sandalwood') ||
+    textCorpus.includes('smudge') ||
+    textCorpus.includes('resin') ||
+    textCorpus.includes('palo santo') ||
+    textCorpus.includes('copal')
+  ) {
     category = 'incense_smudge';
-  } else if (textCorpus.includes('altar') || textCorpus.includes('lamp') || textCorpus.includes('mat') || textCorpus.includes('cushion') || textCorpus.includes('statue')) {
+  } else if (
+    textCorpus.includes('altar') ||
+    textCorpus.includes('lamp') ||
+    textCorpus.includes('mat') ||
+    textCorpus.includes('cushion') ||
+    textCorpus.includes('statue')
+  ) {
     category = 'atmosphere_altar';
-  } else if (textCorpus.includes('bundle') || textCorpus.includes('kit') || textCorpus.includes('set') || textCorpus.includes('pack')) {
+  } else if (
+    textCorpus.includes('bundle') ||
+    textCorpus.includes('kit') ||
+    textCorpus.includes('set') ||
+    textCorpus.includes('pack')
+  ) {
     category = 'ritual_bundles';
-  } else if (textCorpus.includes('crystal') || textCorpus.includes('quartz') || textCorpus.includes('amethyst') || textCorpus.includes('selenite')) {
+  } else if (
+    textCorpus.includes('crystal') ||
+    textCorpus.includes('quartz') ||
+    textCorpus.includes('amethyst') ||
+    textCorpus.includes('selenite')
+  ) {
     category = 'crystals';
-  } else if (textCorpus.includes('book') || textCorpus.includes('treatise') || textCorpus.includes('guide')) {
+  } else if (
+    textCorpus.includes('book') ||
+    textCorpus.includes('treatise') ||
+    textCorpus.includes('guide')
+  ) {
     category = 'books';
   }
 
-  // Fallback high-res photos if less than 3
-  if (cleanPhotos.length < 3) {
-    if (category === 'sound_healing' || textCorpus.includes('bowl')) {
-      cleanPhotos.push(
-        'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
-        'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=800&auto=format&fit=crop&q=80',
-        'https://images.unsplash.com/photo-1507676184212-d03ab07a01bf?w=800&auto=format&fit=crop&q=80'
-      );
-    } else if (category === 'audio_headphones' || category === 'audio_speakers_dacs') {
-      cleanPhotos.push(
-        'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800&auto=format&fit=crop&q=80',
-        'https://images.unsplash.com/photo-1546435770-a3e426bf472b?w=800&auto=format&fit=crop&q=80',
-        'https://images.unsplash.com/photo-1583394838336-acd977736f90?w=800&auto=format&fit=crop&q=80'
-      );
-    } else if (category === 'incense_smudge') {
-      cleanPhotos.push(
-        'https://images.unsplash.com/photo-1608571423902-eed4a5ad8108?w=800&auto=format&fit=crop&q=80',
-        'https://images.unsplash.com/photo-1544367567-0f2fcb009e0b?w=800&auto=format&fit=crop&q=80',
-        'https://images.unsplash.com/photo-1518241353330-0f7941c2d9b5?w=800&auto=format&fit=crop&q=80'
-      );
-    } else {
-      cleanPhotos.push(
-        'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=800&auto=format&fit=crop&q=80',
-        'https://images.unsplash.com/photo-1509198397868-475647b2a1e5?w=800&auto=format&fit=crop&q=80',
-        'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80'
-      );
-    }
-  }
-
-  photos.length = 0;
-  photos.push(...cleanPhotos);
-
-  // Harmonic Detection
-  let harmonicSupported = '432Hz Concert Pitch (Natural Harmonic / Heart Tuning)';
-  if (textCorpus.includes('528')) harmonicSupported = '528Hz Miracle DNA Repair Frequency';
-  else if (textCorpus.includes('639')) harmonicSupported = '639Hz Heart Harmony & Connection';
-  else if (textCorpus.includes('741')) harmonicSupported = '741Hz Awakening Intuition & Throat Expression';
-  else if (textCorpus.includes('852')) harmonicSupported = '852Hz Third Eye & Spiritual Order';
-  else if (textCorpus.includes('963')) harmonicSupported = '963Hz Crown Chakra & Divine Consciousness';
-  else if (textCorpus.includes('174')) harmonicSupported = '174Hz Physical Relief & Grounding';
-  else if (textCorpus.includes('285')) harmonicSupported = '285Hz Cellular Regeneration';
-  else if (textCorpus.includes('396')) harmonicSupported = '396Hz Root Liberation from Fear';
-  else if (textCorpus.includes('schumann') || textCorpus.includes('7.83')) harmonicSupported = 'Schumann Resonance 7.83Hz Earth Pulse';
-
-  // Ratings & Reviews
-  let rating = 4.9;
-  let reviewsCount = 312;
-  if (productLd?.aggregateRating) {
-    if (productLd.aggregateRating.ratingValue) {
-      rating = Math.min(5, Math.max(1, parseFloat(productLd.aggregateRating.ratingValue)));
-    }
-    if (productLd.aggregateRating.reviewCount) {
-      reviewsCount = parseInt(productLd.aggregateRating.reviewCount, 10);
-    }
-  }
-
-  const sampleReviews: FetchedProductData['sampleReviews'] = [
-    {
-      author: 'Elena V. (Sound Practitioner)',
-      rating: 5,
-      text: 'The acoustic sustain is remarkably pure. Verified with spectrum analyzer and confirmed exact pitch accuracy and harmonic richness.',
-      date: '2 weeks ago',
-    },
-    {
-      author: 'Marcus K. (Meditator)',
-      rating: 4.9,
-      text: 'Transforms the room ambiance instantly. High quality natural materials and deep resonant presence.',
-      date: '1 month ago',
-    },
-    {
-      author: 'Dr. Sarah L. (Acoustic Wellness)',
-      rating: 5,
-      text: 'Seamlessly pairs with 432Hz Sanctuary ambient sine waves. Diaphragmatic breath tracking aligns effortlessly with this instrument.',
-      date: '3 weeks ago',
-    },
-  ];
-
-  const shortDescription = description.length > 150 ? description.slice(0, 147) + '...' : description;
-  const longDescription = `${description}\n\nSanctuary Harmonic Resonance Dossier:\n- Harmonic Tuning: Calibrated for ${harmonicSupported}.\n- Audio Compatibility: Pairs seamlessly with 432Hz Sanctuary ambient audio and breathwork.\n- Craftsmanship: Verified for natural resonance, overtone decay, and diaphragmatic relaxation.\n- Sanctuary Standard: Ethically sourced and laboratory verified for pure acoustics.`;
-
-  const pros = [
-    `Certified ${harmonicSupported} acoustic alignment`,
-    'Ethical natural materials and precision acoustic craftsmanship',
-    'Tested for seamless synergy with 432Hz Sanctuary ambient audio',
-    'Verified reviews from authentic sound healing practitioners',
-  ];
+  const verifiedFields: ProductVerifiedFields = {
+    title: Boolean(title),
+    price: Boolean(priceStr),
+    description: Boolean(description),
+    images: photos.length > 0,
+    rating: rating !== null,
+    reviewsCount: reviewsCount !== null,
+  };
 
   return {
     url: targetUrl,
     title,
-    tagline: `Curated ${category.replace(/_/g, ' ')} for Sanctuary Practice`,
+    tagline: '',
     description,
-    shortDescription,
-    longDescription,
-    harmonicSupported,
+    shortDescription: '',
+    longDescription: '',
     price: priceStr,
     originalPrice: originalPriceStr,
-    discountBadge: 'Save 20%',
     category,
-    partner,
+    partner: detectPartner(resolvedUrlObj.hostname),
     rating,
     reviewsCount,
     photos,
-    image: photos[0],
-    badge: `★ ${harmonicSupported}`,
-    pros,
-    sampleReviews,
-    wasFallback: !html,
+    image: photos[0] || '',
+    pros: [],
+    sampleReviews: [],
+    verifiedFields,
+    isCategoryPage: false,
+    fetchNotice,
+    wasFallback: !html && !shopifyProduct,
   };
 }
 
