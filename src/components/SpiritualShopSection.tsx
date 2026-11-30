@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Flame,
   Sparkles,
@@ -12,22 +12,48 @@ import {
   BellRing,
   Award,
   Sparkle,
+  Plus,
+  Edit3,
+  Trash2,
+  Layers,
+  ShoppingBag,
+  ChevronDown,
+  ChevronUp,
+  X,
 } from 'lucide-react';
 import { audioEngine } from '../services/audioEngine';
 import { SpiritualProduct, SPIRITUAL_AND_AUDIO_PRODUCTS } from '../data/spiritualProducts';
+import { affiliateStorage, AffiliateProduct } from '../services/affiliateStorage';
+import { MinimalPermissionUser } from '../services/teamPermissions';
 import { applyPageSeo } from '../services/seo';
+
+const ShopAddProductModal = React.lazy(() =>
+  import('./ShopAddProductModal').then((m) => ({ default: m.ShopAddProductModal }))
+);
 
 export type { SpiritualProduct };
 export { SPIRITUAL_AND_AUDIO_PRODUCTS };
 
 export interface SpiritualShopSectionProps {
   isAdmin?: boolean;
+  isFullAdmin?: boolean;
+  canManageShop?: boolean;
+  currentUser?: MinimalPermissionUser | null;
   highlightProductId?: string | null;
+  onOpenStagingQueue?: () => void;
 }
 
 export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
+  isAdmin = false,
+  isFullAdmin,
+  canManageShop = false,
+  currentUser = null,
   highlightProductId = null,
+  onOpenStagingQueue,
 }) => {
+  const hasFullAdmin = isFullAdmin ?? isAdmin;
+  const canEditShop = hasFullAdmin || Boolean(canManageShop);
+
   const [isTestingSound, setIsTestingSound] = useState<string | null>(null);
   const [notifyEmail, setNotifyEmail] = useState<string>('');
   const [isSubscribed, setIsSubscribed] = useState<boolean>(() => {
@@ -38,6 +64,26 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
     }
   });
   const [subscribeMessage, setSubscribeMessage] = useState<string | null>(null);
+
+  // Inline Shop Curation & Affiliate Fetcher state (Admin & Shop Editor Team Staff only)
+  const [catalogProducts, setCatalogProducts] = useState<AffiliateProduct[]>(() =>
+    canEditShop ? affiliateStorage.getProducts() : []
+  );
+  const [showCatalogManager, setShowCatalogManager] = useState<boolean>(false);
+  const [isAddModalOpen, setIsAddModalOpen] = useState<boolean>(false);
+  const [editingProduct, setEditingProduct] = useState<AffiliateProduct | null>(null);
+  const [draftSubmittedToast, setDraftSubmittedToast] = useState<{
+    title: string;
+    emailSent: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!canEditShop) return;
+    setCatalogProducts(affiliateStorage.getProducts());
+    return affiliateStorage.subscribe((updated) => {
+      setCatalogProducts(updated);
+    });
+  }, [canEditShop]);
 
   // Apply SEO on mount (without auto-scrolling the page)
   React.useEffect(() => {
@@ -104,6 +150,181 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
 
   return (
     <div className="space-y-6 sm:space-y-8 animate-in fade-in duration-300">
+      {/* ========================================================================= */}
+      {/* INLINE SHOP & AFFILIATE CURATION BAR (ADMIN & SHOP EDITOR TEAM STAFF ONLY) */}
+      {/* ========================================================================= */}
+      {canEditShop && (
+        <div className="rounded-2xl bg-slate-900/90 border border-amber-500/40 p-4 sm:p-5 shadow-xl space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
+                <ShoppingBag className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-xs sm:text-sm font-bold text-slate-100">
+                    Shop &amp; Affiliate Product Manager
+                  </h3>
+                  <span
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full border uppercase font-semibold ${
+                      hasFullAdmin
+                        ? 'bg-indigo-500/20 text-indigo-300 border-indigo-400/40'
+                        : 'bg-amber-500/20 text-amber-300 border-amber-400/40'
+                    }`}
+                  >
+                    {hasFullAdmin ? 'Admin Live Publish' : 'Shop Editor • Staging Approval'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  {hasFullAdmin
+                    ? 'Create, fetch, or edit affiliate products directly on the sanctuary catalog or manage pending team submissions.'
+                    : 'Create, fetch from URL, or propose edits to Shop products. All submissions route to Staging and email the Sanctuary Admin for approval.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProduct(null);
+                  setIsAddModalOpen(true);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-400 hover:from-amber-300 hover:to-orange-300 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{hasFullAdmin ? 'Add / Fetch Affiliate Product' : 'Create / Fetch Product Draft'}</span>
+              </button>
+
+              {onOpenStagingQueue && (
+                <button
+                  type="button"
+                  onClick={onOpenStagingQueue}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Staging Queue</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowCatalogManager((prev) => !prev)}
+                className="px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <span>Catalog ({catalogProducts.length})</span>
+                {showCatalogManager ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {draftSubmittedToast && (
+            <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-xs text-emerald-200 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>
+                  <strong className="text-white">&ldquo;{draftSubmittedToast.title}&rdquo;</strong> was saved to Staging for Admin approval
+                  {draftSubmittedToast.emailSent
+                    ? ' — Sanctuary Admin notified via email.'
+                    : ' — queued in Admin Approval Inbox.'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {onOpenStagingQueue && (
+                  <button
+                    type="button"
+                    onClick={onOpenStagingQueue}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[11px] font-semibold cursor-pointer"
+                  >
+                    Open Staging
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDraftSubmittedToast(null)}
+                  className="p-1 text-emerald-300/70 hover:text-emerald-200 cursor-pointer"
+                  aria-label="Dismiss notification"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {showCatalogManager && (
+            <div className="pt-3 border-t border-slate-800 space-y-2">
+              <div className="text-[11px] text-slate-400 flex items-center justify-between">
+                <span>Curated Shop &amp; Affiliate Catalog ({catalogProducts.length} items)</span>
+                {!hasFullAdmin && (
+                  <span className="text-amber-300/90">
+                    Edits submit a Staging draft; live deletion is Admin-only.
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-80 overflow-y-auto pr-1">
+                {catalogProducts.map((product) => (
+                  <div
+                    key={product.id}
+                    className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 hover:border-amber-500/40 flex items-center justify-between gap-2.5 transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {(product.imageUrl || product.photos?.[0]) ? (
+                        <img
+                          src={product.imageUrl || product.photos?.[0]}
+                          alt={product.name}
+                          className="w-10 h-10 rounded-lg object-cover border border-slate-800 shrink-0 bg-slate-900"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg border border-slate-800 shrink-0 bg-slate-900 flex items-center justify-center text-amber-300">
+                          <ShoppingBag className="w-4 h-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-100 truncate">
+                          {product.name}
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate">
+                          {product.affiliatePartner || product.brand} &bull; <span className="text-amber-300 font-mono">{product.price}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingProduct(product);
+                          setIsAddModalOpen(true);
+                        }}
+                        className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-amber-400/50 text-slate-300 hover:text-amber-300 transition-colors cursor-pointer"
+                        title={hasFullAdmin ? `Edit "${product.name}"` : `Propose staged edit for "${product.name}"`}
+                        aria-label={`Edit ${product.name}`}
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      {hasFullAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => affiliateStorage.deleteProduct(product.id)}
+                          className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/60 border border-slate-700 hover:border-rose-500/50 text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
+                          title={`Delete "${product.name}"`}
+                          aria-label={`Delete ${product.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ========================================================================= */}
       {/* 1. WELCOME SECTION (HERO BANNER) */}
       {/* ========================================================================= */}
@@ -422,6 +643,28 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Shop Add / Fetch Affiliate Product Modal (Lazy-loaded for Admin & Shop Editor Team Staff) */}
+      {canEditShop && isAddModalOpen && (
+        <React.Suspense fallback={null}>
+          <ShopAddProductModal
+            isOpen={isAddModalOpen}
+            onClose={() => {
+              setIsAddModalOpen(false);
+              setEditingProduct(null);
+            }}
+            editingProduct={editingProduct}
+            isFullAdmin={hasFullAdmin}
+            currentUser={currentUser}
+            onProductAdded={() => {
+              setCatalogProducts(affiliateStorage.getProducts());
+            }}
+            onDraftSubmitted={(info) => {
+              setDraftSubmittedToast(info);
+            }}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 };

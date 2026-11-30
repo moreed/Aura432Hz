@@ -51,14 +51,72 @@ service cloud.firestore {
       return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
     }
 
+    function isValidPermissionList(perms) {
+      return perms is list
+        && perms.size() <= 16
+        && perms.hasOnly([
+          'manage_shop', 'manage_blog', 'manage_content', 'manage_soundscapes',
+          'export_audio', 'manage_newsletter', 'moderate_community',
+          'view_analytics', 'manage_users'
+        ]);
+    }
+
+    function isOwnTeamInviteId(inviteId) {
+      return isVerifiedEmail()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() <= 120
+        && inviteId == request.auth.token.email.lower().replace('[^a-z0-9._-]', '_');
+    }
+
+    function hasMatchingActiveTeamInvite(emailVal, permsVal) {
+      let inviteId = request.auth.token.email.lower().replace('[^a-z0-9._-]', '_');
+      let invitePath = /databases/$(database)/documents/team_invites/$(inviteId);
+      return isVerifiedEmail()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() <= 120
+        && emailVal is string
+        && emailVal.lower() == request.auth.token.email.lower()
+        && exists(invitePath)
+        && get(invitePath).data.role == 'team'
+        && get(invitePath).data.status == 'active'
+        && get(invitePath).data.permissions == permsVal;
+    }
+
+    function isActiveTeamStaff() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return isSignedIn()
+        && exists(userPath)
+        && get(userPath).data.role == 'team'
+        && get(userPath).data.status != 'suspended'
+        && get(userPath).data.permissions is list
+        && get(userPath).data.permissions.size() > 0;
+    }
+
+    function isTeamEditorForDestination(destination) {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return isActiveTeamStaff()
+        && (
+          (destination == 'shop' && 'manage_shop' in get(userPath).data.permissions)
+          || (destination == 'blog' && 'manage_blog' in get(userPath).data.permissions)
+        );
+    }
+
     function isValidUserSelfCreate(userId) {
       return incoming().keys().hasOnly([
-               'uid', 'email', 'displayName', 'photoURL', 'role', 'status',
+               'uid', 'email', 'displayName', 'photoURL', 'role', 'permissions', 'status',
                'totalVisits', 'totalDurationSeconds', 'createdAt', 'lastLoginAt',
                'lifetimeWavTracksDownloaded', 'lifetimeWavMinutesDownloaded', 'lastWavDownloadAt'
              ])
           && incoming().uid == userId
-          && incoming().role == 'user'
+          && (
+               (incoming().role == 'user' && !('permissions' in incoming()))
+               || (
+                    incoming().role == 'team'
+                    && ('permissions' in incoming())
+                    && isValidPermissionList(incoming().permissions)
+                    && hasMatchingActiveTeamInvite(incoming().email, incoming().permissions)
+                  )
+             )
           && incoming().status == 'active'
           && isBoundedString(incoming().email, 3, 254)
           && isBoundedString(incoming().displayName, 1, 120)
@@ -75,13 +133,24 @@ service cloud.firestore {
     function isValidUserSelfUpdate(userId) {
       return incoming().keys().hasOnly([
                'uid', 'email', 'displayName', 'photoURL', 'role', 'permissions', 'status',
-               'totalVisits', 'totalDurationSeconds', 'createdAt', 'lastLoginAt', 'isGuest',
+               'totalVisits', 'totalDurationSeconds', 'createdAt', 'lastLoginAt', 'updatedAt', 'isGuest',
                'lifetimeWavTracksDownloaded', 'lifetimeWavMinutesDownloaded', 'lastWavDownloadAt'
              ])
           && incoming().uid == existing().uid
           && incoming().uid == userId
-          && incoming().role == existing().role
-          && (!('permissions' in incoming()) || ('permissions' in existing() && incoming().permissions == existing().permissions))
+          && (
+               (
+                 incoming().role == existing().role
+                 && (!('permissions' in incoming()) || ('permissions' in existing() && incoming().permissions == existing().permissions))
+               )
+               || (
+                 existing().role != 'admin'
+                 && incoming().role == 'team'
+                 && ('permissions' in incoming())
+                 && isValidPermissionList(incoming().permissions)
+                 && hasMatchingActiveTeamInvite(incoming().email, incoming().permissions)
+               )
+             )
           && incoming().status == existing().status
           && incoming().createdAt == existing().createdAt
           && (!('isGuest' in incoming()) || incoming().isGuest is bool)
@@ -89,11 +158,78 @@ service cloud.firestore {
           && isBoundedString(incoming().displayName, 1, 120)
           && isOptionalBoundedString(incoming(), 'photoURL', 1024)
           && isBoundedString(incoming().lastLoginAt, 10, 64)
+          && isOptionalBoundedString(incoming(), 'updatedAt', 64)
           && isOptionalBoundedNumber(incoming(), 'totalVisits', 0, 1000000)
           && isOptionalBoundedNumber(incoming(), 'totalDurationSeconds', 0, 100000000)
           && isOptionalBoundedNumber(incoming(), 'lifetimeWavTracksDownloaded', 0, 5)
           && isOptionalBoundedNumber(incoming(), 'lifetimeWavMinutesDownloaded', 0, 50)
           && isOptionalBoundedString(incoming(), 'lastWavDownloadAt', 64);
+    }
+
+    function isValidTeamStagedDraftPayload(draftId) {
+      return incoming().keys().hasAll(['id', 'destination', 'sourceUrl', 'fetchedAt', 'status', 'submittedByUid'])
+          && incoming().keys().hasOnly([
+               'id', 'destination', 'actionType', 'sourceUrl', 'fetchedAt', 'status',
+               'targetId', 'editorialNotes', 'submittedByUid', 'submittedByEmail', 'submittedByName',
+               'reviewNotes', 'reviewedAt', 'reviewedByEmail', 'emailNotification',
+               'productData', 'articleData'
+             ])
+          && incoming().id == draftId
+          && incoming().destination in ['shop', 'blog']
+          && (!('actionType' in incoming()) || incoming().actionType in ['create', 'update'])
+          && isBoundedString(incoming().sourceUrl, 0, 1024)
+          && isBoundedString(incoming().fetchedAt, 10, 64)
+          && incoming().submittedByUid == request.auth.uid
+          && isOptionalBoundedString(incoming(), 'targetId', 128)
+          && isOptionalBoundedString(incoming(), 'editorialNotes', 2000)
+          && isOptionalBoundedString(incoming(), 'submittedByEmail', 254)
+          && isOptionalBoundedString(incoming(), 'submittedByName', 120)
+          && isOptionalBoundedString(incoming(), 'reviewNotes', 2000)
+          && isOptionalBoundedString(incoming(), 'reviewedAt', 64)
+          && isOptionalBoundedString(incoming(), 'reviewedByEmail', 254);
+    }
+
+    function isValidTeamStagedDraftCreate(draftId) {
+      return isValidTeamStagedDraftPayload(draftId)
+          && incoming().status == 'pending_review'
+          && !('reviewedAt' in incoming())
+          && !('reviewedByEmail' in incoming());
+    }
+
+    function isValidTeamStagedDraftUpdate(draftId) {
+      return isValidTeamStagedDraftPayload(draftId)
+          && incoming().id == existing().id
+          && incoming().destination == existing().destination
+          && incoming().submittedByUid == existing().submittedByUid
+          && incoming().status in ['pending_review', 'discarded']
+          && !('reviewedAt' in incoming().diff(existing()).affectedKeys())
+          && !('reviewedByEmail' in incoming().diff(existing()).affectedKeys());
+    }
+
+    function isValidApprovalNotification(notifId) {
+      return incoming().keys().hasAll([
+               'id', 'draftId', 'destination', 'actionType', 'title',
+               'submittedByUid', 'submittedByEmail', 'submittedByName',
+               'deliveryStatus', 'provider', 'createdAt'
+             ])
+          && incoming().keys().hasOnly([
+               'id', 'draftId', 'destination', 'actionType', 'title', 'sourceUrl',
+               'submittedByUid', 'submittedByEmail', 'submittedByName',
+               'deliveryStatus', 'provider', 'createdAt', 'read'
+             ])
+          && incoming().id == notifId
+          && isBoundedString(incoming().draftId, 1, 128)
+          && incoming().destination in ['shop', 'blog']
+          && incoming().actionType in ['create', 'update']
+          && isBoundedString(incoming().title, 1, 200)
+          && isOptionalBoundedString(incoming(), 'sourceUrl', 1024)
+          && incoming().submittedByUid == request.auth.uid
+          && isBoundedString(incoming().submittedByEmail, 3, 254)
+          && isBoundedString(incoming().submittedByName, 1, 120)
+          && incoming().deliveryStatus in ['sent', 'queued', 'failed']
+          && isBoundedString(incoming().provider, 1, 64)
+          && isBoundedString(incoming().createdAt, 10, 64)
+          && (!('read' in incoming()) || incoming().read == false);
     }
 
     function isValidVisitLog() {
@@ -215,10 +351,49 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Staged Content Drafts: strictly admin-only
+    // Team Staff Invites: strictly admin-authored; invited user may only get
+    // their own normalized-email invite doc on sign-in for role/permission sync.
+    // -------------------------------------------------------------------------
+    match /team_invites/{inviteId} {
+      allow get: if isValidId(inviteId) && (isAdmin() || isOwnTeamInviteId(inviteId));
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Staged Content Drafts: Admin full control; active Shop/Blog Team Editors
+    // may manage only their own drafts for their permitted destination and can
+    // never self-approve into live production.
     // -------------------------------------------------------------------------
     match /staged_content_drafts/{draftId} {
-      allow read, write: if isAdmin();
+      allow get: if isValidId(draftId)
+        && (isAdmin() || (isActiveTeamStaff() && existing().submittedByUid == request.auth.uid));
+      allow list: if isAdmin() || (isActiveTeamStaff() && resource.data.submittedByUid == request.auth.uid);
+      allow create: if isValidId(draftId)
+        && (isAdmin() || (isTeamEditorForDestination(incoming().destination) && isValidTeamStagedDraftCreate(draftId)));
+      allow update: if isValidId(draftId)
+        && (isAdmin() || (
+          isTeamEditorForDestination(existing().destination)
+          && existing().submittedByUid == request.auth.uid
+          && existing().status != 'approved'
+          && isValidTeamStagedDraftUpdate(draftId)
+        ));
+      allow delete: if isValidId(draftId)
+        && (isAdmin() || (
+          isTeamEditorForDestination(existing().destination)
+          && existing().submittedByUid == request.auth.uid
+          && existing().status != 'approved'
+        ));
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin Approval Notifications: append-only create for active Shop/Blog
+    // Team Editors submitting drafts; admin-only inbox read/manage.
+    // -------------------------------------------------------------------------
+    match /admin_approval_notifications/{notifId} {
+      allow create: if isValidId(notifId)
+        && (isAdmin() || (isTeamEditorForDestination(incoming().destination) && isValidApprovalNotification(notifId)));
+      allow read, update, delete: if isAdmin();
     }
 
     // -------------------------------------------------------------------------

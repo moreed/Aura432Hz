@@ -35,28 +35,44 @@ import {
   isAuthorizedAdminEmail,
   getActiveAdminSession,
   clearAdminSession,
+  getAdminAuthHeaders,
 } from './adminAuth';
+import {
+  UserRole,
+  UserPermission,
+  ALL_PERMISSIONS,
+  PERMISSION_PRESETS,
+  normalizeEmailToDocId,
+} from './teamPermissions';
 
-export type UserRole = 'admin' | 'team' | 'user';
+export type { UserRole, UserPermission };
+export { ALL_PERMISSIONS, PERMISSION_PRESETS, normalizeEmailToDocId };
 
-export type UserPermission =
-  | 'manage_content'       // Edit Site Content, Hero, Quotes, Socials
-  | 'manage_soundscapes'   // Curate Soundscapes & Presets
-  | 'export_audio'        // Studio WAV Exporter Quota Exemption
-  | 'manage_newsletter'    // Newsletters & Welcome Emails
-  | 'moderate_community'   // Moderate Gratitude & Testimonials
-  | 'view_analytics'       // View Audit Logs & Usage Metrics
-  | 'manage_users';        // User Management (Admin only by default)
-
-export const ALL_PERMISSIONS: { id: UserPermission; label: string; desc: string }[] = [
-  { id: 'manage_content', label: 'Site Content & Socials', desc: 'Edit hero text, branding quotes, and social media links' },
-  { id: 'manage_soundscapes', label: 'Soundscapes & Presets', desc: 'Create, curate, and configure acoustic soundscape blends' },
-  { id: 'export_audio', label: 'Studio WAV Audio Exporter', desc: 'Unlimited uncompressed 44.1kHz studio WAV audio exports' },
-  { id: 'manage_newsletter', label: 'Newsletters & Welcome Letters', desc: 'Send monthly community letters and welcome emails' },
-  { id: 'moderate_community', label: 'Community & Editorial', desc: 'Review, publish, and moderate gratitude & testimonials' },
-  { id: 'view_analytics', label: 'Visits & Usages Audit', desc: 'Inspect real-time telemetry, session metrics, and logs' },
-  { id: 'manage_users', label: 'User Directory & Access', desc: 'Manage registered users and assign team permissions' },
-];
+/**
+ * Returns verified Admin headers if an Admin session is active, otherwise attaches the
+ * active Firebase ID token (for Team Staff scoped server endpoints such as URL fetching & approval alerts).
+ */
+export async function getStaffOrAdminAuthHeaders(): Promise<Record<string, string>> {
+  const adminHeaders = getAdminAuthHeaders();
+  if (Object.keys(adminHeaders).length > 0 && getActiveAdminSession()) {
+    return adminHeaders;
+  }
+  try {
+    const fbUser = auth.currentUser;
+    if (fbUser) {
+      const idToken = await fbUser.getIdToken();
+      if (idToken) {
+        return {
+          Authorization: `Bearer ${idToken}`,
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+      }
+    }
+  } catch (err) {
+    console.debug('[Auth] Unable to resolve Firebase ID token for staff request:', err);
+  }
+  return adminHeaders;
+}
 
 export function hasUserPermission(user: UserProfile | null | undefined, permission: UserPermission): boolean {
   if (!user) return false;
@@ -752,14 +768,49 @@ export async function syncUserProfile(
 
   const now = new Date().toISOString();
 
+  // Check if the Sanctuary Administrator pre-assigned a Team Staff role & permissions for this email
+  let invitedTeamPermissions: UserPermission[] | null = null;
+  if (!isDefaultAdmin && email && email.includes('@')) {
+    try {
+      const inviteDocId = normalizeEmailToDocId(email);
+      if (inviteDocId) {
+        const inviteSnap = await getDoc(doc(db, 'team_invites', inviteDocId));
+        if (inviteSnap.exists()) {
+          const inviteData = inviteSnap.data() as {
+            role?: string;
+            permissions?: UserPermission[];
+            status?: string;
+          };
+          if (
+            inviteData?.role === 'team' &&
+            inviteData?.status !== 'suspended' &&
+            Array.isArray(inviteData.permissions)
+          ) {
+            invitedTeamPermissions = inviteData.permissions;
+          }
+        }
+      }
+    } catch (inviteErr) {
+      console.debug('[Auth] Team invite lookup notice:', inviteErr);
+    }
+  }
+
   if (snap.exists()) {
     const existing = snap.data() as UserProfile;
     const persistedRole: UserRole =
       existing.role === 'admin' && isAuthorizedAdminEmail(existing.email)
         ? 'admin'
+        : invitedTeamPermissions !== null
+        ? 'team'
         : existing.role === 'team'
         ? 'team'
         : 'user';
+    const effectivePermissions =
+      invitedTeamPermissions !== null
+        ? invitedTeamPermissions
+        : persistedRole === 'team'
+        ? existing.permissions || []
+        : existing.permissions;
     const updatedForDb: UserProfile = {
       ...existing,
       email,
@@ -768,20 +819,29 @@ export async function syncUserProfile(
       lastLoginAt: now,
       totalVisits: (existing.totalVisits || 0) + 1,
       role: isDefaultAdmin ? 'admin' : persistedRole,
+      ...(effectivePermissions !== undefined ? { permissions: effectivePermissions } : {}),
     };
     await setDoc(userRef, updatedForDb, { merge: true });
     // Enforce server-verified admin session on the active runtime profile without mutating stored DB role
     return {
       ...updatedForDb,
-      role: isDefaultAdmin ? 'admin' : existing.role === 'team' ? 'team' : 'user',
+      role: isDefaultAdmin ? 'admin' : persistedRole === 'team' ? 'team' : 'user',
     };
   } else {
+    const assignedRole: UserRole = isDefaultAdmin
+      ? 'admin'
+      : invitedTeamPermissions !== null
+      ? 'team'
+      : 'user';
     const newUser: UserProfile = {
       uid: fbUser.uid,
       email,
       displayName,
       photoURL,
-      role: isDefaultAdmin ? 'admin' : 'user',
+      role: assignedRole,
+      ...(assignedRole === 'team' && invitedTeamPermissions
+        ? { permissions: invitedTeamPermissions }
+        : {}),
       status: 'active',
       totalVisits: 1,
       totalDurationSeconds: 0,
@@ -993,6 +1053,21 @@ export async function createUserWithPermissions(userData: {
   try {
     const uRef = doc(db, 'users', uid);
     await setDoc(uRef, newUser);
+    const inviteDocId = normalizeEmailToDocId(email);
+    if (inviteDocId) {
+      if (newUser.role === 'team') {
+        await setDoc(doc(db, 'team_invites', inviteDocId), {
+          email,
+          displayName: newUser.displayName,
+          role: 'team',
+          permissions: effectivePermissions,
+          status: newUser.status,
+          updatedAt: new Date().toISOString(),
+        });
+      } else {
+        await deleteDoc(doc(db, 'team_invites', inviteDocId)).catch(() => {});
+      }
+    }
   } catch (err) {
     console.warn('Notice saving user to Firestore (persisting to local storage fallback):', err);
   }
@@ -1023,8 +1098,14 @@ export async function updateUserRoleAndPermissions(
   const uRef = doc(db, 'users', uid);
   try {
     const snap = await getDoc(uRef);
+    let userEmail = '';
+    let userDisplayName = '';
+    let userStatus: 'active' | 'suspended' = 'active';
     if (snap.exists()) {
       const data = snap.data();
+      userEmail = String(data.email || '').trim().toLowerCase();
+      userDisplayName = String(data.displayName || '');
+      userStatus = data.status === 'suspended' ? 'suspended' : 'active';
       if (role === 'admin' && !isAuthorizedAdminEmail(data.email)) {
         throw new Error('Only the authorized sanctuary administrator can be designated as full Administrator.');
       }
@@ -1034,6 +1115,23 @@ export async function updateUserRoleAndPermissions(
       permissions: effectivePermissions,
       updatedAt: new Date().toISOString(),
     });
+    if (userEmail) {
+      const inviteDocId = normalizeEmailToDocId(userEmail);
+      if (inviteDocId) {
+        if (role === 'team') {
+          await setDoc(doc(db, 'team_invites', inviteDocId), {
+            email: userEmail,
+            displayName: userDisplayName || userEmail.split('@')[0],
+            role: 'team',
+            permissions: effectivePermissions,
+            status: userStatus,
+            updatedAt: new Date().toISOString(),
+          });
+        } else {
+          await deleteDoc(doc(db, 'team_invites', inviteDocId)).catch(() => {});
+        }
+      }
+    }
   } catch (err: any) {
     console.warn('Notice updating user in Firestore:', err);
   }
@@ -1063,7 +1161,15 @@ export async function updateUserRole(uid: string, role: UserRole): Promise<void>
 export async function deleteUserFromDirectory(uid: string): Promise<void> {
   try {
     const uRef = doc(db, 'users', uid);
+    const snap = await getDoc(uRef).catch(() => null);
+    const userEmail = snap?.exists() ? String(snap.data()?.email || '').trim().toLowerCase() : '';
     await deleteDoc(uRef);
+    if (userEmail) {
+      const inviteDocId = normalizeEmailToDocId(userEmail);
+      if (inviteDocId) {
+        await deleteDoc(doc(db, 'team_invites', inviteDocId)).catch(() => {});
+      }
+    }
   } catch (err) {
     console.warn('Notice deleting user from Firestore:', err);
   }
@@ -1079,7 +1185,22 @@ export async function deleteUserFromDirectory(uid: string): Promise<void> {
 export async function updateUserStatus(uid: string, status: 'active' | 'suspended'): Promise<void> {
   const uRef = doc(db, 'users', uid);
   try {
+    const snap = await getDoc(uRef).catch(() => null);
     await updateDoc(uRef, { status });
+    if (snap?.exists()) {
+      const data = snap.data();
+      const userEmail = String(data?.email || '').trim().toLowerCase();
+      if (data?.role === 'team' && userEmail) {
+        const inviteDocId = normalizeEmailToDocId(userEmail);
+        if (inviteDocId) {
+          await setDoc(
+            doc(db, 'team_invites', inviteDocId),
+            { status, updatedAt: new Date().toISOString() },
+            { merge: true }
+          ).catch(() => {});
+        }
+      }
+    }
   } catch (err) {
     console.warn('Notice updating user status in Firestore:', err);
   }

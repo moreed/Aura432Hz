@@ -12,16 +12,17 @@ import {
 } from './adminAuth';
 import { isCategoryAllowed } from './cookieConsent';
 
-export type UserRole = 'admin' | 'team' | 'user';
-
-export type UserPermission =
-  | 'manage_content'
-  | 'manage_soundscapes'
-  | 'export_audio'
-  | 'manage_newsletter'
-  | 'moderate_community'
-  | 'view_analytics'
-  | 'manage_users';
+import type { UserRole, UserPermission } from './teamPermissions';
+export type { UserRole, UserPermission };
+export {
+  ALL_PERMISSIONS,
+  PERMISSION_PRESETS,
+  getMatchingPermissionPreset,
+  hasEffectivePermission,
+  getPermittedStudioTabs,
+  canAccessTeamStudio,
+  isActiveTeamMember,
+} from './teamPermissions';
 
 export interface UserProfile {
   uid: string;

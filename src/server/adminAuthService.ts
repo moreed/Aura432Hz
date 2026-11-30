@@ -19,20 +19,31 @@ const FIREBASE_CONFIG_FILE = path.resolve(__dirname, '../../firebase-applet-conf
 const FIREBASE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
-function readFirebaseProjectId(): string | null {
+function readFirebaseConfig(): { projectId: string | null; firestoreDatabaseId: string } {
   try {
-    if (!fs.existsSync(FIREBASE_CONFIG_FILE)) return null;
+    if (!fs.existsSync(FIREBASE_CONFIG_FILE)) {
+      return { projectId: null, firestoreDatabaseId: '(default)' };
+    }
     const raw = fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as { projectId?: string };
-    return typeof parsed?.projectId === 'string' && parsed.projectId.trim()
-      ? parsed.projectId.trim()
-      : null;
+    const parsed = JSON.parse(raw) as { projectId?: string; firestoreDatabaseId?: string };
+    return {
+      projectId:
+        typeof parsed?.projectId === 'string' && parsed.projectId.trim()
+          ? parsed.projectId.trim()
+          : null,
+      firestoreDatabaseId:
+        typeof parsed?.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()
+          ? parsed.firestoreDatabaseId.trim()
+          : '(default)',
+    };
   } catch {
-    return null;
+    return { projectId: null, firestoreDatabaseId: '(default)' };
   }
 }
 
-const FIREBASE_PROJECT_ID = readFirebaseProjectId();
+const FIREBASE_CONFIG = readFirebaseConfig();
+const FIREBASE_PROJECT_ID = FIREBASE_CONFIG.projectId;
+const FIREBASE_DATABASE_ID = FIREBASE_CONFIG.firestoreDatabaseId;
 
 let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 
@@ -80,7 +91,7 @@ interface VerifiedFirebaseAdminClaims {
   email: string;
 }
 
-async function verifyFirebaseAdminIdToken(
+export async function verifyFirebaseUserIdToken(
   idToken: string
 ): Promise<{ valid: true; claims: VerifiedFirebaseAdminClaims } | { valid: false; error: string }> {
   if (!FIREBASE_PROJECT_ID) {
@@ -153,22 +164,116 @@ async function verifyFirebaseAdminIdToken(
     return { valid: false, error: 'Firebase token authentication timestamp is invalid.' };
   }
   if (payload.email_verified !== true || typeof payload.email !== 'string') {
-    return { valid: false, error: 'A verified Google email address is required for owner access.' };
-  }
-  if (payload.email.trim().toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
-    return {
-      valid: false,
-      error: 'Access denied. This Google account is not authorized for sanctuary administrator access.',
-    };
+    return { valid: false, error: 'A verified email address is required for sanctuary staff access.' };
   }
 
   return {
     valid: true,
     claims: {
       uid: payload.sub,
+      email: payload.email.trim().toLowerCase(),
+    },
+  };
+}
+
+async function verifyFirebaseAdminIdToken(
+  idToken: string
+): Promise<{ valid: true; claims: VerifiedFirebaseAdminClaims } | { valid: false; error: string }> {
+  const verified = await verifyFirebaseUserIdToken(idToken);
+  if (!verified.valid) return verified;
+  if (verified.claims.email !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
+    return {
+      valid: false,
+      error: 'Access denied. This Google account is not authorized for sanctuary administrator access.',
+    };
+  }
+  return {
+    valid: true,
+    claims: {
+      uid: verified.claims.uid,
       email: AUTHORIZED_ADMIN_EMAIL,
     },
   };
+}
+
+function decodeFirestoreStringList(field: any): string[] {
+  const values = field?.arrayValue?.values;
+  if (!Array.isArray(values)) return [];
+  return values
+    .map((v: any) => (typeof v?.stringValue === 'string' ? v.stringValue : ''))
+    .filter(Boolean);
+}
+
+/**
+ * Cryptographically verifies a Firebase ID token and confirms via Firestore REST API
+ * (using the caller's own verified token) that the user is an active Team Staff member
+ * holding at least one of the required permissions (or the authorized Sanctuary Admin).
+ */
+export async function verifyFirestoreTeamPermission(
+  authHeader: string | undefined,
+  requiredPermissions: string[]
+): Promise<{ ok: true; uid: string; email: string; role: 'admin' | 'team'; permissions: string[] } | { ok: false; error: string }> {
+  const token = extractBearerToken(authHeader);
+  if (!token) return { ok: false, error: 'Missing Bearer authentication token.' };
+
+  const verified = await verifyFirebaseUserIdToken(token);
+  if (verified.valid === false) {
+    return { ok: false, error: verified.error };
+  }
+
+  const { uid, email } = verified.claims;
+  if (email === AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
+    return { ok: true, uid, email, role: 'admin', permissions: requiredPermissions };
+  }
+
+  if (!FIREBASE_PROJECT_ID) {
+    return { ok: false, error: 'Firebase project configuration is unavailable on this server.' };
+  }
+
+  const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents`;
+
+  const checkDocFields = (fields: any): string[] | null => {
+    if (!fields || typeof fields !== 'object') return null;
+    const role = fields.role?.stringValue;
+    const status = fields.status?.stringValue || 'active';
+    if (role !== 'team' || status === 'suspended') return null;
+    return decodeFirestoreStringList(fields.permissions);
+  };
+
+  try {
+    const userRes = await fetch(`${baseDocUrl}/users/${encodeURIComponent(uid)}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+    });
+    if (userRes.ok) {
+      const userDoc: any = await userRes.json();
+      const perms = checkDocFields(userDoc?.fields);
+      if (perms && requiredPermissions.some((reqPerm) => perms.includes(reqPerm))) {
+        return { ok: true, uid, email, role: 'team', permissions: perms };
+      }
+    }
+
+    const emailDocId = email.replace(/[^a-z0-9._-]/g, '_').slice(0, 120);
+    if (emailDocId) {
+      const inviteRes = await fetch(`${baseDocUrl}/team_invites/${encodeURIComponent(emailDocId)}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      });
+      if (inviteRes.ok) {
+        const inviteDoc: any = await inviteRes.json();
+        const perms = checkDocFields(inviteDoc?.fields);
+        if (perms && requiredPermissions.some((reqPerm) => perms.includes(reqPerm))) {
+          return { ok: true, uid, email, role: 'team', permissions: perms };
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[Auth] Firestore team permission lookup failed:', err);
+  }
+
+  return { ok: false, error: 'Forbidden: Missing required team staff permission.' };
 }
 
 interface HashedCodeEntry {

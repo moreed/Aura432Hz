@@ -60,6 +60,19 @@ import {
   updateUserStatus,
 } from '../services/firebase';
 import {
+  PERMISSION_PRESETS,
+  StudioSubTab,
+  getMatchingPermissionPreset,
+  getPermittedStudioTabs,
+  hasEffectivePermission,
+  isActiveTeamMember,
+} from '../services/teamPermissions';
+import {
+  stagingStorage,
+  StagedContentDraft,
+  ApprovalNotificationRecord,
+} from '../services/stagingStorage';
+import {
   isAuthorizedAdminEmail,
   getActiveAdminSession,
   clearAdminSession,
@@ -103,7 +116,7 @@ import {
 interface AdminDashboardProps {
   currentUser: UserProfile | null;
   onRefreshUser?: () => void;
-  initialTab?: 'overview' | 'ga4' | 'fetcher' | 'earnings' | 'affiliate' | 'editorial' | 'content' | 'construction' | 'newsletter' | 'users' | 'logs' | 'export' | 'security' | 'deployment';
+  initialTab?: StudioSubTab;
   onOpenFullscreenPreview?: () => void;
   onOpenExportAudio?: () => void;
 }
@@ -117,7 +130,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
   const [lastSyncTime, setLastSyncTime] = useState<Date | null>(null);
   const [isLiveConnected, setIsLiveConnected] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(true);
-  const [activeSubTab, setActiveSubTab] = useState<'overview' | 'ga4' | 'fetcher' | 'earnings' | 'affiliate' | 'editorial' | 'content' | 'construction' | 'newsletter' | 'users' | 'logs' | 'export' | 'security' | 'deployment'>(initialTab);
+  const [activeSubTab, setActiveSubTab] = useState<StudioSubTab>(initialTab);
+  const [stagedDrafts, setStagedDrafts] = useState<StagedContentDraft[]>(() => stagingStorage.getStagedDrafts());
+  const [approvalNotifs, setApprovalNotifs] = useState<ApprovalNotificationRecord[]>([]);
   const [adminSession, setAdminSession] = useState<AdminSession | null>(getActiveAdminSession());
   const [isAutoUnlocking, setIsAutoUnlocking] = useState<boolean>(false);
   const [autoUnlockError, setAutoUnlockError] = useState<string | null>(null);
@@ -180,6 +195,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
   const isAuthorizedAdmin = Boolean(
     adminSession && adminSession.role === 'admin' && isAuthorizedAdminEmail(adminSession.email)
   );
+  const permittedTabs = getPermittedStudioTabs(currentUser, isAuthorizedAdmin);
+  const isTeamStudioUser = !isAuthorizedAdmin && isActiveTeamMember(currentUser) && permittedTabs.length > 0;
+  const canEnterStudio = isAuthorizedAdmin || isTeamStudioUser;
+  const canManageShop = hasEffectivePermission(currentUser, 'manage_shop', isAuthorizedAdmin);
+  const canManageBlog = hasEffectivePermission(currentUser, 'manage_blog', isAuthorizedAdmin);
+  const canViewTab = (tab: StudioSubTab) => permittedTabs.includes(tab);
+
+  const pendingApprovals = stagedDrafts.filter((d) => {
+    if (d.status !== 'pending_review') return false;
+    if (isAuthorizedAdmin) return true;
+    if (d.destination === 'shop' && !canManageShop) return false;
+    if (d.destination === 'blog' && !canManageBlog) return false;
+    if (d.submittedByUid && currentUser?.uid && d.submittedByUid !== currentUser.uid) return false;
+    return true;
+  });
+
+  useEffect(() => {
+    if (permittedTabs.length > 0 && !permittedTabs.includes(activeSubTab)) {
+      setActiveSubTab(permittedTabs[0]);
+    }
+  }, [permittedTabs.join(','), activeSubTab]);
+
+  useEffect(() => {
+    if (!canEnterStudio) return;
+    const unsub = stagingStorage.subscribe((updated) => {
+      setStagedDrafts(updated);
+    });
+    void stagingStorage.syncFromFirestore({
+      isFullAdmin: isAuthorizedAdmin,
+      submittedByUid: currentUser?.uid,
+    });
+    if (isAuthorizedAdmin) {
+      stagingStorage.fetchApprovalNotifications().then(setApprovalNotifs).catch(() => {});
+    }
+    return unsub;
+  }, [canEnterStudio, isAuthorizedAdmin, currentUser?.uid]);
+
+  useEffect(() => {
+    if (initialTab && canViewTab(initialTab)) {
+      setActiveSubTab(initialTab);
+    }
+  }, [initialTab, isAuthorizedAdmin, currentUser?.uid]);
 
   useEffect(() => {
     const unsub = onAdminSessionChange((sess) => {
@@ -193,7 +250,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
 
   // Automatically restore or exchange verified admin Gmail session when opening Studio
   useEffect(() => {
-    if (adminSession) {
+    if (adminSession || isTeamStudioUser) {
       setIsAutoUnlocking(false);
       setAutoUnlockError(null);
       return;
@@ -770,8 +827,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
     }
   };
 
-  // HIGH-SECURITY BARRIER: Strictly restricted to authorized administrator with Google Auth & 2FA
-  if (!isAuthorizedAdmin || !adminSession) {
+  // HIGH-SECURITY BARRIER: Strictly restricted to authorized administrator or active Team Staff
+  if (!canEnterStudio) {
     return (
       <div className="bg-slate-900/90 backdrop-blur-2xl border border-indigo-500/30 rounded-3xl p-6 sm:p-10 shadow-2xl space-y-6 max-w-xl mx-auto text-center relative overflow-hidden my-6">
         <div className="absolute top-0 left-1/2 -translate-x-1/2 w-64 h-2 bg-gradient-to-r from-transparent via-indigo-500 to-transparent blur-sm" />
@@ -855,25 +912,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-slate-800">
         <div className="space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="p-2 bg-indigo-500/10 border border-indigo-500/30 rounded-xl text-indigo-400">
+            <span className={`p-2 rounded-xl border ${isAuthorizedAdmin ? 'bg-indigo-500/10 border-indigo-500/30 text-indigo-400' : 'bg-teal-500/10 border-teal-500/30 text-teal-400'}`}>
               <ShieldCheck className="w-5 h-5" />
             </span>
             <h2 className="text-xl font-semibold text-slate-100">
-              Sanctuary Control Center &amp; Analytics
+              {isAuthorizedAdmin ? 'Sanctuary Control Center & Analytics' : 'Team Staff Studio'}
             </h2>
-            <span className="text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2.5 py-0.5 rounded-full font-mono flex items-center gap-1.5">
-              <span className={`w-2 h-2 rounded-full ${isLiveConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-              <span>{isLiveConnected ? 'Live DB Synced' : 'Syncing'}</span>
-            </span>
-            <span className="text-xs bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 px-2.5 py-0.5 rounded-full font-mono flex items-center gap-1">
-              <CheckCircle2 className="w-3 h-3 text-indigo-400" /> 2FA Verified
-            </span>
+            {isAuthorizedAdmin ? (
+              <>
+                <span className="text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2.5 py-0.5 rounded-full font-mono flex items-center gap-1.5">
+                  <span className={`w-2 h-2 rounded-full ${isLiveConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+                  <span>{isLiveConnected ? 'Live DB Synced' : 'Syncing'}</span>
+                </span>
+                <span className="text-xs bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 px-2.5 py-0.5 rounded-full font-mono flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3 text-indigo-400" /> 2FA Verified
+                </span>
+              </>
+            ) : (
+              <span className="text-xs bg-teal-500/20 text-teal-200 border border-teal-500/40 px-2.5 py-0.5 rounded-full font-semibold">
+                {getMatchingPermissionPreset(currentUser?.permissions)?.name || 'Custom Team Role'}
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-400">
-            Authorized administrator session &bull; Last synchronized: <span className="font-mono text-slate-300">{lastSyncTime ? lastSyncTime.toLocaleTimeString() : 'Real-time'}</span>
+            {isAuthorizedAdmin ? (
+              <>
+                Authorized administrator session &bull; Last synchronized: <span className="font-mono text-slate-300">{lastSyncTime ? lastSyncTime.toLocaleTimeString() : 'Real-time'}</span>
+              </>
+            ) : (
+              <>
+                Signed in as <strong className="text-slate-200">{currentUser?.displayName || currentUser?.email}</strong> &bull; Shop &amp; Science submissions enter Draft &amp; Staging and notify the Administrator for live approval.
+              </>
+            )}
           </p>
         </div>
 
+        {isAuthorizedAdmin && (
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
@@ -911,6 +985,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
             <span>Lock Console</span>
           </button>
         </div>
+        )}
       </div>
 
       {/* Action Notification Toast */}
@@ -921,7 +996,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
         </div>
       )}
 
-      {/* KPI Cards Row (Firestore + Live Google Analytics) */}
+      {/* KPI Cards Row (Admin Only) */}
+      {isAuthorizedAdmin && (
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4">
         <div className="p-4 rounded-2xl bg-slate-950/60 border border-slate-800/80 space-y-1">
           <div className="flex items-center justify-between text-slate-400 text-xs">
@@ -988,9 +1064,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           </div>
         </div>
       </div>
+      )}
 
-      {/* Sub Navigation (Wrapping Flex - No Horizontal Scroll) */}
+      {/* Sub Navigation (Wrapping Flex - Scoped by Role/Permissions) */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3">
+        {canViewTab('overview') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('overview')}
@@ -1003,7 +1081,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           <BarChart3 className="w-3.5 h-3.5 shrink-0" />
           <span>Overview</span>
         </button>
+        )}
 
+        {canViewTab('ga4') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('ga4')}
@@ -1022,7 +1102,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
             </span>
           )}
         </button>
+        )}
 
+        {canViewTab('fetcher') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('fetcher')}
@@ -1035,8 +1117,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
         >
           <Download className={`w-3.5 h-3.5 shrink-0 ${activeSubTab === 'fetcher' ? 'text-slate-950' : 'text-sky-400'}`} />
           <span>Content Fetcher &amp; Staging Queue</span>
+          {pendingApprovals.length > 0 && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold tabular-nums leading-none ${
+                activeSubTab === 'fetcher'
+                  ? 'bg-slate-950/20 text-slate-950'
+                  : 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
+              }`}
+            >
+              {pendingApprovals.length}
+            </span>
+          )}
         </button>
+        )}
 
+        {canViewTab('earnings') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('earnings')}
@@ -1050,7 +1145,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           <DollarSign className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <span>Earnings &amp; Costs</span>
         </button>
+        )}
 
+        {canViewTab('affiliate') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('affiliate')}
@@ -1064,7 +1161,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span>Shop Products &amp; Link Auto-Fetcher</span>
         </button>
+        )}
 
+        {canViewTab('editorial') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('editorial')}
@@ -1078,7 +1177,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           <FileText className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <span>Science &amp; Blog Research Auto-Fetcher</span>
         </button>
+        )}
 
+        {canViewTab('content') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('content')}
@@ -1091,7 +1192,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           <Globe className="w-3.5 h-3.5 text-sky-400 shrink-0" />
           <span>Content &amp; Socials</span>
         </button>
+        )}
 
+        {canViewTab('construction') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('construction')}
@@ -1105,7 +1208,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <span>Under Construction Mode</span>
         </button>
+        )}
 
+        {canViewTab('newsletter') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('newsletter')}
@@ -1119,7 +1224,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           <Mail className="w-3.5 h-3.5 text-purple-400 shrink-0" />
           <span>Welcome Emails &amp; Newsletters</span>
         </button>
+        )}
 
+        {canViewTab('users') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('users')}
@@ -1132,7 +1239,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           <Users className="w-3.5 h-3.5 shrink-0" />
           <span>User Management ({filteredUsers.length})</span>
         </button>
+        )}
 
+        {canViewTab('logs') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('logs')}
@@ -1143,9 +1252,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           }`}
         >
           <Activity className="w-3.5 h-3.5 shrink-0" />
-          <span>Visits & Usages Audit ({filteredLogs.length})</span>
+          <span>Visits &amp; Usages Audit ({filteredLogs.length})</span>
         </button>
+        )}
 
+        {canViewTab('export') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('export')}
@@ -1158,7 +1269,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           <Download className="w-3.5 h-3.5 shrink-0" />
           <span>Export Reports Center</span>
         </button>
+        )}
 
+        {canViewTab('security') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('security')}
@@ -1169,9 +1282,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           }`}
         >
           <Lock className="w-3.5 h-3.5 shrink-0" />
-          <span>Security & 2FA Settings</span>
+          <span>Security &amp; 2FA Settings</span>
         </button>
+        )}
 
+        {canViewTab('deployment') && (
         <button
           type="button"
           onClick={() => setActiveSubTab('deployment')}
@@ -1185,45 +1300,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
           <span>Cloudflare &amp; Deployment</span>
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse inline-block" title="Aura432Hz Account ID Connected" />
         </button>
+        )}
       </div>
 
       {/* TAB: CONTENT & LINK FETCHER & STAGING QUEUE */}
-      {activeSubTab === 'fetcher' && (
+      {activeSubTab === 'fetcher' && canViewTab('fetcher') && (
         <ContentFetcherSection
-          onNavigateToShop={() => setActiveSubTab('affiliate')}
-          onNavigateToBlog={() => setActiveSubTab('editorial')}
-          onEditArticle={() => setActiveSubTab('editorial')}
+          isFullAdmin={isAuthorizedAdmin}
+          canManageShop={canManageShop}
+          canManageBlog={canManageBlog}
+          currentUser={currentUser}
+          onNavigateToShop={canManageShop ? () => setActiveSubTab('affiliate') : undefined}
+          onNavigateToBlog={canManageBlog ? () => setActiveSubTab('editorial') : undefined}
+          onEditArticle={canManageBlog ? () => setActiveSubTab('editorial') : undefined}
         />
       )}
 
       {/* TAB: COMMISSION EARNINGS & OPERATING EXPENSES DASHBOARD */}
-      {activeSubTab === 'earnings' && <EarningsDashboard />}
+      {activeSubTab === 'earnings' && canViewTab('earnings') && <EarningsDashboard />}
 
       {/* TAB: AFFILIATE DASHBOARD & LINK FETCHER */}
-      {activeSubTab === 'affiliate' && <AffiliateDashboard />}
+      {activeSubTab === 'affiliate' && canViewTab('affiliate') && (
+        <AffiliateDashboard
+          isFullAdmin={isAuthorizedAdmin}
+          currentUser={currentUser}
+          onNavigateToStaging={() => setActiveSubTab('fetcher')}
+        />
+      )}
 
       {/* TAB: EDITORIAL MANAGER & ARTICLES CMS */}
-      {activeSubTab === 'editorial' && (
+      {activeSubTab === 'editorial' && canViewTab('editorial') && (
         <div className="space-y-4">
           <EditorialManager
+            isFullAdmin={isAuthorizedAdmin}
+            currentUser={currentUser}
+            onNavigateToStaging={() => setActiveSubTab('fetcher')}
             onArticleSaved={(article) => {
               showNotification(`Saved "${article.title.slice(0, 32)}..." to live editorial archive.`);
+            }}
+            onDraftSubmitted={({ title, emailSent }) => {
+              showNotification(
+                emailSent
+                  ? `Submitted "${title.slice(0, 32)}..." to Staging · Admin notified by email.`
+                  : `Submitted "${title.slice(0, 32)}..." to Staging · Logged to Admin approval inbox.`
+              );
             }}
           />
         </div>
       )}
 
       {/* TAB: LIVE CONTENT & SOCIALS CMS */}
-      {activeSubTab === 'content' && (
+      {activeSubTab === 'content' && canViewTab('content') && (
         <SiteContentCustomizer
-          adminEmail={currentUser?.email || adminSession?.email || 'Sanctuary Admin'}
+          adminEmail={currentUser?.email || adminSession?.email || 'Sanctuary Staff'}
           onSavedNotification={(msg) => setActionSuccess(msg)}
           onOpenFullscreenPreview={onOpenFullscreenPreview}
         />
       )}
 
       {/* TAB: UNDER CONSTRUCTION & TEASER MODE */}
-      {activeSubTab === 'construction' && (
+      {activeSubTab === 'construction' && canViewTab('construction') && (
         <UnderConstructionEditor
           adminEmail={currentUser?.email || adminSession?.email || 'Sanctuary Admin'}
           onSavedNotification={(msg) => setActionSuccess(msg)}
@@ -1232,12 +1368,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       )}
 
       {/* TAB: WELCOME EMAILS & MONTHLY NEWSLETTERS */}
-      {activeSubTab === 'newsletter' && (
+      {activeSubTab === 'newsletter' && canViewTab('newsletter') && (
         <NewsletterAdminSection currentUser={currentUser} />
       )}
 
       {/* TAB: GOOGLE ANALYTICS 4 (GA4) REAL-TIME BRIDGE */}
-      {activeSubTab === 'ga4' && (
+      {activeSubTab === 'ga4' && canViewTab('ga4') && (
         <GoogleAnalyticsPanel
           connected={ga4Connected}
           accountEmail={ga4Email}
@@ -1265,8 +1401,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       )}
 
       {/* TAB 1: OVERVIEW */}
-      {activeSubTab === 'overview' && (
+      {activeSubTab === 'overview' && canViewTab('overview') && (
         <div className="space-y-6">
+          {/* Pending Team Approvals & Email Alerts Strip */}
+          {pendingApprovals.length > 0 && (
+            <div className="p-5 rounded-2xl bg-amber-950/25 border border-amber-500/40 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Mail className="w-4 h-4 text-amber-400 shrink-0" />
+                  <h3 className="text-sm font-semibold text-amber-100">
+                    Pending Team Approvals ({pendingApprovals.length})
+                  </h3>
+                  {approvalNotifs.length > 0 && (
+                    <span className="text-[11px] font-mono text-amber-300/90">
+                      · {approvalNotifs.length} approval alert{approvalNotifs.length === 1 ? '' : 's'} logged
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-300">
+                  Team Shop &amp; Science submissions wait in Staging until you approve and publish them live.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSubTab('fetcher')}
+                className="min-h-[36px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <span>Review Staging Queue</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Google Analytics 4 Live Pulse Strip inside Overview */}
           <div className="p-5 rounded-2xl bg-slate-950/60 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1">
@@ -1461,7 +1627,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       )}
 
       {/* TAB 2: USER MANAGEMENT */}
-      {activeSubTab === 'users' && (
+      {activeSubTab === 'users' && canViewTab('users') && (
         <div className="space-y-4">
           {/* Search and Filters Bar */}
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
@@ -1588,27 +1754,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
                               )}
                             </div>
 
-                            {/* Granted Permission Badges */}
-                            {u.role === 'team' && (
-                              <div className="flex items-center gap-1 flex-wrap pt-0.5">
-                                {(u.permissions && u.permissions.length > 0) ? (
-                                  u.permissions.map((perm) => {
-                                    const meta = ALL_PERMISSIONS.find((p) => p.id === perm);
-                                    return (
-                                      <span
-                                        key={perm}
-                                        className="text-[9px] bg-slate-900 text-teal-300 border border-teal-500/30 px-1.5 py-0.2 rounded font-mono"
-                                        title={meta?.desc || perm}
-                                      >
-                                        {meta?.label.split(' ')[0] || perm}
-                                      </span>
-                                    );
-                                  })
-                                ) : (
-                                  <span className="text-[9px] text-slate-500 italic">No permissions assigned</span>
-                                )}
-                              </div>
-                            )}
+                            {/* Granted Permission Preset & Badges */}
+                            {u.role === 'team' && (() => {
+                              const matchedPreset = getMatchingPermissionPreset(u.permissions);
+                              return (
+                                <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                                  {matchedPreset && (
+                                    <span
+                                      className="text-[9px] bg-amber-500/15 text-amber-300 border border-amber-400/40 px-1.5 py-0.2 rounded font-semibold"
+                                      title={matchedPreset.description}
+                                    >
+                                      {matchedPreset.name}
+                                    </span>
+                                  )}
+                                  {(u.permissions && u.permissions.length > 0) ? (
+                                    u.permissions.map((perm) => {
+                                      const meta = ALL_PERMISSIONS.find((p) => p.id === perm);
+                                      return (
+                                        <span
+                                          key={perm}
+                                          className="text-[9px] bg-slate-900 text-teal-300 border border-teal-500/30 px-1.5 py-0.2 rounded font-mono"
+                                          title={meta?.desc || perm}
+                                        >
+                                          {meta?.label.split(' ')[0] || perm}
+                                        </span>
+                                      );
+                                    })
+                                  ) : (
+                                    <span className="text-[9px] text-slate-500 italic">No permissions assigned</span>
+                                  )}
+                                </div>
+                              );
+                            })()}
 
                             {u.role === 'user' && (
                               <span className="text-[9px] text-slate-500 block">No admin permissions</span>
@@ -1789,35 +1966,83 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
                   </div>
 
                   {newUserRole === 'team' && (
-                    <div className="space-y-1.5 pt-1">
-                      <label className="block text-slate-300 font-medium">Granular Staff Permissions</label>
-                      <div className="space-y-1.5 bg-slate-950/70 p-3 rounded-2xl border border-slate-800 max-h-48 overflow-y-auto">
-                        {ALL_PERMISSIONS.map((perm) => {
-                          const isChecked = newUserPermissions.includes(perm.id);
-                          return (
-                            <label
-                              key={perm.id}
-                              className="flex items-start gap-2.5 p-1.5 rounded-lg hover:bg-slate-900 cursor-pointer select-none"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={(e) => {
-                                  if (e.target.checked) {
-                                    setNewUserPermissions([...newUserPermissions, perm.id]);
-                                  } else {
-                                    setNewUserPermissions(newUserPermissions.filter((p) => p !== perm.id));
-                                  }
-                                }}
-                                className="mt-0.5 w-3.5 h-3.5 rounded bg-slate-900 border-slate-700 accent-teal-400 cursor-pointer"
-                              />
-                              <div>
-                                <span className="font-semibold text-slate-200 text-xs block">{perm.label}</span>
-                                <span className="text-[10px] text-slate-400 block leading-tight">{perm.desc}</span>
-                              </div>
-                            </label>
-                          );
-                        })}
+                    <div className="space-y-2.5 pt-1">
+                      {/* Quick Permission Presets */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="text-slate-300 font-medium">Quick Role Presets</label>
+                          <span className="text-[10px] text-amber-300/90">Shop &amp; Science are approval-gated</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {PERMISSION_PRESETS.map((preset) => {
+                            const isActive = getMatchingPermissionPreset(newUserPermissions)?.id === preset.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => setNewUserPermissions([...preset.permissions])}
+                                title={preset.description}
+                                className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                                  isActive
+                                    ? 'bg-teal-500/25 border-teal-400 text-teal-200 ring-1 ring-teal-400/40'
+                                    : preset.highlight
+                                    ? 'bg-slate-950 border-amber-500/35 text-amber-200 hover:border-amber-400'
+                                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                                }`}
+                              >
+                                {preset.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="block text-slate-300 font-medium">Granular Staff Permissions</label>
+                          <button
+                            type="button"
+                            onClick={() => setNewUserPermissions([])}
+                            className="text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                        <div className="space-y-1.5 bg-slate-950/70 p-3 rounded-2xl border border-slate-800 max-h-44 overflow-y-auto">
+                          {ALL_PERMISSIONS.map((perm) => {
+                            const isChecked = newUserPermissions.includes(perm.id);
+                            return (
+                              <label
+                                key={perm.id}
+                                className="flex items-start gap-2.5 p-1.5 rounded-lg hover:bg-slate-900 cursor-pointer select-none"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setNewUserPermissions([...newUserPermissions, perm.id]);
+                                    } else {
+                                      setNewUserPermissions(newUserPermissions.filter((p) => p !== perm.id));
+                                    }
+                                  }}
+                                  className="mt-0.5 w-3.5 h-3.5 rounded bg-slate-900 border-slate-700 accent-teal-400 cursor-pointer"
+                                />
+                                <div>
+                                  <span className="font-semibold text-slate-200 text-xs flex items-center gap-1.5">
+                                    <span>{perm.label}</span>
+                                    {perm.requiresApprovalForTeam && (
+                                      <span className="text-[9px] font-mono text-amber-300 bg-amber-500/15 border border-amber-400/30 px-1.5 rounded">
+                                        Staging Approval
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400 block leading-tight">{perm.desc}</span>
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -1904,44 +2129,92 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
                   </div>
 
                   {editUserRole === 'team' && (
-                    <div className="space-y-1.5 pt-1">
-                      <div className="flex items-center justify-between">
-                        <label className="text-slate-300 font-medium">Granular Permissions</label>
-                        <button
-                          type="button"
-                          onClick={() => setEditUserPermissions(ALL_PERMISSIONS.map((p) => p.id))}
-                          className="text-[10px] text-teal-400 hover:underline cursor-pointer"
-                        >
-                          Select All
-                        </button>
+                    <div className="space-y-2.5 pt-1">
+                      {/* Quick Permission Presets */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="text-slate-300 font-medium">Quick Role Presets</label>
+                          <span className="text-[10px] text-amber-300/90">Shop &amp; Science are approval-gated</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {PERMISSION_PRESETS.map((preset) => {
+                            const isActive = getMatchingPermissionPreset(editUserPermissions)?.id === preset.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => setEditUserPermissions([...preset.permissions])}
+                                title={preset.description}
+                                className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                                  isActive
+                                    ? 'bg-teal-500/25 border-teal-400 text-teal-200 ring-1 ring-teal-400/40'
+                                    : preset.highlight
+                                    ? 'bg-slate-950 border-amber-500/35 text-amber-200 hover:border-amber-400'
+                                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                                }`}
+                              >
+                                {preset.name}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <div className="space-y-1.5 bg-slate-950/70 p-3 rounded-2xl border border-slate-800 max-h-56 overflow-y-auto">
-                        {ALL_PERMISSIONS.map((perm) => {
-                          const isChecked = editUserPermissions.includes(perm.id);
-                          return (
-                            <label
-                              key={perm.id}
-                              className="flex items-start gap-2.5 p-1.5 rounded-lg hover:bg-slate-900 cursor-pointer select-none"
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <label className="text-slate-300 font-medium">Granular Permissions</label>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => setEditUserPermissions([])}
+                              className="text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
                             >
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={(e) => {
-                                  if (e.target.checked) {
-                                    setEditUserPermissions([...editUserPermissions, perm.id]);
-                                  } else {
-                                    setEditUserPermissions(editUserPermissions.filter((p) => p !== perm.id));
-                                  }
-                                }}
-                                className="mt-0.5 w-3.5 h-3.5 rounded bg-slate-900 border-slate-700 accent-teal-400 cursor-pointer"
-                              />
-                              <div>
-                                <span className="font-semibold text-slate-200 text-xs block">{perm.label}</span>
-                                <span className="text-[10px] text-slate-400 block leading-tight">{perm.desc}</span>
-                              </div>
-                            </label>
-                          );
-                        })}
+                              Clear
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditUserPermissions(ALL_PERMISSIONS.map((p) => p.id))}
+                              className="text-[10px] text-teal-400 hover:underline cursor-pointer"
+                            >
+                              Select All
+                            </button>
+                          </div>
+                        </div>
+                        <div className="space-y-1.5 bg-slate-950/70 p-3 rounded-2xl border border-slate-800 max-h-52 overflow-y-auto">
+                          {ALL_PERMISSIONS.map((perm) => {
+                            const isChecked = editUserPermissions.includes(perm.id);
+                            return (
+                              <label
+                                key={perm.id}
+                                className="flex items-start gap-2.5 p-1.5 rounded-lg hover:bg-slate-900 cursor-pointer select-none"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setEditUserPermissions([...editUserPermissions, perm.id]);
+                                    } else {
+                                      setEditUserPermissions(editUserPermissions.filter((p) => p !== perm.id));
+                                    }
+                                  }}
+                                  className="mt-0.5 w-3.5 h-3.5 rounded bg-slate-900 border-slate-700 accent-teal-400 cursor-pointer"
+                                />
+                                <div>
+                                  <span className="font-semibold text-slate-200 text-xs flex items-center gap-1.5">
+                                    <span>{perm.label}</span>
+                                    {perm.requiresApprovalForTeam && (
+                                      <span className="text-[9px] font-mono text-amber-300 bg-amber-500/15 border border-amber-400/30 px-1.5 rounded">
+                                        Staging Approval
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="text-[10px] text-slate-400 block leading-tight">{perm.desc}</span>
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -1978,7 +2251,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       )}
 
       {/* TAB 3: VISITS & USAGES AUDIT */}
-      {activeSubTab === 'logs' && (
+      {activeSubTab === 'logs' && canViewTab('logs') && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -2065,7 +2338,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       )}
 
       {/* TAB 4: EXPORT REPORTS CENTER */}
-      {activeSubTab === 'export' && (
+      {activeSubTab === 'export' && canViewTab('export') && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {/* CSV Visits Report */}
@@ -2231,7 +2504,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       )}
 
       {/* TAB 5: SECURITY & 2FA SETTINGS */}
-      {activeSubTab === 'security' && (
+      {activeSubTab === 'security' && canViewTab('security') && (
         <div className="space-y-6">
           {securitySuccess && (
             <div className="p-3 bg-emerald-950/60 border border-emerald-500/50 rounded-xl text-xs text-emerald-200 flex items-center gap-2 animate-in fade-in">
@@ -2516,7 +2789,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       )}
 
       {/* TAB 13: CLOUDFLARE & DEPLOYMENT CONNECTIONS */}
-      {activeSubTab === 'deployment' && <DeploymentHub />}
+      {activeSubTab === 'deployment' && canViewTab('deployment') && <DeploymentHub />}
 
       {/* MODAL: FORMAL AUDIT & COMPLIANCE REPORT PRINT PREVIEW */}
       {showAuditPrintModal && (

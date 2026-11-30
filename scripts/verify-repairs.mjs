@@ -200,11 +200,16 @@ await test('public/_headers has no overlapping /*.js or /*.css rules duplicating
   assert.ok(headersRaw.includes('/icon.svg'), 'Missing /icon.svg cache rule');
 });
 
-await test('dist/index.html does not preload vendor-firebase on initial load and uses Consent Mode v2', async () => {
+await test('dist/index.html does not preload vendor-firebase on initial load and uses single Google tag G-D8TKJBBET7 with Consent Mode v2', async () => {
   const html = fs.readFileSync(path.resolve(distDir, 'index.html'), 'utf-8');
   assert.ok(!/modulepreload[^>]+vendor-firebase/i.test(html), 'vendor-firebase should not be preloaded on initial load');
   assert.ok(html.includes("gtag('consent', 'default'"), 'Missing Google Consent Mode v2 default');
-  assert.ok(html.includes('GTM-N8746DNG'), 'GTM container ID must remain intact');
+  assert.ok(
+    /<head>\s*<script async src="https:\/\/www\.googletagmanager\.com\/gtm\.js\?id=G-D8TKJBBET7"><\/script>/i.test(html),
+    'Google tag G-D8TKJBBET7 must appear immediately after <head>'
+  );
+  const tagMatches = html.match(/googletagmanager\.com\/(?:gtm|gtag)\.js/gi) || [];
+  assert.equal(tagMatches.length, 1, 'Expected exactly one Google tag per page');
 });
 
 await test('public/sitemap.xml matches routes.json 1:1 with unslashed canonical paths', async () => {

@@ -23,6 +23,7 @@ import {
 import { affiliateStorage, AffiliateProduct } from '../services/affiliateStorage';
 import { FetchedProductData } from '../server/metadataFetcher';
 import { stagingStorage } from '../services/stagingStorage';
+import { MinimalPermissionUser } from '../services/teamPermissions';
 import { ShopAddProductModal } from './ShopAddProductModal';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -49,13 +50,24 @@ const SAMPLE_FETCH_PRESETS = [
   },
 ];
 
-export const AffiliateDashboard: React.FC = () => {
+interface AffiliateDashboardProps {
+  isFullAdmin?: boolean;
+  currentUser?: MinimalPermissionUser | null;
+  onNavigateToStaging?: () => void;
+}
+
+export const AffiliateDashboard: React.FC<AffiliateDashboardProps> = ({
+  isFullAdmin = true,
+  currentUser,
+  onNavigateToStaging,
+}) => {
   const [products, setProducts] = useState<AffiliateProduct[]>(() => affiliateStorage.getProducts());
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [partnerFilter, setPartnerFilter] = useState<string>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [isSubmittingDraft, setIsSubmittingDraft] = useState(false);
 
   // Link Fetcher Tool State
   const [fetchUrl, setFetchUrl] = useState('');
@@ -163,8 +175,35 @@ export const AffiliateDashboard: React.FC = () => {
     setTimeout(() => setSuccessToast(null), 4000);
   };
 
-  const handleStageProductInQueue = () => {
+  const handleStageProductInQueue = async () => {
     if (!fetchedData) return;
+    if (!isFullAdmin) {
+      setIsSubmittingDraft(true);
+      try {
+        const result = await stagingStorage.submitForAdminApproval(
+          {
+            destination: 'shop',
+            actionType: 'create',
+            sourceUrl: fetchedData.url,
+            productData: fetchedData,
+            editorialNotes: `Fetched from ${fetchedData.partner || 'Affiliate Partner'} by Team Shop Editor.`,
+          },
+          currentUser
+        );
+        setFetchedData(null);
+        setFetchUrl('');
+        setSuccessToast(
+          result.emailSent
+            ? `Submitted "${fetchedData.title}" to Staging · Admin notified by email.`
+            : `Submitted "${fetchedData.title}" to Staging · Logged to Admin approval inbox.`
+        );
+        setTimeout(() => setSuccessToast(null), 5000);
+      } finally {
+        setIsSubmittingDraft(false);
+      }
+      return;
+    }
+
     stagingStorage.addStagedDraft({
       destination: 'shop',
       sourceUrl: fetchedData.url,
@@ -272,9 +311,21 @@ export const AffiliateDashboard: React.FC = () => {
               Auto-Extract Photos, Title, Description, Price, Reviews &amp; Specifications
             </h2>
             <p className="text-xs text-slate-300 max-w-2xl mt-0.5">
-              Paste any product URL from Amazon, Thomann, Sweetwater, Etsy, or specialty sound stores. The system auto-extracts high-res photo galleries, customer reviews, prices, and specifications for 1-click publishing to the Sanctuary Shop.
+              {isFullAdmin
+                ? 'Paste any product URL from Amazon, Thomann, Sweetwater, Etsy, or specialty sound stores. The system auto-extracts high-res photo galleries, customer reviews, prices, and specifications for 1-click publishing to the Sanctuary Shop.'
+                : 'Paste any product URL from Amazon, Thomann, Sweetwater, Etsy, or specialty sound stores. Extracted drafts and proposed catalog edits go into the Staging Queue and notify the Administrator for live approval.'}
             </p>
           </div>
+          {!isFullAdmin && onNavigateToStaging && (
+            <button
+              type="button"
+              onClick={onNavigateToStaging}
+              className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <Layers className="w-3.5 h-3.5 text-amber-300" />
+              <span>Open Staging Queue</span>
+            </button>
+          )}
         </div>
 
         {/* 3-Step Workflow Banner */}
@@ -296,8 +347,14 @@ export const AffiliateDashboard: React.FC = () => {
           <div className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center gap-2">
             <span className="w-5 h-5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 flex items-center justify-center font-bold text-[11px] shrink-0">3</span>
             <div>
-              <div className="font-semibold text-slate-200">1-Click Publish</div>
-              <div className="text-[10px] text-slate-400">Instantly live in Gear &amp; Sacred Shop</div>
+              <div className="font-semibold text-slate-200">
+                {isFullAdmin ? '1-Click Publish' : 'Admin Approval Queue'}
+              </div>
+              <div className="text-[10px] text-slate-400">
+                {isFullAdmin
+                  ? 'Instantly live in Gear & Sacred Shop'
+                  : 'Staged until approved · Admin notified'}
+              </div>
             </div>
           </div>
         </div>
@@ -379,20 +436,29 @@ export const AffiliateDashboard: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={isSubmittingDraft}
                   onClick={handleStageProductInQueue}
-                  className="min-h-[36px] px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all shadow-md active:scale-95 cursor-pointer"
+                  className="min-h-[36px] px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all shadow-md active:scale-95 cursor-pointer"
                 >
-                  <Layers className="w-3.5 h-3.5 text-indigo-300" />
-                  <span>Stage in Draft Queue</span>
+                  <Layers className="w-3.5 h-3.5 text-indigo-200" />
+                  <span>
+                    {isSubmittingDraft
+                      ? 'Submitting...'
+                      : isFullAdmin
+                      ? 'Stage in Draft Queue'
+                      : 'Submit for Admin Approval'}
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={handleImportFetched}
-                  className="min-h-[36px] px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all shadow-md active:scale-95 cursor-pointer"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>Publish to Sanctuary Shop</span>
-                </button>
+                {isFullAdmin && (
+                  <button
+                    type="button"
+                    onClick={handleImportFetched}
+                    className="min-h-[36px] px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all shadow-md active:scale-95 cursor-pointer"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Publish to Sanctuary Shop</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -535,14 +601,16 @@ export const AffiliateDashboard: React.FC = () => {
             ))}
           </select>
 
-          <button
-            type="button"
-            onClick={() => setConfirmResetOpen(true)}
-            className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-800 transition-colors text-xs cursor-pointer"
-            title="Reset to initial products"
-          >
-            <RefreshCw className="w-4 h-4" />
-          </button>
+          {isFullAdmin && (
+            <button
+              type="button"
+              onClick={() => setConfirmResetOpen(true)}
+              className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-800 transition-colors text-xs cursor-pointer"
+              title="Reset to initial products"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -624,7 +692,7 @@ export const AffiliateDashboard: React.FC = () => {
                   <ExternalLink className="w-4 h-4" />
                 </a>
 
-                {/* Edit Product Button */}
+                {/* Edit / Propose Edit Product Button */}
                 <button
                   type="button"
                   onClick={() => {
@@ -632,19 +700,21 @@ export const AffiliateDashboard: React.FC = () => {
                     setIsEditModalOpen(true);
                   }}
                   className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 hover:border-amber-400 text-slate-300 hover:text-amber-300 transition-colors cursor-pointer"
-                  title="Edit product details"
+                  title={isFullAdmin ? 'Edit product details' : 'Propose edit (sends to Staging for Admin approval)'}
                 >
                   <Edit3 className="w-4 h-4" />
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleDelete(prod)}
-                  className="p-1.5 rounded-xl bg-slate-800 hover:bg-rose-950/60 border border-slate-700 hover:border-rose-500 text-slate-400 hover:text-rose-300 transition-colors cursor-pointer"
-                  title="Delete from catalog"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                {isFullAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(prod)}
+                    className="p-1.5 rounded-xl bg-slate-800 hover:bg-rose-950/60 border border-slate-700 hover:border-rose-500 text-slate-400 hover:text-rose-300 transition-colors cursor-pointer"
+                    title="Delete from catalog"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
               </div>
             </div>
           );
@@ -655,12 +725,22 @@ export const AffiliateDashboard: React.FC = () => {
       <ShopAddProductModal
         isOpen={isEditModalOpen}
         editingProduct={editingProduct}
+        isFullAdmin={isFullAdmin}
+        currentUser={currentUser}
         onClose={() => {
           setIsEditModalOpen(false);
           setEditingProduct(null);
         }}
         onProductAdded={() => {
           setProducts(affiliateStorage.getProducts());
+        }}
+        onDraftSubmitted={({ title, emailSent }) => {
+          setSuccessToast(
+            emailSent
+              ? `Submitted "${title}" to Staging · Admin notified by email.`
+              : `Submitted "${title}" to Staging · Logged to Admin approval inbox.`
+          );
+          setTimeout(() => setSuccessToast(null), 5000);
         }}
       />
 

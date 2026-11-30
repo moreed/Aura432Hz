@@ -27,19 +27,31 @@ import {
 import { applyArticleSeo, applyPageSeo } from '../services/seo';
 import { Contributor } from './Contributor';
 import { EditorialManagerModal } from './EditorialManagerModal';
+import { MinimalPermissionUser } from '../services/teamPermissions';
 
 interface BlogSectionProps {
   onSelectPreset?: (preset: MixPreset) => void;
   isAdmin?: boolean;
+  isFullAdmin?: boolean;
+  canManageBlog?: boolean;
+  currentUser?: MinimalPermissionUser | null;
   onOpenAdminLogin?: () => void;
   onNavigateToAdminEditorial?: () => void;
+  onOpenStagingQueue?: () => void;
 }
 
 export const BlogSection: React.FC<BlogSectionProps> = ({
   onSelectPreset,
   isAdmin = false,
+  isFullAdmin,
+  canManageBlog = false,
+  currentUser = null,
   onOpenAdminLogin,
+  onOpenStagingQueue,
 }) => {
+  const hasFullAdmin = isFullAdmin ?? isAdmin;
+  const canEditBlog = hasFullAdmin || Boolean(canManageBlog);
+
   const [articles, setArticles] = useState<EditorialArticle[]>(() =>
     editorialStorage.getArticles()
   );
@@ -50,9 +62,13 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
   const [isEditorialModalOpen, setIsEditorialModalOpen] = useState<boolean>(false);
   const [editingArticleId, setEditingArticleId] = useState<string | null>(null);
   const [articleToDelete, setArticleToDelete] = useState<EditorialArticle | null>(null);
+  const [draftSubmittedToast, setDraftSubmittedToast] = useState<{
+    title: string;
+    emailSent: boolean;
+  } | null>(null);
 
   const confirmDeleteArticle = () => {
-    if (!isAdmin) return;
+    if (!hasFullAdmin) return;
     if (!articleToDelete) return;
     const { id } = articleToDelete;
     editorialStorage.deleteArticle(id);
@@ -112,13 +128,47 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
   };
 
   const handleOpenEditorialForArticle = (articleId: string) => {
-    if (!isAdmin) return;
+    if (!canEditBlog) return;
     setEditingArticleId(articleId);
     setIsEditorialModalOpen(true);
   };
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
+      {/* Team Staging Submission Confirmation Toast */}
+      {draftSubmittedToast && (
+        <div className="p-3.5 rounded-2xl bg-emerald-950/70 border border-emerald-500/40 text-xs text-emerald-200 flex items-center justify-between gap-3 flex-wrap shadow-lg">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>
+              Article draft <strong className="text-white">&ldquo;{draftSubmittedToast.title}&rdquo;</strong> submitted to Staging for Admin approval
+              {draftSubmittedToast.emailSent
+                ? ' — Sanctuary Admin notified by email.'
+                : ' — queued in Admin Approval Inbox.'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {onOpenStagingQueue && (
+              <button
+                type="button"
+                onClick={onOpenStagingQueue}
+                className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[11px] font-semibold cursor-pointer"
+              >
+                View Staging Queue
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setDraftSubmittedToast(null)}
+              className="p-1 text-emerald-300/70 hover:text-emerald-200 cursor-pointer"
+              aria-label="Dismiss notification"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Blog Hero Banner */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-indigo-950/70 via-slate-900 to-slate-950 border border-indigo-500/30 p-6 md:p-8 shadow-2xl">
         <div className="absolute top-0 right-0 w-80 h-80 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
@@ -129,8 +179,8 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
               <span>Human-Authored Research &amp; Editorial Placeholders</span>
             </div>
 
-            {/* Launch Editorial Desk & Research Auto-Fetcher Button - Restricted to Sanctuary Admins */}
-            {isAdmin && (
+            {/* Launch Editorial Desk & Research Auto-Fetcher Button - Admin & Blog Editor Team Staff */}
+            {canEditBlog && (
               <button
                 type="button"
                 onClick={() => {
@@ -141,7 +191,7 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                 title="Article Fetcher Tool: Auto-extract scholarly research, citations, and hero photo from link"
               >
                 <Sparkles className="w-4 h-4 text-slate-950 fill-current" />
-                <span>⚡ Article Fetcher Tool</span>
+                <span>{hasFullAdmin ? '⚡ Article Fetcher Tool' : '⚡ Article Fetcher (Draft & Staging)'}</span>
               </button>
             )}
           </div>
@@ -154,8 +204,8 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
           </p>
         </div>
 
-        {/* Dedicated Article Fetcher Tool Card - Admin Only */}
-        {isAdmin && (
+        {/* Dedicated Article Fetcher Tool Card - Admin & Blog Editor Team Staff */}
+        {canEditBlog && (
           <div className="mt-5 p-4 sm:p-5 rounded-2xl bg-slate-900/90 border border-indigo-500/40 shadow-xl space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -163,29 +213,47 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                   <BookOpen className="w-4 h-4 text-indigo-400" />
                 </div>
                 <div>
-                  <h3 className="text-xs sm:text-sm font-bold text-slate-100 flex items-center gap-2">
+                  <h3 className="text-xs sm:text-sm font-bold text-slate-100 flex items-center gap-2 flex-wrap">
                     <span>Article Fetcher Tool</span>
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 uppercase font-semibold">
                       Scholarly Metadata &amp; Citations
                     </span>
+                    {!hasFullAdmin && (
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40 uppercase font-semibold">
+                        Blog Editor • Staging Approval
+                      </span>
+                    )}
                   </h3>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    Fetch research from PubMed, Nature, ScienceDirect, or science blogs with structured sections, hero photos, author dossiers &amp; DOI citations.
+                    {hasFullAdmin
+                      ? 'Fetch research from PubMed, Nature, ScienceDirect, or science blogs with structured sections, hero photos, author dossiers & DOI citations.'
+                      : 'Fetch or author research articles and propose edits. All submissions enter Staging and email the Sanctuary Admin for approval.'}
                   </p>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingArticleId(null);
-                  setIsEditorialModalOpen(true);
-                }}
-                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-400 to-indigo-400 hover:from-sky-300 hover:to-indigo-300 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer self-start sm:self-auto shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Launch Article Fetcher</span>
-              </button>
+              <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
+                {!hasFullAdmin && onOpenStagingQueue && (
+                  <button
+                    type="button"
+                    onClick={onOpenStagingQueue}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-semibold text-xs transition-colors cursor-pointer"
+                  >
+                    Staging Queue
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingArticleId(null);
+                    setIsEditorialModalOpen(true);
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-sky-400 to-indigo-400 hover:from-sky-300 hover:to-indigo-300 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{hasFullAdmin ? 'Launch Article Fetcher' : 'Draft / Fetch Article'}</span>
+                </button>
+              </div>
             </div>
 
             {/* Quick preset chips */}
@@ -324,8 +392,8 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                       <span>{post.readTimeMinutes} min</span>
                     </div>
 
-                    {/* Admin Only: Edit and Delete Article Buttons */}
-                    {isAdmin && (
+                    {/* Edit Article (Admin & Blog Editors) + Delete Article (Admin Only) */}
+                    {canEditBlog && (
                       <>
                         <button
                           type="button"
@@ -334,24 +402,26 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                             handleOpenEditorialForArticle(post.id);
                           }}
                           className="p-1.5 rounded-lg bg-slate-950/70 hover:bg-slate-800 border border-slate-800 hover:border-indigo-400/60 text-slate-400 hover:text-indigo-300 transition-colors cursor-pointer shadow-sm"
-                          title={`Edit article "${post.title}"`}
+                          title={hasFullAdmin ? `Edit article "${post.title}"` : `Propose staged edit for "${post.title}"`}
                           aria-label={`Edit ${post.title}`}
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setArticleToDelete(post);
-                          }}
-                          className="p-1.5 rounded-lg bg-slate-950/70 hover:bg-rose-950/40 border border-slate-800 hover:border-rose-500/60 text-slate-400 hover:text-rose-400 transition-colors cursor-pointer shadow-sm"
-                          title={`Delete article "${post.title}"`}
-                          aria-label={`Delete ${post.title}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {hasFullAdmin && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setArticleToDelete(post);
+                            }}
+                            className="p-1.5 rounded-lg bg-slate-950/70 hover:bg-rose-950/40 border border-slate-800 hover:border-rose-500/60 text-slate-400 hover:text-rose-400 transition-colors cursor-pointer shadow-sm"
+                            title={`Delete article "${post.title}"`}
+                            aria-label={`Delete ${post.title}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </>
                     )}
                   </div>
@@ -394,12 +464,12 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1.5">
-                    {isPlaceholder && isAdmin && (
+                    {isPlaceholder && canEditBlog && (
                       <button
                         type="button"
                         onClick={() => handleOpenEditorialForArticle(post.id)}
                         className="text-xs px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-medium rounded-xl transition-colors flex items-center gap-1 cursor-pointer"
-                        title="Admin: Author or customize this placeholder"
+                        title={hasFullAdmin ? 'Admin: Author or customize this placeholder' : 'Propose a staged draft for this placeholder'}
                       >
                         <Edit3 className="w-3 h-3" />
                         <span>Write Draft</span>
@@ -473,8 +543,8 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                   </h2>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  {/* Admin Only: Edit & Delete Article in Reader */}
-                  {isAdmin && (
+                  {/* Edit Article (Admin & Blog Editors) + Delete Article (Admin Only) */}
+                  {canEditBlog && (
                     <>
                       <button
                         type="button"
@@ -483,21 +553,23 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                           setReadingPost(null);
                         }}
                         className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 hover:text-indigo-200 border border-slate-700 hover:border-indigo-400/60 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap text-xs font-semibold cursor-pointer shadow-sm no-print"
-                        title="Edit this article in Editorial Desk"
+                        title={hasFullAdmin ? 'Edit this article in Editorial Desk' : 'Propose staged edit in Editorial Desk'}
                       >
                         <Edit3 className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Edit</span>
+                        <span className="hidden sm:inline">{hasFullAdmin ? 'Edit' : 'Propose Edit'}</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => setArticleToDelete(readingPost)}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-950/60 text-rose-400 hover:text-rose-300 border border-slate-700 hover:border-rose-500/60 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap text-xs font-semibold cursor-pointer shadow-sm no-print"
-                        title="Delete this article"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Delete</span>
-                      </button>
+                      {hasFullAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => setArticleToDelete(readingPost)}
+                          className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-950/60 text-rose-400 hover:text-rose-300 border border-slate-700 hover:border-rose-500/60 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap text-xs font-semibold cursor-pointer shadow-sm no-print"
+                          title="Delete this article"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Delete</span>
+                        </button>
+                      )}
                     </>
                   )}
 
@@ -554,7 +626,7 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                         {readingPost.editorialNotes}
                       </div>
                     )}
-                    {isAdmin && (
+                    {canEditBlog && (
                       <button
                         type="button"
                         onClick={() => {
@@ -564,7 +636,7 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                         className="mt-1 px-3 py-1.5 bg-amber-500 text-slate-950 font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shadow"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
-                        <span>Edit &amp; Author This Article in Editorial Desk</span>
+                        <span>{hasFullAdmin ? 'Edit & Author This Article in Editorial Desk' : 'Draft & Submit for Admin Approval'}</span>
                       </button>
                     )}
                   </div>
@@ -648,7 +720,7 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
               {/* Modal Footer CTA */}
               <div className="p-4 sm:p-5 border-t border-slate-800 bg-slate-900/90 flex flex-col sm:flex-row items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  {isAdmin && (
+                  {canEditBlog && (
                     <button
                       type="button"
                       onClick={() => {
@@ -658,7 +730,7 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                       className="text-xs text-sky-300 hover:text-sky-200 flex items-center gap-1 font-medium cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
-                      <span>Edit Article in Editorial Desk</span>
+                      <span>{hasFullAdmin ? 'Edit Article in Editorial Desk' : 'Propose Edit in Editorial Desk'}</span>
                     </button>
                   )}
                 </div>
@@ -688,8 +760,8 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
           document.body
         )}
 
-      {/* Editorial Management Desk & Article Fetcher Modal - Admin Only */}
-      {isAdmin && isEditorialModalOpen && (
+      {/* Editorial Management Desk & Article Fetcher Modal - Admin & Blog Editors */}
+      {canEditBlog && isEditorialModalOpen && (
         <EditorialManagerModal
           isOpen={isEditorialModalOpen}
           onClose={() => {
@@ -700,11 +772,21 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
           onSelectArticleForReading={(article) => setReadingPost(article)}
           initialEditArticleId={editingArticleId}
           onOpenAdminLogin={onOpenAdminLogin}
+          isFullAdmin={hasFullAdmin}
+          currentUser={currentUser}
+          onDraftSubmitted={(info) => {
+            setDraftSubmittedToast(info);
+          }}
+          onNavigateToStaging={() => {
+            setIsEditorialModalOpen(false);
+            setEditingArticleId(null);
+            onOpenStagingQueue?.();
+          }}
         />
       )}
 
-      {/* Delete Article In-App Confirmation Modal */}
-      {articleToDelete &&
+      {/* Delete Article In-App Confirmation Modal (Admin Only) */}
+      {hasFullAdmin && articleToDelete &&
         createPortal(
           <div
             role="dialog"

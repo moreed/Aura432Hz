@@ -506,7 +506,7 @@ async function getFirebaseJwks(forceRefresh = false) {
   return keys;
 }
 
-async function verifyFirebaseIdTokenEdge(idToken) {
+export async function verifyFirebaseUserIdTokenEdge(idToken) {
   if (!FIREBASE_PROJECT_ID) {
     return { valid: false, error: 'Firebase project configuration is unavailable on this server.' };
   }
@@ -578,22 +578,95 @@ async function verifyFirebaseIdTokenEdge(idToken) {
     return { valid: false, error: 'Firebase token authentication timestamp is invalid.' };
   }
   if (payload.email_verified !== true || typeof payload.email !== 'string') {
-    return { valid: false, error: 'A verified Google email address is required for owner access.' };
-  }
-  if (payload.email.trim().toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
-    return {
-      valid: false,
-      error: 'Access denied. This Google account is not authorized for sanctuary administrator access.',
-    };
+    return { valid: false, error: 'A verified email address is required for sanctuary access.' };
   }
 
   return {
     valid: true,
     claims: {
       uid: payload.sub,
+      email: payload.email.trim().toLowerCase(),
+    },
+  };
+}
+
+async function verifyFirebaseIdTokenEdge(idToken) {
+  const verified = await verifyFirebaseUserIdTokenEdge(idToken);
+  if (!verified.valid) return verified;
+  if (verified.claims.email !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
+    return {
+      valid: false,
+      error: 'Access denied. This Google account is not authorized for sanctuary administrator access.',
+    };
+  }
+  return {
+    valid: true,
+    claims: {
+      uid: verified.claims.uid,
       email: AUTHORIZED_ADMIN_EMAIL,
     },
   };
+}
+
+export async function verifyEdgeTeamPermission(request, requiredPermissions) {
+  const token = extractBearerToken(request.headers.get('Authorization'));
+  if (!token) return { ok: false, error: 'Missing Bearer authentication token.' };
+
+  const verified = await verifyFirebaseUserIdTokenEdge(token);
+  if (!verified.valid) return { ok: false, error: verified.error };
+
+  const { uid, email } = verified.claims;
+  if (email === AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
+    return { ok: true, uid, email, role: 'admin', permissions: requiredPermissions };
+  }
+
+  const dbId =
+    (typeof firebaseConfig?.firestoreDatabaseId === 'string' && firebaseConfig.firestoreDatabaseId.trim()) ||
+    '(default)';
+  const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(dbId)}/documents`;
+
+  const extractPerms = (fields) => {
+    if (!fields || typeof fields !== 'object') return null;
+    const role = fields.role?.stringValue;
+    const status = fields.status?.stringValue || 'active';
+    if (role !== 'team' || status === 'suspended') return null;
+    const values = fields.permissions?.arrayValue?.values;
+    if (!Array.isArray(values)) return [];
+    return values.map((v) => (typeof v?.stringValue === 'string' ? v.stringValue : '')).filter(Boolean);
+  };
+
+  try {
+    const userRes = await fetch(`${baseDocUrl}/users/${encodeURIComponent(uid)}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+    });
+    if (userRes.ok) {
+      const userDoc = await userRes.json();
+      const perms = extractPerms(userDoc?.fields);
+      if (perms && requiredPermissions.some((reqPerm) => perms.includes(reqPerm))) {
+        return { ok: true, uid, email, role: 'team', permissions: perms };
+      }
+    }
+
+    const emailDocId = email.replace(/[^a-z0-9._-]/g, '_').slice(0, 120);
+    if (emailDocId) {
+      const inviteRes = await fetch(`${baseDocUrl}/team_invites/${encodeURIComponent(emailDocId)}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      });
+      if (inviteRes.ok) {
+        const inviteDoc = await inviteRes.json();
+        const perms = extractPerms(inviteDoc?.fields);
+        if (perms && requiredPermissions.some((reqPerm) => perms.includes(reqPerm))) {
+          return { ok: true, uid, email, role: 'team', permissions: perms };
+        }
+      }
+    }
+  } catch {}
+
+  return { ok: false, error: 'Forbidden: Missing required team staff permission.' };
 }
 
 async function readJsonBody(request) {

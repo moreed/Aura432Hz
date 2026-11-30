@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, Sparkles } from 'lucide-react';
 import { EditorialArticle } from '../services/editorialStorage';
+import { MinimalPermissionUser } from '../services/teamPermissions';
 import { EditorialManager } from './EditorialManager';
 
 interface EditorialManagerModalProps {
@@ -10,6 +11,10 @@ interface EditorialManagerModalProps {
   onSelectArticleForReading?: (article: EditorialArticle) => void;
   initialEditArticleId?: string | null;
   onOpenAdminLogin?: () => void;
+  isFullAdmin?: boolean;
+  currentUser?: MinimalPermissionUser | null;
+  onDraftSubmitted?: (info: { title: string; emailSent: boolean }) => void;
+  onNavigateToStaging?: () => void;
 }
 
 export const EditorialManagerModal: React.FC<EditorialManagerModalProps> = ({
@@ -17,6 +22,10 @@ export const EditorialManagerModal: React.FC<EditorialManagerModalProps> = ({
   onClose,
   onSelectArticleForReading,
   initialEditArticleId,
+  isFullAdmin = true,
+  currentUser,
+  onDraftSubmitted,
+  onNavigateToStaging,
 }) => {
   if (!isOpen) return null;
 
@@ -39,11 +48,13 @@ export const EditorialManagerModal: React.FC<EditorialManagerModalProps> = ({
                   Science &amp; Blog Article Desk &amp; Link Auto-Fetcher
                 </h3>
                 <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 hidden sm:inline">
-                  Research Publishing Tool
+                  {isFullAdmin ? 'Research Publishing Tool' : 'Draft & Staging Mode'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                Auto-fetch scholarly metadata from PubMed / Nature or author human research articles with citations.
+                {isFullAdmin
+                  ? 'Auto-fetch scholarly metadata from PubMed / Nature or author human research articles with citations.'
+                  : 'Fetch scholarly URLs or draft article edits into Staging — Admin receives an email notification for live approval.'}
               </p>
             </div>
           </div>
@@ -62,6 +73,10 @@ export const EditorialManagerModal: React.FC<EditorialManagerModalProps> = ({
         <div className="p-4 sm:p-6 overflow-y-auto space-y-6">
           <EditorialManager
             initialEditArticleId={initialEditArticleId}
+            isFullAdmin={isFullAdmin}
+            currentUser={currentUser}
+            onDraftSubmitted={onDraftSubmitted}
+            onNavigateToStaging={onNavigateToStaging}
             onArticleSaved={(article) => {
               if (onSelectArticleForReading) {
                 onSelectArticleForReading(article);

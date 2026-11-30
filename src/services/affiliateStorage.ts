@@ -179,12 +179,19 @@ class AffiliateStorageService {
    */
   public async fetchProductFromUrl(url: string): Promise<FetchedProductData> {
     try {
+      let authHeaders: Record<string, string> = { ...getAdminAuthHeaders() };
+      if (!authHeaders.Authorization) {
+        try {
+          const { getStaffOrAdminAuthHeaders } = await import('./firebase');
+          authHeaders = await getStaffOrAdminAuthHeaders();
+        } catch {}
+      }
       const response = await fetch('/api/fetch-product-metadata', {
         method: 'POST',
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          ...getAdminAuthHeaders(),
+          ...authHeaders,
         },
         body: JSON.stringify({ url }),
       });

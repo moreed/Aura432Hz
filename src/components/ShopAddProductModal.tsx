@@ -17,6 +17,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { affiliateStorage, AffiliateProduct } from '../services/affiliateStorage';
+import { stagingStorage } from '../services/stagingStorage';
+import { MinimalPermissionUser } from '../services/teamPermissions';
 import { SpiritualProduct } from '../data/spiritualProducts';
 import { FetchedProductData } from '../server/metadataFetcher';
 import { SANCTUARY_CATEGORIES, SANCTUARY_HARMONICS } from './ContentFetcherSection';
@@ -49,6 +51,9 @@ interface ShopAddProductModalProps {
   onClose: () => void;
   onProductAdded?: (product: AffiliateProduct) => void;
   editingProduct?: SpiritualProduct | AffiliateProduct | null;
+  isFullAdmin?: boolean;
+  currentUser?: MinimalPermissionUser | null;
+  onDraftSubmitted?: (info: { title: string; emailSent: boolean }) => void;
 }
 
 export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
@@ -56,8 +61,12 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
   onClose,
   onProductAdded,
   editingProduct,
+  isFullAdmin = true,
+  currentUser,
+  onDraftSubmitted,
 }) => {
   const [activeTab, setActiveTab] = useState<'fetch' | 'manual'>('fetch');
+  const [isSubmittingDraft, setIsSubmittingDraft] = useState(false);
 
   // Auto-Fetcher State
   const [fetchUrl, setFetchUrl] = useState('');
@@ -156,11 +165,50 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
     }
   };
 
-  const handlePublishFetched = () => {
+  const handlePublishFetched = async () => {
     if (!fetchedData) return;
 
     const harmonicTuning = fetchedData.harmonicSupported || '432Hz Concert Pitch (Natural Harmonic)';
     const cat = fetchedData.category || 'sound_healing';
+
+    if (!isFullAdmin) {
+      setIsSubmittingDraft(true);
+      try {
+        const result = await stagingStorage.submitForAdminApproval(
+          {
+            destination: 'shop',
+            actionType: 'create',
+            sourceUrl: fetchedData.url,
+            productData: {
+              ...fetchedData,
+              harmonicSupported: harmonicTuning,
+              category: cat,
+              badge: fetchedData.badge || `★ ${harmonicTuning}`,
+            },
+            editorialNotes: `Submitted by Team Shop Editor from ${fetchedData.partner || 'Affiliate Partner'}.`,
+          },
+          currentUser
+        );
+        if (onDraftSubmitted) {
+          onDraftSubmitted({ title: fetchedData.title, emailSent: result.emailSent });
+        }
+        setFetchedData(null);
+        setFetchUrl('');
+        setSuccessToast(
+          result.emailSent
+            ? `Submitted "${fetchedData.title}" to Staging · Admin notified by email.`
+            : `Submitted "${fetchedData.title}" to Staging · Logged to Admin approval inbox.`
+        );
+        setTimeout(() => {
+          setSuccessToast(null);
+          onClose();
+        }, 1800);
+      } finally {
+        setIsSubmittingDraft(false);
+      }
+      return;
+    }
+
     const resolveIcon = (c: string): any => {
       if (c === 'apparel_fabrics') return 'shirt';
       if (c === 'audio_headphones') return 'headphones';
@@ -224,7 +272,7 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
     }, 1500);
   };
 
-  const handleSaveManualProduct = (e: React.FormEvent) => {
+  const handleSaveManualProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualName.trim()) return;
 
@@ -233,23 +281,86 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
       .split(',')
       .map((p) => p.trim())
       .filter(Boolean);
+    const formattedPrice = manualPrice.startsWith('$') ? manualPrice : `$${manualPrice}`;
+    const resolvedUrl = manualUrl.trim() || 'https://www.amazon.com/?tag=aura432-20';
+    const resolvedDesc = manualDescription.trim() || 'Authentic artisan sound and meditation equipment curated for 432Hz deep listening.';
+    const resolvedWhy = manualWhy.trim() || 'Enhances acoustic immersion and supports somatic relaxation during daily sound sessions.';
+
+    if (!isFullAdmin) {
+      setIsSubmittingDraft(true);
+      try {
+        const existingPhotos =
+          (editingProduct as AffiliateProduct | null)?.photos ||
+          ((editingProduct as AffiliateProduct | null)?.imageUrl
+            ? [(editingProduct as AffiliateProduct).imageUrl as string]
+            : []);
+        const stagedProductData: FetchedProductData = {
+          url: resolvedUrl,
+          title: manualName.trim(),
+          tagline: manualVibe.trim() || 'Harmonic Wave Coherence & Grounding',
+          description: resolvedDesc,
+          shortDescription: resolvedDesc.slice(0, 140),
+          longDescription: resolvedWhy,
+          harmonicSupported: (editingProduct as AffiliateProduct | null)?.harmonicSupported || '432Hz Concert Pitch (Natural Harmonic / Heart Tuning)',
+          price: formattedPrice,
+          category: manualCategory as FetchedProductData['category'],
+          partner: manualPartner.trim() || 'Amazon Associates',
+          rating: (editingProduct as any)?.rating || 5.0,
+          reviewsCount: (editingProduct as any)?.reviewCount || 48,
+          photos: existingPhotos,
+          image: existingPhotos[0] || 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
+          badge: editingProduct?.badge || '★ Verified Sanctuary Equipment',
+          pros: prosArray.length > 0 ? prosArray : (editingProduct?.pros || ['Artisan craftsmanship', 'Acoustic wave purity']),
+          sampleReviews: (editingProduct as AffiliateProduct | null)?.sampleReviews || [],
+        };
+
+        const result = await stagingStorage.submitForAdminApproval(
+          {
+            destination: 'shop',
+            actionType: editingProduct ? 'update' : 'create',
+            targetId: editingProduct?.id,
+            sourceUrl: resolvedUrl,
+            productData: stagedProductData,
+            editorialNotes: editingProduct
+              ? `Proposed update to existing Shop item "${editingProduct.name}".`
+              : `New manual affiliate product proposed by Team Shop Editor.`,
+          },
+          currentUser
+        );
+        if (onDraftSubmitted) {
+          onDraftSubmitted({ title: stagedProductData.title, emailSent: result.emailSent });
+        }
+        setSuccessToast(
+          result.emailSent
+            ? `Submitted "${stagedProductData.title}" for Admin approval · Admin notified by email.`
+            : `Submitted "${stagedProductData.title}" for Admin approval · Logged to Admin inbox.`
+        );
+        setTimeout(() => {
+          setSuccessToast(null);
+          onClose();
+        }, 1800);
+      } finally {
+        setIsSubmittingDraft(false);
+      }
+      return;
+    }
 
     const newProduct: AffiliateProduct = {
       id: editingProduct?.id || `shop-manual-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name: manualName.trim(),
       brand: manualBrand.trim() || 'Aura Sanctuary Essentials',
       category: manualCategory,
-      price: manualPrice.startsWith('$') ? manualPrice : `$${manualPrice}`,
+      price: formattedPrice,
       priceEstimate: priceNum,
       rating: (editingProduct as any)?.rating || 5.0,
       reviewCount: (editingProduct as any)?.reviewCount || 48,
       badge: editingProduct?.badge || '★ Verified Sanctuary Equipment',
       commissionBadge: `${manualPartner} (Curated Partner)`,
       affiliatePartner: manualPartner,
-      affiliateUrl: manualUrl.trim() || 'https://www.amazon.com/?tag=aura432-20',
+      affiliateUrl: resolvedUrl,
       spiritualVibe: manualVibe.trim() || 'Harmonic Wave Coherence & Grounding',
-      description: manualDescription.trim() || 'Authentic artisan sound and meditation equipment curated for 432Hz deep listening.',
-      whyForSanctuary: manualWhy.trim() || 'Enhances acoustic immersion and supports somatic relaxation during daily sound sessions.',
+      description: resolvedDesc,
+      whyForSanctuary: resolvedWhy,
       specifications: editingProduct?.specifications || [
         { label: 'Tuning Resonance', value: '432Hz Harmonic Frequency' },
         { label: 'Curation Standard', value: 'Hand-inspected for sanctuary quality' },
@@ -289,14 +400,26 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-sm sm:text-base font-bold text-slate-100">
-                  {editingProduct ? `Edit Product: ${editingProduct.name.slice(0, 32)}...` : 'Tool: Add New Product to Shop Catalog'}
+                  {editingProduct
+                    ? isFullAdmin
+                      ? `Edit Product: ${editingProduct.name.slice(0, 32)}...`
+                      : `Propose Edit: ${editingProduct.name.slice(0, 32)}...`
+                    : isFullAdmin
+                    ? 'Tool: Add New Product to Shop Catalog'
+                    : 'Submit Affiliate Product for Admin Approval'}
                 </h3>
                 <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30">
-                  {editingProduct ? 'Product Editor' : 'Shop Link Auto-Fetcher'}
+                  {isFullAdmin
+                    ? editingProduct
+                      ? 'Product Editor'
+                      : 'Shop Link Auto-Fetcher'
+                    : 'Draft & Staging'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                {editingProduct
+                {!isFullAdmin
+                  ? 'Drafts and edits enter the Staging Queue until Admin approval (Admin is automatically notified).'
+                  : editingProduct
                   ? 'Update details, pricing, description, partner link, or specifications for this sanctuary product.'
                   : 'Auto-extract photos, title, price & reviews from Amazon, Thomann, Sweetwater, or enter custom details.'}
               </p>
@@ -378,8 +501,12 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
                 <div className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center gap-2">
                   <span className="w-5 h-5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 flex items-center justify-center font-bold text-[10px] shrink-0">3</span>
                   <div>
-                    <div className="font-semibold text-slate-200">1-Click Publish</div>
-                    <div className="text-[10px] text-slate-400">Instantly visible in Shop catalog</div>
+                    <div className="font-semibold text-slate-200">
+                      {isFullAdmin ? '1-Click Publish' : 'Submit to Staging'}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      {isFullAdmin ? 'Instantly visible in Shop catalog' : 'Notifies Admin for live approval'}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -468,11 +595,18 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
                       </button>
                       <button
                         type="button"
+                        disabled={isSubmittingDraft}
                         onClick={handlePublishFetched}
-                        className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
+                        className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer whitespace-nowrap"
                       >
                         <Check className="w-4 h-4" />
-                        <span>1-Click Publish to Shop</span>
+                        <span>
+                          {isSubmittingDraft
+                            ? 'Submitting...'
+                            : isFullAdmin
+                            ? '1-Click Publish to Shop'
+                            : 'Submit for Admin Approval'}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -997,10 +1131,21 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-6 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold shadow-md shadow-amber-400/20 flex items-center gap-1.5 cursor-pointer active:scale-95"
+                  disabled={isSubmittingDraft}
+                  className="px-6 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 font-bold shadow-md shadow-amber-400/20 flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap"
                 >
                   <Check className="w-4 h-4 text-slate-950" />
-                  <span>Publish Product to Shop</span>
+                  <span>
+                    {isSubmittingDraft
+                      ? 'Submitting...'
+                      : isFullAdmin
+                      ? editingProduct
+                        ? 'Save Product Changes'
+                        : 'Publish Product to Shop'
+                      : editingProduct
+                      ? 'Submit Edit for Admin Approval'
+                      : 'Submit Draft for Admin Approval'}
+                  </span>
                 </button>
               </div>
             </form>

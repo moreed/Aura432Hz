@@ -16,7 +16,11 @@ import routesConfig from '../src/config/routes.json' with { type: 'json' };
 import defaultSiteContent from '../data/site_content.json' with { type: 'json' };
 import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 import { resolveSitePath } from '../src/config/htmlMetadata.mjs';
-import { handleEdgeAdminAuth, verifyEdgeAdminRequestSession } from './edge-admin-auth.mjs';
+import {
+  handleEdgeAdminAuth,
+  verifyEdgeAdminRequestSession,
+  verifyEdgeTeamPermission,
+} from './edge-admin-auth.mjs';
 
 const PRIMARY_HOST = 'aura432hz.com';
 const ALT_HOST = 'www.aura432hz.com';
@@ -669,6 +673,126 @@ async function handleApiRequest(request, url, env) {
 
   if (pathname === '/api/usage-event') {
     return handleUsageEvent(request);
+  }
+
+  if (pathname === '/api/admin/notify-approval') {
+    if (method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: { ...corsHeaders, 'Cache-Control': 'no-store' },
+      });
+    }
+    if (method !== 'POST') {
+      return jsonResponse(
+        { ok: false, error: 'Method Not Allowed. Use POST.' },
+        405,
+        { ...corsHeaders, Allow: 'POST, OPTIONS' }
+      );
+    }
+
+    const adminVerified = await verifyEdgeAdminRequestSession(request, env, {
+      requireCsrfOnCookie: true,
+    });
+    let callerEmail = adminVerified?.session?.email || '';
+    if (!adminVerified?.session) {
+      const teamVerified = await verifyEdgeTeamPermission(request, ['manage_shop', 'manage_blog']);
+      if (!teamVerified.ok) {
+        return jsonResponse(
+          { success: false, error: 'Forbidden: Active administrator or Shop/Blog Editor permission required.' },
+          403,
+          corsHeaders
+        );
+      }
+      callerEmail = teamVerified.email || '';
+    }
+
+    let body = {};
+    try {
+      const raw = await request.text();
+      if (raw && raw.length <= 32 * 1024) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed;
+      }
+    } catch {
+      return jsonResponse({ success: false, error: 'Malformed JSON payload.' }, 400, corsHeaders);
+    }
+
+    const esc = (v) =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    const destination = body.destination === 'blog' ? 'blog' : 'shop';
+    const actionType = body.actionType === 'update' ? 'update' : 'create';
+    const title = String(body.title || 'Untitled Submission').trim().slice(0, 200);
+    const sourceUrl = String(body.sourceUrl || '').trim().slice(0, 1024);
+    const editorialNotes = String(body.editorialNotes || '').trim().slice(0, 1000);
+    const submittedByName = String(body.submittedByName || 'Team Editor').trim().slice(0, 120);
+    const submittedByEmail = String(callerEmail || body.submittedByEmail || 'team@aura432hz.com')
+      .trim()
+      .slice(0, 254);
+    const draftId = String(body.draftId || '').trim().slice(0, 128);
+
+    const resendApiKey = typeof env?.RESEND_API_KEY === 'string' ? env.RESEND_API_KEY.trim() : '';
+    const fromAddress =
+      (typeof env?.ADMIN_NOTIFY_FROM === 'string' && env.ADMIN_NOTIFY_FROM.trim()) ||
+      'Aura 432Hz Sanctuary <notifications@aura432hz.com>';
+    const itemLabel = destination === 'shop' ? 'Shop Affiliate Product' : 'Science & Blog Article';
+    const actionLabel = actionType === 'update' ? 'Edit Proposal' : 'New Submission';
+
+    if (!resendApiKey) {
+      return jsonResponse(
+        {
+          success: true,
+          emailSent: false,
+          queued: true,
+          provider: 'firestore_inbox',
+          message: 'Approval notification logged to Admin Studio inbox.',
+        },
+        200,
+        corsHeaders
+      );
+    }
+
+    const html = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#081321;color:#e2e8f0;padding:24px;"><div style="max-width:600px;margin:0 auto;background:#0f172a;border:1px solid #1e293b;border-radius:16px;padding:24px;"><p style="font-size:12px;color:#38bdf8;margin:0 0 8px;">Aura 432Hz Studio · Staging Approval Queue</p><h2 style="margin:0 0 12px;color:#f8fafc;font-size:20px;">${esc(actionLabel)} Awaiting Review</h2><p style="margin:0 0 16px;color:#cbd5e1;font-size:14px;">A team contributor submitted a <strong>${esc(itemLabel)}</strong> into the Staging Draft Queue for your approval.</p><p style="font-size:13px;color:#f8fafc;"><strong>Title:</strong> ${esc(title)}<br/><strong>Submitted By:</strong> ${esc(submittedByName)} (${esc(submittedByEmail)})<br/><strong>Source URL:</strong> ${esc(sourceUrl || 'Manual studio submission')}<br/><strong>Notes:</strong> ${esc(editorialNotes || 'None')}<br/><strong>Draft ID:</strong> ${esc(draftId)}</p><a href="https://aura432hz.com/#/Aura-admin" style="display:inline-block;background:#38bdf8;color:#081321;font-weight:700;text-decoration:none;padding:10px 18px;border-radius:10px;font-size:13px;margin-top:8px;">Review &amp; Approve in Admin Studio</a></div></div>`;
+
+    try {
+      const mailRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: ['moreed.raouf@gmail.com'],
+          subject: `[Aura 432Hz Approval Needed] ${actionLabel}: ${title}`,
+          html,
+          text: `${actionLabel} (${itemLabel}): ${title}\nSubmitted by: ${submittedByName} (${submittedByEmail})\nURL: ${sourceUrl || 'Manual'}\nNotes: ${editorialNotes || 'None'}\nReview: https://aura432hz.com/#/Aura-admin`,
+        }),
+      });
+      if (!mailRes.ok) {
+        return jsonResponse(
+          { success: true, emailSent: false, queued: true, provider: 'firestore_inbox' },
+          200,
+          corsHeaders
+        );
+      }
+      return jsonResponse(
+        { success: true, emailSent: true, queued: true, provider: 'resend' },
+        200,
+        corsHeaders
+      );
+    } catch {
+      return jsonResponse(
+        { success: true, emailSent: false, queued: true, provider: 'firestore_inbox' },
+        200,
+        corsHeaders
+      );
+    }
   }
 
   if (pathname.startsWith('/api/admin/auth/')) {

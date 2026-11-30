@@ -149,10 +149,6 @@ function syncGoogleConsentMode(consent: StoredCookieConsent) {
       functionality_storage: functionalGranted ? 'granted' : 'denied',
     });
   }
-
-  if ((analyticsGranted || marketingGranted) && typeof (window as any).__auraLoadGtm === 'function') {
-    (window as any).__auraLoadGtm();
-  }
 }
 
 /**

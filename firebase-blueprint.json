@@ -9,17 +9,77 @@
         "email": { "type": "string", "description": "Email address of the user" },
         "displayName": { "type": "string", "description": "Display name of the user" },
         "photoURL": { "type": "string", "description": "Avatar photo URL" },
-        "role": { "type": "string", "enum": ["admin", "user"], "description": "Role permission level" },
+        "role": { "type": "string", "enum": ["admin", "team", "user"], "description": "Role permission level" },
+        "permissions": { "type": "array", "description": "Granular team permissions assigned by Sanctuary Admin" },
         "status": { "type": "string", "enum": ["active", "suspended"], "description": "Account status" },
         "totalVisits": { "type": "number", "description": "Total visits logged" },
         "totalDurationSeconds": { "type": "number", "description": "Total meditation duration in seconds" },
         "createdAt": { "type": "string", "description": "ISO timestamp of account creation" },
         "lastLoginAt": { "type": "string", "description": "ISO timestamp of last login" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp of last profile update" },
         "lifetimeWavTracksDownloaded": { "type": "number", "description": "Total lifetime WAV tracks exported (max 5)" },
         "lifetimeWavMinutesDownloaded": { "type": "number", "description": "Total lifetime WAV minutes exported (max 50)" },
         "lastWavDownloadAt": { "type": "string", "description": "ISO timestamp of last offline WAV export" }
       },
       "required": ["uid", "email", "displayName", "role", "status", "createdAt", "lastLoginAt"]
+    },
+    "TeamInvite": {
+      "title": "TeamInvite",
+      "description": "Admin-issued Team Staff role and granular permission assignment keyed by normalized email",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 254, "description": "Lowercase email address of the invited team member" },
+        "displayName": { "type": "string", "maxLength": 120, "description": "Display name assigned to the team member" },
+        "role": { "type": "string", "enum": ["team"], "description": "Assigned role" },
+        "permissions": { "type": "array", "description": "List of granted UserPermission identifiers" },
+        "status": { "type": "string", "enum": ["active", "suspended"], "description": "Invite status" },
+        "updatedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp of last invite update" }
+      },
+      "required": ["email", "role", "permissions", "status", "updatedAt"]
+    },
+    "StagedContentDraft": {
+      "title": "StagedContentDraft",
+      "description": "Approval-gated draft for Shop affiliate products or Science & Blog articles pending Sanctuary Admin review",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$", "description": "Unique draft identifier" },
+        "destination": { "type": "string", "enum": ["shop", "blog"], "description": "Target sanctuary section" },
+        "actionType": { "type": "string", "enum": ["create", "update"], "description": "Whether this draft creates a new item or edits an existing item" },
+        "sourceUrl": { "type": "string", "maxLength": 1024, "description": "Source URL fetched or edited" },
+        "fetchedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp when drafted or resubmitted" },
+        "status": { "type": "string", "enum": ["pending_review", "approved", "rejected", "discarded"], "description": "Approval workflow status" },
+        "targetId": { "type": "string", "maxLength": 128, "description": "Existing live product or article ID when actionType is update" },
+        "editorialNotes": { "type": "string", "maxLength": 2000, "description": "Submitter notes for admin reviewer" },
+        "submittedByUid": { "type": "string", "maxLength": 128, "description": "Firebase Auth UID of submitting staff or admin" },
+        "submittedByEmail": { "type": "string", "maxLength": 254, "description": "Email of submitting staff or admin" },
+        "submittedByName": { "type": "string", "maxLength": 120, "description": "Display name of submitting staff or admin" },
+        "reviewNotes": { "type": "string", "maxLength": 2000, "description": "Admin review feedback when requesting revisions" },
+        "reviewedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp when reviewed by admin" },
+        "reviewedByEmail": { "type": "string", "maxLength": 254, "description": "Admin email who reviewed the draft" },
+        "approvedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp when published live" }
+      },
+      "required": ["id", "destination", "sourceUrl", "fetchedAt", "status"]
+    },
+    "ApprovalNotification": {
+      "title": "ApprovalNotification",
+      "description": "Audit log and inbox record for admin email notifications triggered by pending Team Staff submissions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9._-]+$", "description": "Unique notification ID" },
+        "draftId": { "type": "string", "maxLength": 128, "description": "Associated staged draft ID" },
+        "destination": { "type": "string", "enum": ["shop", "blog"], "description": "Target sanctuary section" },
+        "actionType": { "type": "string", "enum": ["create", "update"], "description": "Create or update submission type" },
+        "title": { "type": "string", "maxLength": 200, "description": "Title of the staged product or article" },
+        "sourceUrl": { "type": "string", "maxLength": 1024, "description": "Source URL" },
+        "submittedByUid": { "type": "string", "maxLength": 128, "description": "Submitter UID" },
+        "submittedByEmail": { "type": "string", "maxLength": 254, "description": "Submitter email" },
+        "submittedByName": { "type": "string", "maxLength": 120, "description": "Submitter display name" },
+        "deliveryStatus": { "type": "string", "enum": ["sent", "queued", "failed"], "description": "Email delivery state" },
+        "provider": { "type": "string", "maxLength": 64, "description": "Notification provider (resend or firestore_inbox)" },
+        "createdAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp of notification" },
+        "read": { "type": "boolean", "description": "Whether admin has reviewed the alert" }
+      },
+      "required": ["id", "draftId", "destination", "actionType", "title", "submittedByUid", "submittedByEmail", "submittedByName", "deliveryStatus", "provider", "createdAt"]
     },
     "VisitLog": {
       "title": "VisitLog",
@@ -216,6 +276,18 @@
     "/operating_expenses/{expenseId}": {
       "schema": "OperatingExpense",
       "description": "Operating expenses and costs ledger records"
+    },
+    "/team_invites/{inviteId}": {
+      "schema": "TeamInvite",
+      "description": "Admin-managed Team Staff permission invites keyed by normalized email"
+    },
+    "/staged_content_drafts/{draftId}": {
+      "schema": "StagedContentDraft",
+      "description": "Staging approval queue for affiliate products and science articles"
+    },
+    "/admin_approval_notifications/{notifId}": {
+      "schema": "ApprovalNotification",
+      "description": "Admin email and inbox approval notification audit log"
     }
   }
 }

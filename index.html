@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en" class="dark theme-dark">
   <head>
+    <script async src="https://www.googletagmanager.com/gtm.js?id=G-D8TKJBBET7"></script>
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
@@ -28,30 +29,8 @@
           security_storage: 'granted',
           wait_for_update: 500
         });
-        gtag('js', new Date());
-
-        var gtmLoaded = false;
-        window.__auraLoadGtm = function() {
-          if (gtmLoaded) return;
-          gtmLoaded = true;
-          var s = document.createElement('script');
-          s.async = true;
-          s.src = 'https://www.googletagmanager.com/gtm.js?id=GTM-N8746DNG';
-          document.head.appendChild(s);
-        };
-        var scheduleGtm = function() {
-          if ('requestIdleCallback' in window) {
-            window.requestIdleCallback(window.__auraLoadGtm, { timeout: 3500 });
-          } else {
-            setTimeout(window.__auraLoadGtm, 2000);
-          }
-        };
-        if (document.readyState === 'complete') {
-          scheduleGtm();
-        } else {
-          window.addEventListener('load', scheduleGtm, { once: true });
-        }
       })();
+      gtag('js', new Date());
     </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />

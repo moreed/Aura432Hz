@@ -121,6 +121,11 @@ import {
   logSanctuaryUsageEvent as logUsageEvent,
   type UserProfile,
 } from './services/sessionAuth';
+import {
+  hasEffectivePermission,
+  canAccessTeamStudio,
+  type StudioSubTab,
+} from './services/teamPermissions';
 
 // 1-Tap Mindful Intentions for a clean, user-friendly home page
 const MINDFUL_INTENTIONS = [
@@ -284,6 +289,7 @@ export default function App() {
   });
   const [showAdminPreview, setShowAdminPreview] = useState<boolean>(false);
   const [forceVisitorMode, setForceVisitorMode] = useState<boolean>(false);
+  const [studioInitialTab, setStudioInitialTab] = useState<StudioSubTab>('overview');
   const sessionStartTimeRef = useRef<number | null>(null);
 
   type SanctuaryTab = 'player' | 'mixer' | 'breath' | 'musical' | 'gear' | 'blog' | 'community' | 'contact' | 'admin';
@@ -1274,6 +1280,15 @@ export default function App() {
   // Re-evaluated whenever reactive adminSession state updates; enforces live TTL check
   void adminSession;
   const isAdmin = Boolean(getActiveAdminSession());
+  const isFullAdmin = isAdmin && (!currentUser || currentUser.role === 'admin');
+  const canManageShop = hasEffectivePermission(currentUser, 'manage_shop', isFullAdmin);
+  const canManageBlog = hasEffectivePermission(currentUser, 'manage_blog', isFullAdmin);
+  const canAccessStudio = canAccessTeamStudio(currentUser, isFullAdmin);
+  const isTeamStaffUser = !isFullAdmin && canAccessStudio;
+  const openStudioTab = (tab: StudioSubTab) => {
+    setStudioInitialTab(tab);
+    setActiveTab('admin');
+  };
   const isAuraAdminRoute = isAuraAdminHashValue(currentHash);
   const isUnderConstructionActive = Boolean(siteContent.underConstruction?.enabled);
   const isDirectAdminUrl = typeof window !== 'undefined' && (
@@ -1698,7 +1713,7 @@ export default function App() {
                       </button>
                     )}
 
-                    {isAdmin && (!currentUser || currentUser.role === 'admin') && (
+                    {canAccessStudio && (
                       <a
                         href={getCanonicalTabPath('admin')}
                         onClick={(e) => handleRouteLinkClick(e, 'admin', () => setIsToolsDropdownOpen(false))}
@@ -1707,10 +1722,20 @@ export default function App() {
                         <ShieldCheck className="w-4 h-4 text-indigo-400 shrink-0 group-hover:scale-120 transition-transform duration-200" />
                         <div>
                           <div className="font-medium flex items-center gap-1.5">
-                            <span>Studio Console</span>
-                            <span className="text-[9px] bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 px-1 py-0.2 rounded font-mono">2FA</span>
+                            <span>{isFullAdmin ? 'Studio Console' : 'Team Studio'}</span>
+                            <span
+                              className={`text-[9px] px-1 py-0.2 rounded font-mono border ${
+                                isFullAdmin
+                                  ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
+                                  : 'bg-teal-500/20 text-teal-300 border-teal-500/40'
+                              }`}
+                            >
+                              {isFullAdmin ? '2FA' : 'STAFF'}
+                            </span>
                           </div>
-                          <div className="text-[10px] text-slate-400">Master Sanctuary Reports</div>
+                          <div className="text-[10px] text-slate-400">
+                            {isFullAdmin ? 'Master Sanctuary Reports' : 'Scoped Editorial & Staging Tools'}
+                          </div>
                         </div>
                       </a>
                     )}
@@ -1747,27 +1772,33 @@ export default function App() {
                     className={`hidden lg:inline-flex items-center text-[9px] px-1.5 py-0.5 leading-none rounded font-bold uppercase ${
                       currentUser.role === 'admin'
                         ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40'
+                        : currentUser.role === 'team'
+                        ? 'bg-teal-500/20 text-teal-300 border border-teal-500/40'
                         : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
                     }`}
                   >
-                    {currentUser.role === 'admin' ? 'lead' : currentUser.role}
+                    {currentUser.role === 'admin' ? 'lead' : currentUser.role === 'team' ? 'staff' : currentUser.role}
                   </span>
                 </button>
 
-                {isAdmin && currentUser.role === 'admin' && (
+                {canAccessStudio && (
                   <button
                     type="button"
                     onClick={() => setActiveTab('admin')}
                     className={`hidden xl:inline-flex h-9 px-2.5 py-0 rounded-xl text-xs font-semibold border transition-colors items-center justify-center gap-1.5 cursor-pointer group whitespace-nowrap ${
                       activeTab === 'admin'
-                        ? 'bg-indigo-500/30 border-indigo-400 text-indigo-200 shadow-sm'
+                        ? isTeamStaffUser
+                          ? 'bg-teal-500/30 border-teal-400 text-teal-200 shadow-sm'
+                          : 'bg-indigo-500/30 border-indigo-400 text-indigo-200 shadow-sm'
+                        : isTeamStaffUser
+                        ? 'bg-teal-950/60 border-teal-800/80 text-teal-300 hover:bg-teal-900'
                         : 'bg-indigo-950/60 border-indigo-800/80 text-indigo-300 hover:bg-indigo-900'
                     }`}
-                    title="Open Studio Control Center & Reports"
-                    aria-label="Open Studio Control Center & Reports"
+                    title={isFullAdmin ? 'Open Studio Control Center & Reports' : 'Open Team Studio Workspace'}
+                    aria-label={isFullAdmin ? 'Open Studio Control Center & Reports' : 'Open Team Studio Workspace'}
                   >
                     <ShieldCheck className="w-3.5 h-3.5 group-hover:scale-120 transition-transform duration-200" />
-                    <span>Studio</span>
+                    <span>{isFullAdmin ? 'Studio' : 'Team Studio'}</span>
                   </button>
                 )}
               </div>
@@ -1815,7 +1846,7 @@ export default function App() {
             {/* Clean Grid on all mobile, tablet, and desktop devices: 4 columns on phones (2 rows), 8 columns on rotated landscape phones, tablet & desktop (1 clean row) */}
             <div
               className={`grid gap-1 sm:gap-1.5 landscape:gap-1 w-full ${
-                isAdmin && (!currentUser || currentUser.role === 'admin')
+                canAccessStudio
                   ? 'grid-cols-4 sm:grid-cols-4 md:grid-cols-9 landscape:grid-cols-9'
                   : 'grid-cols-4 sm:grid-cols-4 md:grid-cols-8 landscape:grid-cols-8'
               }`}
@@ -1961,21 +1992,29 @@ export default function App() {
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0 hidden sm:inline-block" />
               </a>
 
-              {/* 9. Studio Console (Admin Only) */}
-              {isAdmin && (!currentUser || currentUser.role === 'admin') && (
+              {/* 9. Studio Console (Admin & Scoped Team Staff) */}
+              {canAccessStudio && (
                 <a
                   href={getCanonicalTabPath('admin')}
                   onClick={(e) => handleRouteLinkClick(e, 'admin')}
                   aria-current={!isUnknownRoute && activeTab === 'admin' ? 'page' : undefined}
                   className={`group min-h-[48px] sm:min-h-[40px] py-1.5 sm:py-2 px-1 sm:px-1.5 rounded-xl text-[10px] sm:text-[11px] md:text-xs font-semibold transition-all flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 active:scale-95 text-center cursor-pointer border col-span-4 sm:col-span-4 md:col-span-1 landscape:col-span-1 whitespace-nowrap ${
                     !isUnknownRoute && activeTab === 'admin'
-                      ? 'bg-cosmic-lavender/30 text-white border-cosmic-lavender/70 shadow-sm shadow-cosmic-lavender/20'
+                      ? isTeamStaffUser
+                        ? 'bg-teal-500/30 text-white border-teal-400/70 shadow-sm shadow-teal-500/20'
+                        : 'bg-cosmic-lavender/30 text-white border-cosmic-lavender/70 shadow-sm shadow-cosmic-lavender/20'
+                      : isTeamStaffUser
+                      ? 'bg-teal-950/40 text-teal-300 border-teal-400/30 hover:bg-teal-900/50 hover:text-white'
                       : 'bg-indigo-950/40 text-cosmic-lavender border-cosmic-lavender/30 hover:bg-indigo-900/50 hover:text-white'
                   }`}
-                  title="Sanctuary Studio Console & Editorial CMS"
+                  title={isFullAdmin ? 'Sanctuary Studio Console & Editorial CMS' : 'Team Studio & Staging Workspace'}
                 >
-                  <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cosmic-lavender group-hover:scale-125 group-hover:rotate-12 transition-transform duration-200 shrink-0" />
-                  <span className="truncate">Studio</span>
+                  <ShieldCheck
+                    className={`w-3.5 h-3.5 sm:w-4 sm:h-4 group-hover:scale-125 group-hover:rotate-12 transition-transform duration-200 shrink-0 ${
+                      isTeamStaffUser ? 'text-teal-300' : 'text-cosmic-lavender'
+                    }`}
+                  />
+                  <span className="truncate">{isFullAdmin ? 'Studio' : 'Team Studio'}</span>
                 </a>
               )}
             </div>
@@ -2967,8 +3006,12 @@ export default function App() {
         {activeTab === 'gear' && (
           <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-amber-400 border-t-transparent rounded-full animate-spin" /></div>}>
             <SpiritualShopSection
-              isAdmin={isAdmin && (!currentUser || currentUser.role === 'admin')}
+              isAdmin={isFullAdmin}
+              isFullAdmin={isFullAdmin}
+              canManageShop={canManageShop}
+              currentUser={currentUser}
               highlightProductId={shopHighlightProductId}
+              onOpenStagingQueue={() => openStudioTab('fetcher')}
             />
           </React.Suspense>
         )}
@@ -2978,9 +3021,13 @@ export default function App() {
           <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" /></div>}>
             <BlogSection
               onSelectPreset={(preset) => handleApplyPreset(preset, false)}
-              isAdmin={isAdmin && (!currentUser || currentUser.role === 'admin')}
+              isAdmin={isFullAdmin}
+              isFullAdmin={isFullAdmin}
+              canManageBlog={canManageBlog}
+              currentUser={currentUser}
               onOpenAdminLogin={() => setIsAdminLoginModalOpen(true)}
-              onNavigateToAdminEditorial={() => setActiveTab('admin')}
+              onNavigateToAdminEditorial={() => openStudioTab('editorial')}
+              onOpenStagingQueue={() => openStudioTab('fetcher')}
             />
           </React.Suspense>
         )}
@@ -2988,7 +3035,7 @@ export default function App() {
         {/* VIEW 6: COMMUNITY HUB (GRATITUDE & TESTIMONIAL STORIES) */}
         {activeTab === 'community' && (
           <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-rose-400 border-t-transparent rounded-full animate-spin" /></div>}>
-            <CommunityHub isAdmin={isAdmin && (!currentUser || currentUser.role === 'admin')} />
+            <CommunityHub isAdmin={isFullAdmin} />
           </React.Suspense>
         )}
 
@@ -2999,11 +3046,12 @@ export default function App() {
           </React.Suspense>
         )}
 
-        {/* VIEW 8: ADMIN CONTROL PANEL & REPORTS */}
+        {/* VIEW 8: ADMIN CONTROL PANEL & SCOPED TEAM STUDIO */}
         {activeTab === 'admin' && (
           <React.Suspense fallback={<div className="min-h-[82dvh] flex items-center justify-center p-12 text-slate-500" aria-busy="true"><div className="w-6 h-6 border-2 border-indigo-400 border-t-transparent rounded-full animate-spin" /></div>}>
             <AdminDashboard
               currentUser={currentUser}
+              initialTab={studioInitialTab}
               onOpenFullscreenPreview={() => setShowAdminPreview(true)}
               onOpenExportAudio={() => setIsExportModalOpen(true)}
               onRefreshUser={async () => {
@@ -3576,15 +3624,15 @@ export default function App() {
                     <span>Cookie Settings</span>
                   </button>
                 </li>
-                {isAdmin && (!currentUser || currentUser.role === 'admin') && (
+                {canAccessStudio && (
                   <li>
                     <a
                       href={getCanonicalTabPath('admin')}
                       onClick={(e) => handleRouteLinkClick(e, 'admin')}
                       className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-sky-400 hover:text-sky-300 font-semibold transition-colors duration-150 cursor-pointer flex items-center"
-                      title="Studio Control Center & Editorial CMS"
+                      title={isFullAdmin ? 'Studio Control Center & Editorial CMS' : 'Team Studio & Staging Workspace'}
                     >
-                      Studio CMS
+                      {isFullAdmin ? 'Studio CMS' : 'Team Studio'}
                     </a>
                   </li>
                 )}

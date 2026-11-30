@@ -1,37 +1,94 @@
 /**
  * Aura 432Hz Sanctuary — Staged Content & Drafts Storage Service
- * Manages the unified Staging Draft Queue for both Curated Shop Products and
- * Science & Research Blog Articles fetched from external links and human writers.
+ * Manages the unified Staging Draft Queue & Admin Approval Workflow for both
+ * Curated Shop Affiliate Products and Science & Research Blog Articles.
+ * Uses dynamic Firebase imports so public/cold-loaded chunks never pull in vendor-firebase.
  */
 
 import { FetchedProductData, FetchedArticleData } from '../server/metadataFetcher';
 import { affiliateStorage, AffiliateProduct } from './affiliateStorage';
 import { editorialStorage, EditorialArticle, ArticleCategory } from './editorialStorage';
-import { db } from './firebase';
-import { collection, doc, setDoc, deleteDoc, getDocs } from 'firebase/firestore';
+import { getAdminAuthHeaders } from './adminAuth';
+
+export type StagedDraftStatus = 'pending_review' | 'approved' | 'rejected' | 'discarded';
+
+export interface DraftEmailNotificationInfo {
+  status: 'sent' | 'queued' | 'failed';
+  sentAt: string;
+  provider?: string;
+  error?: string;
+}
 
 export interface StagedContentDraft {
   id: string;
   destination: 'shop' | 'blog';
+  actionType?: 'create' | 'update';
   sourceUrl: string;
   fetchedAt: string;
-  status: 'pending_review' | 'approved' | 'discarded';
+  status: StagedDraftStatus;
   approvedAt?: string;
   targetId?: string;
   editorialNotes?: string;
-  
+  submittedByUid?: string;
+  submittedByEmail?: string;
+  submittedByName?: string;
+  reviewNotes?: string;
+  reviewedAt?: string;
+  reviewedByEmail?: string;
+  emailNotification?: DraftEmailNotificationInfo;
+
   // Specific payload depending on destination
   productData?: FetchedProductData;
   articleData?: FetchedArticleData;
 }
 
+export interface ApprovalNotificationRecord {
+  id: string;
+  draftId: string;
+  destination: 'shop' | 'blog';
+  actionType: 'create' | 'update';
+  title: string;
+  sourceUrl: string;
+  submittedByUid: string;
+  submittedByEmail: string;
+  submittedByName: string;
+  deliveryStatus: 'sent' | 'queued' | 'failed';
+  provider: string;
+  createdAt: string;
+  read?: boolean;
+}
+
+export interface DraftSubmitterInfo {
+  uid?: string;
+  email?: string;
+  displayName?: string;
+}
+
 const STAGING_STORAGE_KEY = 'aura_staged_content_drafts_v1';
+const APPROVAL_NOTIFICATIONS_KEY = 'aura_admin_approval_notifications_v1';
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
 
 // Seed initial staged drafts showcasing both Shop and Blog for testing
 const INITIAL_STAGED_DRAFTS: StagedContentDraft[] = [
   {
     id: 'stage_study_pubmed_432',
     destination: 'blog',
+    actionType: 'create',
     sourceUrl: 'https://pubmed.ncbi.nlm.nih.gov/31221443/music-tuned-to-432-hz-versus-440-hz-pilot-study',
     fetchedAt: new Date(Date.now() - 3600000 * 4).toISOString(),
     status: 'pending_review',
@@ -88,6 +145,7 @@ const INITIAL_STAGED_DRAFTS: StagedContentDraft[] = [
   {
     id: 'stage_product_koshi_aria',
     destination: 'shop',
+    actionType: 'create',
     sourceUrl: 'https://www.thomann.de/intl/koshi_chime_aria_432hz.htm',
     fetchedAt: new Date(Date.now() - 3600000 * 2).toISOString(),
     status: 'pending_review',
@@ -135,7 +193,6 @@ class StagingStorageService {
 
   constructor() {
     this.drafts = this.loadFromLocalStorage();
-    this.initFirestoreSync();
   }
 
   private loadFromLocalStorage(): StagedContentDraft[] {
@@ -179,19 +236,27 @@ class StagingStorageService {
     });
   }
 
-  private async initFirestoreSync(): Promise<void> {
-    if (this.hasInitializedFirestore) return;
-    this.hasInitializedFirestore = true;
+  public async syncFromFirestore(options?: { submittedByUid?: string; isFullAdmin?: boolean }): Promise<StagedContentDraft[]> {
     try {
-      const colRef = collection(db, 'staged_content_drafts');
-      const snap = await getDocs(colRef);
+      const [{ db }, firestore] = await Promise.all([
+        import('./firebase'),
+        import('firebase/firestore'),
+      ]);
+      const colRef = firestore.collection(db, 'staged_content_drafts');
+      let snap;
+      if (!options?.isFullAdmin && options?.submittedByUid) {
+        const q = firestore.query(colRef, firestore.where('submittedByUid', '==', options.submittedByUid));
+        snap = await firestore.getDocs(q);
+      } else {
+        snap = await firestore.getDocs(colRef);
+      }
+      this.hasInitializedFirestore = true;
       if (!snap.empty) {
         const firestoreDrafts: StagedContentDraft[] = [];
         snap.forEach((docSnap) => {
           firestoreDrafts.push(docSnap.data() as StagedContentDraft);
         });
         if (firestoreDrafts.length > 0) {
-          // Merge with local drafts prioritizing newest
           const map = new Map<string, StagedContentDraft>();
           this.drafts.forEach((d) => map.set(d.id, d));
           firestoreDrafts.forEach((d) => map.set(d.id, d));
@@ -203,6 +268,37 @@ class StagingStorageService {
       }
     } catch (err) {
       console.debug('[StagingStorage] Firestore read notice (using local sync):', err);
+    }
+    return [...this.drafts];
+  }
+
+  private async persistDraftToFirestore(draft: StagedContentDraft, merge: boolean = false): Promise<void> {
+    try {
+      const [{ db }, { doc, setDoc }] = await Promise.all([
+        import('./firebase'),
+        import('firebase/firestore'),
+      ]);
+      const docRef = doc(db, 'staged_content_drafts', draft.id);
+      const clean = stripUndefinedDeep(draft);
+      if (merge) {
+        await setDoc(docRef, clean, { merge: true });
+      } else {
+        await setDoc(docRef, clean);
+      }
+    } catch (err) {
+      console.debug('[StagingStorage] Firestore write notice:', err);
+    }
+  }
+
+  private async deleteDraftFromFirestore(id: string): Promise<void> {
+    try {
+      const [{ db }, { doc, deleteDoc }] = await Promise.all([
+        import('./firebase'),
+        import('firebase/firestore'),
+      ]);
+      await deleteDoc(doc(db, 'staged_content_drafts', id));
+    } catch (err) {
+      console.debug('[StagingStorage] Firestore delete notice:', err);
     }
   }
 
@@ -219,6 +315,7 @@ class StagingStorageService {
   ): StagedContentDraft {
     const id = `draft_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const newDraft: StagedContentDraft = {
+      actionType: 'create',
       ...data,
       id,
       fetchedAt: new Date().toISOString(),
@@ -227,18 +324,210 @@ class StagingStorageService {
 
     this.drafts = [newDraft, ...this.drafts];
     this.saveToLocalStorage();
-
-    // Persist to Firestore asynchronously
-    try {
-      const docRef = doc(db, 'staged_content_drafts', id);
-      setDoc(docRef, newDraft).catch((err) =>
-        console.debug('[StagingStorage] Firestore sync notice:', err)
-      );
-    } catch (e) {
-      // safe fallback
-    }
+    void this.persistDraftToFirestore(newDraft, false);
 
     return newDraft;
+  }
+
+  /**
+   * Submit a new or edited Shop product / Science article into the Staging Approval Queue
+   * and notify the Sanctuary Administrator via email + persistent Firestore notification record.
+   */
+  public async submitForAdminApproval(
+    data: Omit<StagedContentDraft, 'id' | 'fetchedAt' | 'status'>,
+    submitter?: DraftSubmitterInfo | null
+  ): Promise<{ draft: StagedContentDraft; emailSent: boolean; provider: string }> {
+    const draft = this.addStagedDraft({
+      ...data,
+      actionType: data.actionType || (data.targetId ? 'update' : 'create'),
+      submittedByUid: data.submittedByUid || submitter?.uid || 'team_staff',
+      submittedByEmail: data.submittedByEmail || submitter?.email || 'team@aura432hz.com',
+      submittedByName: data.submittedByName || submitter?.displayName || submitter?.email?.split('@')[0] || 'Team Editor',
+    });
+
+    const notifyResult = await this.notifyAdminOfPendingDraft(draft);
+    const updatedDraft =
+      this.updateStagedDraft(draft.id, {
+        emailNotification: {
+          status: notifyResult.emailSent ? 'sent' : notifyResult.queued ? 'queued' : 'failed',
+          sentAt: new Date().toISOString(),
+          provider: notifyResult.provider,
+          error: notifyResult.error,
+        },
+      }) || draft;
+
+    return {
+      draft: updatedDraft,
+      emailSent: notifyResult.emailSent,
+      provider: notifyResult.provider,
+    };
+  }
+
+  /**
+   * Resubmit a rejected or revised draft back into Pending Review with a fresh Admin notification.
+   */
+  public async resubmitDraftForApproval(
+    id: string,
+    updates: Partial<StagedContentDraft>
+  ): Promise<{ draft: StagedContentDraft | null; emailSent: boolean; provider: string }> {
+    const updated = this.updateStagedDraft(id, {
+      ...updates,
+      status: 'pending_review',
+      fetchedAt: new Date().toISOString(),
+      reviewNotes: undefined,
+    });
+    if (!updated) {
+      return { draft: null, emailSent: false, provider: 'none' };
+    }
+    const notifyResult = await this.notifyAdminOfPendingDraft(updated);
+    const finalDraft =
+      this.updateStagedDraft(id, {
+        emailNotification: {
+          status: notifyResult.emailSent ? 'sent' : notifyResult.queued ? 'queued' : 'failed',
+          sentAt: new Date().toISOString(),
+          provider: notifyResult.provider,
+          error: notifyResult.error,
+        },
+      }) || updated;
+    return {
+      draft: finalDraft,
+      emailSent: notifyResult.emailSent,
+      provider: notifyResult.provider,
+    };
+  }
+
+  private async notifyAdminOfPendingDraft(draft: StagedContentDraft): Promise<{
+    emailSent: boolean;
+    queued: boolean;
+    provider: string;
+    error?: string;
+  }> {
+    const title =
+      draft.destination === 'shop'
+        ? draft.productData?.title || 'Untitled Affiliate Product'
+        : draft.articleData?.title || 'Untitled Science Article';
+
+    const payload = {
+      draftId: draft.id,
+      destination: draft.destination,
+      actionType: draft.actionType || 'create',
+      title,
+      sourceUrl: draft.sourceUrl || '',
+      editorialNotes: draft.editorialNotes || '',
+      submittedByUid: draft.submittedByUid || 'team_staff',
+      submittedByEmail: draft.submittedByEmail || 'team@aura432hz.com',
+      submittedByName: draft.submittedByName || 'Team Editor',
+    };
+
+    let emailSent = false;
+    let queued = true;
+    let provider = 'firestore_inbox';
+    let errorMsg: string | undefined;
+
+    try {
+      let headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...getAdminAuthHeaders(),
+      };
+      try {
+        const { getStaffOrAdminAuthHeaders } = await import('./firebase');
+        const resolved = await getStaffOrAdminAuthHeaders();
+        headers = { 'Content-Type': 'application/json', ...resolved };
+      } catch {}
+
+      const res = await fetch('/api/admin/notify-approval', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const data: any = await res.json();
+        emailSent = Boolean(data?.emailSent);
+        queued = Boolean(data?.queued ?? true);
+        provider = typeof data?.provider === 'string' ? data.provider : emailSent ? 'resend' : 'firestore_inbox';
+      } else {
+        const errData: any = await res.json().catch(() => null);
+        errorMsg = errData?.error || `HTTP ${res.status}`;
+      }
+    } catch (err: any) {
+      errorMsg = err?.message || 'Network notice';
+    }
+
+    const notifRecord: ApprovalNotificationRecord = {
+      id: `notif_${draft.id}_${Date.now()}`,
+      draftId: draft.id,
+      destination: draft.destination,
+      actionType: draft.actionType || 'create',
+      title: title.slice(0, 200),
+      sourceUrl: (draft.sourceUrl || '').slice(0, 1024),
+      submittedByUid: payload.submittedByUid.slice(0, 128),
+      submittedByEmail: payload.submittedByEmail.slice(0, 254),
+      submittedByName: payload.submittedByName.slice(0, 120),
+      deliveryStatus: emailSent ? 'sent' : queued ? 'queued' : 'failed',
+      provider: provider.slice(0, 64),
+      createdAt: new Date().toISOString(),
+      read: false,
+    };
+
+    // Persist notification record in localStorage + Firestore audit log
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const existing: ApprovalNotificationRecord[] = JSON.parse(
+          localStorage.getItem(APPROVAL_NOTIFICATIONS_KEY) || '[]'
+        );
+        existing.unshift(notifRecord);
+        localStorage.setItem(APPROVAL_NOTIFICATIONS_KEY, JSON.stringify(existing.slice(0, 100)));
+      }
+    } catch {}
+
+    try {
+      const [{ db }, { doc, setDoc }] = await Promise.all([
+        import('./firebase'),
+        import('firebase/firestore'),
+      ]);
+      await setDoc(doc(db, 'admin_approval_notifications', notifRecord.id), notifRecord);
+    } catch (err) {
+      console.debug('[StagingStorage] Approval notification Firestore write notice:', err);
+    }
+
+    return { emailSent, queued, provider, error: errorMsg };
+  }
+
+  public async fetchApprovalNotifications(): Promise<ApprovalNotificationRecord[]> {
+    const merged = new Map<string, ApprovalNotificationRecord>();
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const local: ApprovalNotificationRecord[] = JSON.parse(
+          localStorage.getItem(APPROVAL_NOTIFICATIONS_KEY) || '[]'
+        );
+        local.forEach((n) => merged.set(n.id, n));
+      }
+    } catch {}
+
+    try {
+      const [{ db }, { collection, getDocs, query, orderBy, limit }] = await Promise.all([
+        import('./firebase'),
+        import('firebase/firestore'),
+      ]);
+      const colRef = collection(db, 'admin_approval_notifications');
+      let snap;
+      try {
+        snap = await getDocs(query(colRef, orderBy('createdAt', 'desc'), limit(50)));
+      } catch {
+        snap = await getDocs(query(colRef, limit(50)));
+      }
+      snap.forEach((d) => {
+        const rec = d.data() as ApprovalNotificationRecord;
+        merged.set(d.id, { ...rec, id: d.id });
+      });
+    } catch (err) {
+      console.debug('[StagingStorage] Approval notifications fetch notice:', err);
+    }
+
+    return Array.from(merged.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
   }
 
   public updateStagedDraft(id: string, updates: Partial<StagedContentDraft>): StagedContentDraft | null {
@@ -251,13 +540,18 @@ class StagingStorageService {
     };
     this.drafts[index] = updated;
     this.saveToLocalStorage();
-
-    try {
-      const docRef = doc(db, 'staged_content_drafts', id);
-      setDoc(docRef, updated, { merge: true }).catch(() => {});
-    } catch (e) {}
+    void this.persistDraftToFirestore(updated, true);
 
     return updated;
+  }
+
+  public rejectDraft(id: string, reviewNotes: string, reviewerEmail?: string): StagedContentDraft | null {
+    return this.updateStagedDraft(id, {
+      status: 'rejected',
+      reviewNotes: reviewNotes.trim() || 'Revision requested by Administrator.',
+      reviewedAt: new Date().toISOString(),
+      reviewedByEmail: reviewerEmail || 'admin',
+    });
   }
 
   public discardDraft(id: string): boolean {
@@ -266,19 +560,18 @@ class StagingStorageService {
 
     this.drafts = this.drafts.filter((d) => d.id !== id);
     this.saveToLocalStorage();
-
-    try {
-      const docRef = doc(db, 'staged_content_drafts', id);
-      deleteDoc(docRef).catch(() => {});
-    } catch (e) {}
+    void this.deleteDraftFromFirestore(id);
 
     return true;
   }
 
   /**
-   * 1-Click Approve and Publish Staged Draft to live sanctuary catalogue
+   * 1-Click Approve and Publish Staged Draft to live sanctuary catalogue (supports both new creates and in-place edits).
    */
-  public approveAndPublishDraft(id: string): {
+  public approveAndPublishDraft(
+    id: string,
+    reviewerEmail?: string
+  ): {
     success: boolean;
     targetId: string;
     destination: 'shop' | 'blog';
@@ -297,12 +590,22 @@ class StagingStorageService {
         return { success: false, targetId: '', destination: 'shop', error: 'Missing product payload' };
       }
 
-      const newProductId = `prod_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-      const priceClean = p.price || '$49.00';
-      const numericEst = parseFloat(priceClean.replace(/[^0-9.]/g, '')) || 49;
+      const existingProd =
+        draft.actionType === 'update' && draft.targetId
+          ? affiliateStorage.getProducts().find((item) => item.id === draft.targetId)
+          : undefined;
 
-      const harmonicTuning = p.harmonicSupported || '432Hz Concert Pitch (Natural Harmonic)';
-      const cat = (p.category || 'sound_healing') as any;
+      const resolvedProductId =
+        existingProd?.id ||
+        (draft.actionType === 'update' && draft.targetId
+          ? draft.targetId
+          : `prod_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
+
+      const priceClean = p.price || existingProd?.price || '$49.00';
+      const numericEst = parseFloat(priceClean.replace(/[^0-9.]/g, '')) || existingProd?.priceEstimate || 49;
+
+      const harmonicTuning = p.harmonicSupported || existingProd?.harmonicSupported || '432Hz Concert Pitch (Natural Harmonic)';
+      const cat = (p.category || existingProd?.category || 'sound_healing') as any;
 
       const resolveIconType = (c: string): any => {
         if (c === 'apparel_fabrics') return 'shirt';
@@ -316,59 +619,75 @@ class StagingStorageService {
       };
 
       const newAffiliateProduct: AffiliateProduct = {
-        id: newProductId,
-        name: p.title || 'Curated 432Hz Sound Healing Tool',
-        brand: p.partner || 'Sanctuary Curated',
+        ...(existingProd || ({} as AffiliateProduct)),
+        id: resolvedProductId,
+        name: p.title || existingProd?.name || 'Curated 432Hz Sound Healing Tool',
+        brand: p.partner || existingProd?.brand || 'Sanctuary Curated',
         category: cat,
         price: priceClean,
         priceEstimate: numericEst,
-        rating: p.rating || 4.9,
-        reviewCount: p.reviewsCount || 100,
-        badge: p.badge || `★ ${harmonicTuning}`,
-        commissionBadge: 'Verified Affiliate Contribution',
-        affiliatePartner: p.partner || 'Amazon Associates',
-        affiliateUrl: p.url,
-        spiritualVibe: p.tagline || harmonicTuning,
-        description: p.description || 'Tested for serene meditative contemplation and physical resonance.',
-        shortDescription: p.shortDescription || p.description?.slice(0, 140),
-        longDescription: p.longDescription || `${p.description}\n\nSanctuary Acoustic Testing: Verified for ${harmonicTuning}.`,
+        rating: p.rating || existingProd?.rating || 4.9,
+        reviewCount: p.reviewsCount || existingProd?.reviewCount || 100,
+        badge: p.badge || existingProd?.badge || `★ ${harmonicTuning}`,
+        commissionBadge: existingProd?.commissionBadge || 'Verified Affiliate Contribution',
+        affiliatePartner: p.partner || existingProd?.affiliatePartner || 'Amazon Associates',
+        affiliateUrl: p.url || existingProd?.affiliateUrl || '',
+        spiritualVibe: p.tagline || existingProd?.spiritualVibe || harmonicTuning,
+        description: p.description || existingProd?.description || 'Tested for serene meditative contemplation and physical resonance.',
+        shortDescription: p.shortDescription || p.description?.slice(0, 140) || existingProd?.shortDescription,
+        longDescription:
+          p.longDescription ||
+          existingProd?.longDescription ||
+          `${p.description}\n\nSanctuary Acoustic Testing: Verified for ${harmonicTuning}.`,
         harmonicSupported: harmonicTuning,
         whyForSanctuary:
           p.longDescription ||
+          existingProd?.whyForSanctuary ||
           `Selected for acoustic compatibility with ${harmonicTuning} and mindful sanctuary relaxation.`,
-        specifications: [
+        specifications: existingProd?.specifications || [
           { label: 'Harmonic Tuning', value: harmonicTuning },
-          { label: 'Sanctuary Category', value: cat.replace(/_/g, ' ').toUpperCase() },
+          { label: 'Sanctuary Category', value: String(cat).replace(/_/g, ' ').toUpperCase() },
           { label: 'Affiliate Partner', value: p.partner || 'Direct Marketplace' },
           { label: 'Curator Status', value: 'Sanctuary Laboratory Audio Verified' },
         ],
-        pros: p.pros && p.pros.length > 0 ? p.pros : [
-          `Tested for natural ${harmonicTuning} resonance`,
-          'Ethically sourced craftsmanship',
-          'Transparent affiliate contribution to sanctuary server upkeep',
-        ],
-        gradient: 'from-sky-950/80 via-slate-900 to-indigo-950/70',
-        iconType: resolveIconType(cat),
-        soundDemoType: cat === 'audio_headphones' || cat === 'audio_speakers_dacs' ? 'stage' : 'bowl',
-        imageUrl: p.image || p.photos?.[0] || 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
-        photos: p.photos && p.photos.length > 0 ? p.photos : [
-          p.image || 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
-        ],
-        clicksCount: 0,
-        dateAdded: now,
+        pros:
+          p.pros && p.pros.length > 0
+            ? p.pros
+            : existingProd?.pros || [
+                `Tested for natural ${harmonicTuning} resonance`,
+                'Ethically sourced craftsmanship',
+                'Transparent affiliate contribution to sanctuary server upkeep',
+              ],
+        gradient: existingProd?.gradient || 'from-sky-950/80 via-slate-900 to-indigo-950/70',
+        iconType: existingProd?.iconType || resolveIconType(cat),
+        soundDemoType: existingProd?.soundDemoType || (cat === 'audio_headphones' || cat === 'audio_speakers_dacs' ? 'stage' : 'bowl'),
+        imageUrl:
+          p.image ||
+          p.photos?.[0] ||
+          existingProd?.imageUrl ||
+          'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
+        photos:
+          p.photos && p.photos.length > 0
+            ? p.photos
+            : existingProd?.photos || [
+                p.image || 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
+              ],
+        clicksCount: existingProd?.clicksCount ?? 0,
+        dateAdded: existingProd?.dateAdded || now,
         status: 'active',
       };
 
       affiliateStorage.saveProduct(newAffiliateProduct);
 
-      // Update draft status
       this.updateStagedDraft(id, {
         status: 'approved',
         approvedAt: now,
-        targetId: newProductId,
+        reviewedAt: now,
+        reviewedByEmail: reviewerEmail || 'admin',
+        targetId: resolvedProductId,
       });
 
-      return { success: true, targetId: newProductId, destination: 'shop' };
+      return { success: true, targetId: resolvedProductId, destination: 'shop' };
     } else {
       // BLOG ARTICLE APPROVAL
       const a = draft.articleData;
@@ -376,7 +695,17 @@ class StagingStorageService {
         return { success: false, targetId: '', destination: 'blog', error: 'Missing article payload' };
       }
 
-      const newArticleId = `art_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      const existingArt =
+        draft.actionType === 'update' && draft.targetId
+          ? editorialStorage.getArticles().find((item) => item.id === draft.targetId)
+          : undefined;
+
+      const resolvedArticleId =
+        existingArt?.id ||
+        (draft.actionType === 'update' && draft.targetId
+          ? draft.targetId
+          : `art_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
+
       const today = new Date().toLocaleDateString('en-US', {
         month: 'long',
         day: 'numeric',
@@ -384,51 +713,56 @@ class StagingStorageService {
       });
 
       const newEditorialArticle: EditorialArticle = {
-        id: newArticleId,
-        title: a.title,
-        subtitle: a.subtitle || 'Scholarly synthesis of human acoustic and psychoacoustic research.',
-        category: (a.category as ArticleCategory) || 'science',
+        ...(existingArt || ({} as EditorialArticle)),
+        id: resolvedArticleId,
+        title: a.title || existingArt?.title || 'Untitled Research Article',
+        subtitle: a.subtitle || existingArt?.subtitle || 'Scholarly synthesis of human acoustic and psychoacoustic research.',
+        category: (a.category as ArticleCategory) || existingArt?.category || 'science',
         status: 'published',
-        publishedDate: a.publishedDate || today,
+        publishedDate: existingArt?.publishedDate || a.publishedDate || today,
         lastUpdated: today,
-        readTimeMinutes: a.readTimeMinutes || 6,
+        readTimeMinutes: a.readTimeMinutes || existingArt?.readTimeMinutes || 6,
         author: {
-          name: a.author?.name || 'Authorized Contributing Scholar',
-          role: a.author?.role || 'Human Research Contributor',
-          credentials: a.author?.credentials || 'Peer-Reviewed Acoustic Literature Contributor',
-          affiliations: a.author?.affiliations || 'Independent Acoustic Research Foundation',
-          bio: a.author?.bio || 'Author specializing in sound frequency dynamics, physiological entrainment, and psychoacoustics.',
-          avatar: a.author?.avatar || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&auto=format&fit=crop&q=80',
+          name: a.author?.name || existingArt?.author?.name || 'Authorized Contributing Scholar',
+          role: a.author?.role || existingArt?.author?.role || 'Human Research Contributor',
+          credentials: a.author?.credentials || existingArt?.author?.credentials || 'Peer-Reviewed Acoustic Literature Contributor',
+          affiliations: a.author?.affiliations || existingArt?.author?.affiliations || 'Independent Acoustic Research Foundation',
+          bio: a.author?.bio || existingArt?.author?.bio || 'Author specializing in sound frequency dynamics, physiological entrainment, and psychoacoustics.',
+          avatar: a.author?.avatar || existingArt?.author?.avatar || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&auto=format&fit=crop&q=80',
         },
         reviewer: {
           name: 'Aura 432Hz Editorial Desk',
           role: 'Integrity Fact-Checker & Sound Archivist',
           reviewDate: today,
         },
-        recommendedPresetId: 'zen_sanctuary',
-        summary: a.summary,
+        recommendedPresetId: existingArt?.recommendedPresetId || 'zen_sanctuary',
+        summary: a.summary || existingArt?.summary || '',
         sourceCitation: {
-          workTitle: a.sourceCitation?.workTitle || a.title,
-          publication: a.sourceCitation?.publication || 'Scholarly Publication Archive',
-          yearOrDate: a.sourceCitation?.yearOrDate || today,
-          doiOrArchive: a.sourceCitation?.doiOrArchive || a.url,
+          workTitle: a.sourceCitation?.workTitle || existingArt?.sourceCitation?.workTitle || a.title,
+          publication: a.sourceCitation?.publication || existingArt?.sourceCitation?.publication || 'Scholarly Publication Archive',
+          yearOrDate: a.sourceCitation?.yearOrDate || existingArt?.sourceCitation?.yearOrDate || today,
+          doiOrArchive: a.sourceCitation?.doiOrArchive || existingArt?.sourceCitation?.doiOrArchive || a.url,
           copyrightNotice:
             a.sourceCitation?.copyrightNotice ||
+            existingArt?.sourceCitation?.copyrightNotice ||
             'Published with attribution under open access fair use scholarly curation.',
         },
         keyTakeaways:
           a.keyTakeaways && a.keyTakeaways.length > 0
             ? a.keyTakeaways
-            : [
+            : existingArt?.keyTakeaways || [
                 'Empirically documents human auditory sensitivity to harmonic frequency tuning.',
                 'Highlights autonomic and vagal parasympathetic benefits of low-frequency listening.',
                 'Encourages conscious listening protocols for deep relaxation and restorative sleep.',
               ],
-        tags: a.tags && a.tags.length > 0 ? a.tags : ['Human Author', 'Acoustic Science', '432Hz Research'],
+        tags:
+          a.tags && a.tags.length > 0
+            ? a.tags
+            : existingArt?.tags || ['Human Author', 'Acoustic Science', '432Hz Research'],
         content:
           a.content && a.content.length > 0
             ? a.content
-            : [
+            : existingArt?.content || [
                 {
                   heading: 'Introduction & Core Findings',
                   body: [
@@ -441,14 +775,15 @@ class StagingStorageService {
 
       editorialStorage.saveArticle(newEditorialArticle);
 
-      // Update draft status
       this.updateStagedDraft(id, {
         status: 'approved',
         approvedAt: now,
-        targetId: newArticleId,
+        reviewedAt: now,
+        reviewedByEmail: reviewerEmail || 'admin',
+        targetId: resolvedArticleId,
       });
 
-      return { success: true, targetId: newArticleId, destination: 'blog' };
+      return { success: true, targetId: resolvedArticleId, destination: 'blog' };
     }
   }
 

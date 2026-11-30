@@ -23,11 +23,15 @@ import {
   Image as ImageIcon,
   X,
   Wand2,
+  Mail,
+  Send,
+  RotateCcw,
 } from 'lucide-react';
 import { FetchedProductData, FetchedArticleData } from '../server/metadataFetcher';
 import { stagingStorage, StagedContentDraft } from '../services/stagingStorage';
 import { affiliateStorage } from '../services/affiliateStorage';
 import { getAdminAuthHeaders } from '../services/adminAuth';
+import { MinimalPermissionUser } from '../services/teamPermissions';
 
 export const SANCTUARY_CATEGORIES: {
   value: FetchedProductData['category'];
@@ -106,19 +110,30 @@ interface ContentFetcherSectionProps {
   onNavigateToShop?: () => void;
   onNavigateToBlog?: () => void;
   onEditArticle?: (articleId: string) => void;
+  isFullAdmin?: boolean;
+  canManageShop?: boolean;
+  canManageBlog?: boolean;
+  currentUser?: MinimalPermissionUser | null;
 }
 
 export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
   onNavigateToShop,
   onNavigateToBlog,
+  isFullAdmin = true,
+  canManageShop = true,
+  canManageBlog = true,
+  currentUser,
 }) => {
+  const allowShop = isFullAdmin || canManageShop;
+  const allowBlog = isFullAdmin || canManageBlog;
   // Destination: 'shop' (Curated Shop Affiliate Product) vs 'blog' (Science & Research Blog Human Article)
-  const [destination, setDestination] = useState<'shop' | 'blog'>('shop');
+  const [destination, setDestination] = useState<'shop' | 'blog'>(() => (allowShop ? 'shop' : 'blog'));
   const [activeTab, setActiveTab] = useState<'fetcher' | 'queue'>('fetcher');
 
   // Fetcher Inputs & States
   const [url, setUrl] = useState('');
   const [isFetching, setIsFetching] = useState(false);
+  const [isSubmittingDraft, setIsSubmittingDraft] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
   // Extracted Data Preview
@@ -131,9 +146,15 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
 
   // Staging Queue & Modal Edit State
   const [drafts, setDrafts] = useState<StagedContentDraft[]>(() => stagingStorage.getStagedDrafts());
-  const [queueFilter, setQueueFilter] = useState<'all' | 'shop' | 'blog'>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved'>('all');
+  const [queueFilter, setQueueFilter] = useState<'all' | 'shop' | 'blog'>(() =>
+    allowShop && allowBlog ? 'all' : allowShop ? 'shop' : 'blog'
+  );
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'rejected' | 'approved'>('all');
   const [searchDraftQuery, setSearchDraftQuery] = useState('');
+
+  // Admin revision-request inline state
+  const [rejectingDraftId, setRejectingDraftId] = useState<string | null>(null);
+  const [rejectNotesInput, setRejectNotesInput] = useState('');
 
   // Editing Draft Modal State
   const [editingDraft, setEditingDraft] = useState<StagedContentDraft | null>(null);
@@ -145,18 +166,45 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
+    if (destination === 'shop' && !allowShop && allowBlog) {
+      setDestination('blog');
+    } else if (destination === 'blog' && !allowBlog && allowShop) {
+      setDestination('shop');
+    }
+  }, [allowShop, allowBlog, destination]);
+
+  useEffect(() => {
     const unsub = stagingStorage.subscribe((updated) => {
       setDrafts(updated);
     });
+    void stagingStorage.syncFromFirestore({
+      isFullAdmin,
+      submittedByUid: currentUser?.uid,
+    });
     return unsub;
-  }, []);
+  }, [isFullAdmin, currentUser?.uid]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+    setTimeout(() => setToastMessage(null), 4200);
   };
 
-  const pendingDraftsCount = drafts.filter((d) => d.status === 'pending_review').length;
+  // Scope visible drafts for Team Staff to their permitted destinations & own submissions
+  const scopedDrafts = drafts.filter((d) => {
+    if (d.destination === 'shop' && !allowShop) return false;
+    if (d.destination === 'blog' && !allowBlog) return false;
+    if (!isFullAdmin) {
+      if (d.submittedByUid && currentUser?.uid && d.submittedByUid !== currentUser.uid) {
+        return false;
+      }
+      if (d.submittedByEmail && currentUser?.email && d.submittedByEmail.toLowerCase() !== currentUser.email.toLowerCase()) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const pendingDraftsCount = scopedDrafts.filter((d) => d.status === 'pending_review').length;
 
   // Auto-generate short description from main description
   const handleAutoGenerateShort = (targetProduct: FetchedProductData) => {
@@ -194,13 +242,21 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
     setExtractedArticle(null);
 
     try {
+      let authHeaders: Record<string, string> = getAdminAuthHeaders();
+      if (!authHeaders.Authorization) {
+        try {
+          const { getStaffOrAdminAuthHeaders } = await import('../services/firebase');
+          authHeaders = await getStaffOrAdminAuthHeaders();
+        } catch {}
+      }
+
       if (destination === 'shop') {
         const res = await fetch('/api/fetch-product-metadata', {
           method: 'POST',
           credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
-            ...getAdminAuthHeaders(),
+            ...authHeaders,
           },
           body: JSON.stringify({ url: queryUrl }),
         });
@@ -233,7 +289,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
           credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
-            ...getAdminAuthHeaders(),
+            ...authHeaders,
           },
           body: JSON.stringify({ url: queryUrl }),
         });
@@ -299,9 +355,36 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
     }
   };
 
-  // Stage Draft for Review
-  const handleStageDraft = () => {
+  // Stage Draft for Review (Team Staff always triggers Admin Email Notification)
+  const handleStageDraft = async () => {
     if (destination === 'shop' && extractedProduct) {
+      if (!isFullAdmin) {
+        setIsSubmittingDraft(true);
+        try {
+          const result = await stagingStorage.submitForAdminApproval(
+            {
+              destination: 'shop',
+              actionType: 'create',
+              sourceUrl: extractedProduct.url,
+              productData: extractedProduct,
+              editorialNotes: `Fetched from ${extractedProduct.partner || 'Affiliate Partner'} by Team Shop Editor.`,
+            },
+            currentUser
+          );
+          showToast(
+            result.emailSent
+              ? 'Submitted product draft for Admin approval · Admin notified by email.'
+              : 'Submitted product draft for Admin approval · Logged to Admin approval inbox.'
+          );
+          setExtractedProduct(null);
+          setUrl('');
+          setActiveTab('queue');
+        } finally {
+          setIsSubmittingDraft(false);
+        }
+        return;
+      }
+
       stagingStorage.addStagedDraft({
         destination: 'shop',
         sourceUrl: extractedProduct.url,
@@ -313,6 +396,33 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
       setUrl('');
       setActiveTab('queue');
     } else if (destination === 'blog' && extractedArticle) {
+      if (!isFullAdmin) {
+        setIsSubmittingDraft(true);
+        try {
+          const result = await stagingStorage.submitForAdminApproval(
+            {
+              destination: 'blog',
+              actionType: 'create',
+              sourceUrl: extractedArticle.url,
+              articleData: extractedArticle,
+              editorialNotes: `Human-authored article from ${extractedArticle.sourceCitation?.publication || 'Scholarly Archive'} submitted by Team Blog Editor.`,
+            },
+            currentUser
+          );
+          showToast(
+            result.emailSent
+              ? 'Submitted article draft for Admin approval · Admin notified by email.'
+              : 'Submitted article draft for Admin approval · Logged to Admin approval inbox.'
+          );
+          setExtractedArticle(null);
+          setUrl('');
+          setActiveTab('queue');
+        } finally {
+          setIsSubmittingDraft(false);
+        }
+        return;
+      }
+
       stagingStorage.addStagedDraft({
         destination: 'blog',
         sourceUrl: extractedArticle.url,
@@ -326,15 +436,16 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
     }
   };
 
-  // 1-Click Direct Publish (Bypasses queue)
+  // 1-Click Direct Publish (Admin only — bypasses queue)
   const handleDirectPublish = () => {
+    if (!isFullAdmin) return;
     if (destination === 'shop' && extractedProduct) {
       const draft = stagingStorage.addStagedDraft({
         destination: 'shop',
         sourceUrl: extractedProduct.url,
         productData: extractedProduct,
       });
-      stagingStorage.approveAndPublishDraft(draft.id);
+      stagingStorage.approveAndPublishDraft(draft.id, currentUser?.email);
       showToast('Product approved and published directly to Curated Shop!');
       setExtractedProduct(null);
       setUrl('');
@@ -344,16 +455,17 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
         sourceUrl: extractedArticle.url,
         articleData: extractedArticle,
       });
-      stagingStorage.approveAndPublishDraft(draft.id);
+      stagingStorage.approveAndPublishDraft(draft.id, currentUser?.email);
       showToast('Article approved and published directly to Sanctuary Blog!');
       setExtractedArticle(null);
       setUrl('');
     }
   };
 
-  // Queue 1-Click Approve Action
+  // Queue 1-Click Approve Action (Admin only)
   const handleApproveDraft = (draftId: string) => {
-    const res = stagingStorage.approveAndPublishDraft(draftId);
+    if (!isFullAdmin) return;
+    const res = stagingStorage.approveAndPublishDraft(draftId, currentUser?.email);
     if (res.success) {
       showToast(
         res.destination === 'shop'
@@ -365,6 +477,19 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
     }
   };
 
+  // Queue Request Revision / Reject Action (Admin only)
+  const handleRejectDraft = (draftId: string) => {
+    if (!isFullAdmin) return;
+    stagingStorage.rejectDraft(
+      draftId,
+      rejectNotesInput.trim() || 'Please refine details before live publication.',
+      currentUser?.email
+    );
+    setRejectingDraftId(null);
+    setRejectNotesInput('');
+    showToast('Revision requested · Draft returned to submitter.');
+  };
+
   // Queue Discard Action
   const handleDiscardDraft = (draftId: string) => {
     stagingStorage.discardDraft(draftId);
@@ -372,11 +497,12 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
   };
 
   // Filtered Drafts
-  const filteredDrafts = drafts.filter((d) => {
+  const filteredDrafts = scopedDrafts.filter((d) => {
     const matchesDest = queueFilter === 'all' || d.destination === queueFilter;
     const matchesStatus =
       statusFilter === 'all' ||
       (statusFilter === 'pending' && d.status === 'pending_review') ||
+      (statusFilter === 'rejected' && d.status === 'rejected') ||
       (statusFilter === 'approved' && d.status === 'approved');
     const title =
       d.destination === 'shop'
@@ -390,6 +516,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
       searchDraftQuery.trim() === '' ||
       title.toLowerCase().includes(searchDraftQuery.toLowerCase()) ||
       author.toLowerCase().includes(searchDraftQuery.toLowerCase()) ||
+      (d.submittedByEmail || '').toLowerCase().includes(searchDraftQuery.toLowerCase()) ||
       d.sourceUrl.toLowerCase().includes(searchDraftQuery.toLowerCase());
     return matchesDest && matchesStatus && matchesSearch;
   });
@@ -417,8 +544,9 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
             Content &amp; Link Fetcher
           </h2>
           <p className="text-xs sm:text-sm text-slate-400 mt-1 max-w-2xl">
-            Import affiliate products or free-to-share research articles from verified human authors.
-            Review extracted metadata in the staging draft queue before 1-click publishing to the sanctuary.
+            {isFullAdmin
+              ? 'Import affiliate products or free-to-share research articles from verified human authors. Review extracted metadata and team submissions in the staging draft queue before publishing live.'
+              : 'Fetch affiliate products or scholarly research articles into the Staging Draft Queue. Every submission notifies the Administrator by email and stays in Staging until approved.'}
           </p>
         </div>
 
@@ -477,38 +605,42 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-2 p-1 bg-slate-950 rounded-xl border border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDestination('shop');
-                    setExtractedProduct(null);
-                    setExtractedArticle(null);
-                  }}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                    destination === 'shop'
-                      ? 'bg-gradient-to-r from-emerald-500 to-sky-500 text-slate-950 font-bold shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <ShoppingBag className="w-3.5 h-3.5" />
-                  <span>Curated Shop (Affiliate Gear)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDestination('blog');
-                    setExtractedProduct(null);
-                    setExtractedArticle(null);
-                  }}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                    destination === 'blog'
-                      ? 'bg-gradient-to-r from-indigo-500 to-purple-500 text-white font-bold shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  <span>Science Blog (Human Article)</span>
-                </button>
+                {allowShop && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDestination('shop');
+                      setExtractedProduct(null);
+                      setExtractedArticle(null);
+                    }}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                      destination === 'shop'
+                        ? 'bg-gradient-to-r from-emerald-500 to-sky-500 text-slate-950 font-bold shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <ShoppingBag className="w-3.5 h-3.5" />
+                    <span>Curated Shop (Affiliate Gear)</span>
+                  </button>
+                )}
+                {allowBlog && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDestination('blog');
+                      setExtractedProduct(null);
+                      setExtractedArticle(null);
+                    }}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                      destination === 'blog'
+                        ? 'bg-gradient-to-r from-indigo-500 to-purple-500 text-white font-bold shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>Science Blog (Human Article)</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1123,21 +1255,30 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                   <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center gap-2.5">
                     <button
                       type="button"
+                      disabled={isSubmittingDraft}
                       onClick={handleStageDraft}
-                      className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-md cursor-pointer transition-all"
+                      className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 disabled:opacity-50 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-md cursor-pointer transition-all whitespace-nowrap"
                     >
-                      <Layers className="w-4 h-4" />
-                      <span>Stage Draft for Admin Review</span>
+                      {isFullAdmin ? <Layers className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                      <span>
+                        {isSubmittingDraft
+                          ? 'Submitting...'
+                          : isFullAdmin
+                          ? 'Stage Draft for Admin Review'
+                          : 'Submit for Admin Approval'}
+                      </span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={handleDirectPublish}
-                      className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 shadow-sm cursor-pointer transition-all"
-                    >
-                      <Sparkles className="w-4 h-4" />
-                      <span>1-Click Direct Publish to Shop</span>
-                    </button>
+                    {isFullAdmin && (
+                      <button
+                        type="button"
+                        onClick={handleDirectPublish}
+                        className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 shadow-sm cursor-pointer transition-all whitespace-nowrap"
+                      >
+                        <Sparkles className="w-4 h-4" />
+                        <span>1-Click Direct Publish to Shop</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -1247,21 +1388,30 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                 <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
+                    disabled={isSubmittingDraft}
                     onClick={handleStageDraft}
-                    className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-500 hover:from-indigo-400 hover:to-purple-400 text-white font-semibold text-xs flex items-center gap-2 shadow-md cursor-pointer transition-all"
+                    className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-500 hover:from-indigo-400 hover:to-purple-400 disabled:opacity-50 text-white font-semibold text-xs flex items-center gap-2 shadow-md cursor-pointer transition-all whitespace-nowrap"
                   >
-                    <Layers className="w-4 h-4" />
-                    <span>Stage Draft for Admin Review</span>
+                    {isFullAdmin ? <Layers className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                    <span>
+                      {isSubmittingDraft
+                        ? 'Submitting...'
+                        : isFullAdmin
+                        ? 'Stage Draft for Admin Review'
+                        : 'Submit for Admin Approval'}
+                    </span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={handleDirectPublish}
-                    className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs flex items-center gap-2 shadow-sm cursor-pointer transition-all"
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    <span>1-Click Direct Publish to Blog</span>
-                  </button>
+                  {isFullAdmin && (
+                    <button
+                      type="button"
+                      onClick={handleDirectPublish}
+                      className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs flex items-center gap-2 shadow-sm cursor-pointer transition-all whitespace-nowrap"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>1-Click Direct Publish to Blog</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1290,69 +1440,84 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
 
               {/* Destination Filter */}
               <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setQueueFilter('all')}
-                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                    queueFilter === 'all'
-                      ? 'bg-sky-500 text-slate-950 font-bold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  All Types ({drafts.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQueueFilter('shop')}
-                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                    queueFilter === 'shop'
-                      ? 'bg-emerald-500 text-slate-950 font-bold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Shop Products ({drafts.filter((d) => d.destination === 'shop').length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQueueFilter('blog')}
-                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                    queueFilter === 'blog'
-                      ? 'bg-indigo-500 text-white font-bold'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Blog Articles ({drafts.filter((d) => d.destination === 'blog').length})
-                </button>
+                {allowShop && allowBlog && (
+                  <button
+                    type="button"
+                    onClick={() => setQueueFilter('all')}
+                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                      queueFilter === 'all'
+                        ? 'bg-sky-500 text-slate-950 font-bold'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    All Types ({scopedDrafts.length})
+                  </button>
+                )}
+                {allowShop && (
+                  <button
+                    type="button"
+                    onClick={() => setQueueFilter('shop')}
+                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                      queueFilter === 'shop'
+                        ? 'bg-emerald-500 text-slate-950 font-bold'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Shop ({scopedDrafts.filter((d) => d.destination === 'shop').length})
+                  </button>
+                )}
+                {allowBlog && (
+                  <button
+                    type="button"
+                    onClick={() => setQueueFilter('blog')}
+                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                      queueFilter === 'blog'
+                        ? 'bg-indigo-500 text-white font-bold'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Blog ({scopedDrafts.filter((d) => d.destination === 'blog').length})
+                  </button>
+                )}
               </div>
 
               {/* Status Filter */}
-              <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
+              <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs flex-wrap">
                 <button
                   type="button"
                   onClick={() => setStatusFilter('all')}
-                  className={`px-2 py-1 rounded-lg cursor-pointer ${
+                  className={`px-2 py-1 rounded-lg cursor-pointer whitespace-nowrap ${
                     statusFilter === 'all' ? 'text-sky-300 font-bold underline' : 'text-slate-400'
                   }`}
                 >
-                  All Status
+                  All
                 </button>
                 <button
                   type="button"
                   onClick={() => setStatusFilter('pending')}
-                  className={`px-2 py-1 rounded-lg cursor-pointer ${
+                  className={`px-2 py-1 rounded-lg cursor-pointer whitespace-nowrap tabular-nums ${
                     statusFilter === 'pending' ? 'text-amber-300 font-bold underline' : 'text-slate-400'
                   }`}
                 >
-                  Pending ({drafts.filter((d) => d.status === 'pending_review').length})
+                  Pending ({scopedDrafts.filter((d) => d.status === 'pending_review').length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('rejected')}
+                  className={`px-2 py-1 rounded-lg cursor-pointer whitespace-nowrap tabular-nums ${
+                    statusFilter === 'rejected' ? 'text-rose-300 font-bold underline' : 'text-slate-400'
+                  }`}
+                >
+                  Revision ({scopedDrafts.filter((d) => d.status === 'rejected').length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setStatusFilter('approved')}
-                  className={`px-2 py-1 rounded-lg cursor-pointer ${
+                  className={`px-2 py-1 rounded-lg cursor-pointer whitespace-nowrap tabular-nums ${
                     statusFilter === 'approved' ? 'text-emerald-300 font-bold underline' : 'text-slate-400'
                   }`}
                 >
-                  Approved ({drafts.filter((d) => d.status === 'approved').length})
+                  Approved ({scopedDrafts.filter((d) => d.status === 'approved').length})
                 </button>
               </div>
             </div>
@@ -1405,11 +1570,13 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                     className={`bg-slate-900/90 border rounded-2xl p-4 sm:p-5 transition-all shadow-sm ${
                       draft.status === 'approved'
                         ? 'border-emerald-500/30 bg-emerald-950/10'
+                        : draft.status === 'rejected'
+                        ? 'border-rose-500/35 bg-rose-950/10'
                         : 'border-slate-800 hover:border-slate-700'
                     }`}
                   >
-                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800/70 pb-3">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-slate-800/70 pb-3">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
                         <span
                           className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold uppercase ${
                             isShop
@@ -1424,14 +1591,43 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                           className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold uppercase ${
                             draft.status === 'approved'
                               ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                              : draft.status === 'rejected'
+                              ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
                               : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                           }`}
                         >
-                          {draft.status === 'approved' ? '✓ Published Live' : '● Staged Pending'}
+                          {draft.status === 'approved'
+                            ? '✓ Published Live'
+                            : draft.status === 'rejected'
+                            ? 'Revision Requested'
+                            : 'Pending Admin Approval'}
                         </span>
 
-                        <span className="text-[11px] text-slate-500 font-mono hidden sm:inline">
-                          Fetched: {new Date(draft.fetchedAt).toLocaleDateString()}
+                        {draft.actionType === 'update' && (
+                          <span className="text-[10px] font-mono text-sky-300">
+                            · Edit Proposal
+                          </span>
+                        )}
+
+                        {draft.submittedByEmail && (
+                          <span className="text-slate-400">
+                            · Submitted by <strong className="text-slate-200">{draft.submittedByName || draft.submittedByEmail}</strong>
+                          </span>
+                        )}
+
+                        {draft.emailNotification && (
+                          <span className="text-slate-400 inline-flex items-center gap-1">
+                            · <Mail className="w-3 h-3 text-sky-400" />
+                            <span>
+                              {draft.emailNotification.status === 'sent'
+                                ? 'Admin emailed'
+                                : 'In Admin approval inbox'}
+                            </span>
+                          </span>
+                        )}
+
+                        <span className="text-slate-500 font-mono tabular-nums hidden sm:inline">
+                          · {new Date(draft.fetchedAt).toLocaleDateString()}
                         </span>
                       </div>
 
@@ -1483,11 +1679,16 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                             "{draft.editorialNotes}"
                           </p>
                         )}
+                        {draft.reviewNotes && (
+                          <p className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1.5 mt-1">
+                            <strong>Admin Review Note:</strong> {draft.reviewNotes}
+                          </p>
+                        )}
                       </div>
 
                       {/* Draft Action Buttons */}
-                      <div className="flex items-center gap-2 shrink-0 pt-2 md:pt-0 w-full md:w-auto justify-end">
-                        {draft.status === 'pending_review' ? (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0 pt-2 md:pt-0 w-full md:w-auto justify-end">
+                        {draft.status === 'pending_review' || draft.status === 'rejected' ? (
                           <>
                             <button
                               type="button"
@@ -1496,21 +1697,37 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                                 setEditingDraftDescTab('original');
                                 setEditingDraftNewPhotoUrl('');
                               }}
-                              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-                              title="Edit Category, Harmonic, Descriptions, or Photos before approval"
+                              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                              title="Edit draft details before approval"
                             >
                               <Edit3 className="w-3.5 h-3.5 text-sky-400" />
-                              <span>Edit Draft</span>
+                              <span>{draft.status === 'rejected' && !isFullAdmin ? 'Revise & Resubmit' : 'Edit Draft'}</span>
                             </button>
 
-                            <button
-                              type="button"
-                              onClick={() => handleApproveDraft(draft.id)}
-                              className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>1-Click Approve &amp; Publish</span>
-                            </button>
+                            {isFullAdmin && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRejectingDraftId(rejectingDraftId === draft.id ? null : draft.id);
+                                    setRejectNotesInput(draft.reviewNotes || '');
+                                  }}
+                                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-rose-950/60 text-rose-300 border border-slate-700 hover:border-rose-500/40 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>Request Revision</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleApproveDraft(draft.id)}
+                                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Approve &amp; Publish Live</span>
+                                </button>
+                              </>
+                            )}
                           </>
                         ) : (
                           <div className="flex items-center gap-1.5">
@@ -1518,7 +1735,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                               <button
                                 type="button"
                                 onClick={onNavigateToShop}
-                                className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-xs font-semibold border border-emerald-500/40 flex items-center gap-1 cursor-pointer"
+                                className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-xs font-semibold border border-emerald-500/40 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                               >
                                 <Eye className="w-3.5 h-3.5" />
                                 <span>View in Shop</span>
@@ -1528,7 +1745,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                               <button
                                 type="button"
                                 onClick={onNavigateToBlog}
-                                className="px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 text-xs font-semibold border border-indigo-500/40 flex items-center gap-1 cursor-pointer"
+                                className="px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 text-xs font-semibold border border-indigo-500/40 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                               >
                                 <Eye className="w-3.5 h-3.5" />
                                 <span>View on Blog</span>
@@ -1537,16 +1754,47 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                           </div>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => handleDiscardDraft(draft.id)}
-                          className="p-2 rounded-xl text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 border border-transparent hover:border-rose-500/40 transition-colors cursor-pointer"
-                          title="Discard this draft"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {(isFullAdmin || draft.status !== 'approved') && (
+                          <button
+                            type="button"
+                            onClick={() => handleDiscardDraft(draft.id)}
+                            className="p-2 rounded-xl text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 border border-transparent hover:border-rose-500/40 transition-colors cursor-pointer"
+                            title="Discard this draft"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
+
+                    {/* Inline Admin Request Revision Box */}
+                    {isFullAdmin && rejectingDraftId === draft.id && (
+                      <div className="mt-3 pt-3 border-t border-slate-800/80 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <input
+                          type="text"
+                          value={rejectNotesInput}
+                          onChange={(e) => setRejectNotesInput(e.target.value)}
+                          placeholder="Add review note for the team editor (e.g., verify affiliate URL or citation)..."
+                          className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-rose-400"
+                        />
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setRejectingDraftId(null)}
+                            className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRejectDraft(draft.id)}
+                            className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            Send Revision Note
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1968,41 +2216,72 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
               </button>
 
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (editingDraft) {
-                      stagingStorage.updateStagedDraft(editingDraft.id, {
-                        productData: editingDraft.productData,
-                        articleData: editingDraft.articleData,
-                      });
-                      showToast('Draft changes saved successfully.');
-                      setEditingDraft(null);
-                    }
-                  }}
-                  className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Save Changes</span>
-                </button>
+                {isFullAdmin ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editingDraft) {
+                          stagingStorage.updateStagedDraft(editingDraft.id, {
+                            productData: editingDraft.productData,
+                            articleData: editingDraft.articleData,
+                          });
+                          showToast('Draft changes saved successfully.');
+                          setEditingDraft(null);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors whitespace-nowrap"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Save Changes</span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (editingDraft) {
-                      stagingStorage.updateStagedDraft(editingDraft.id, {
-                        productData: editingDraft.productData,
-                        articleData: editingDraft.articleData,
-                      });
-                      handleApproveDraft(editingDraft.id);
-                      setEditingDraft(null);
-                    }
-                  }}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Save &amp; 1-Click Approve</span>
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editingDraft) {
+                          stagingStorage.updateStagedDraft(editingDraft.id, {
+                            productData: editingDraft.productData,
+                            articleData: editingDraft.articleData,
+                          });
+                          handleApproveDraft(editingDraft.id);
+                          setEditingDraft(null);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all whitespace-nowrap"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Save &amp; Approve Live</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isSubmittingDraft}
+                    onClick={async () => {
+                      if (!editingDraft) return;
+                      setIsSubmittingDraft(true);
+                      try {
+                        const res = await stagingStorage.resubmitDraftForApproval(editingDraft.id, {
+                          productData: editingDraft.productData,
+                          articleData: editingDraft.articleData,
+                        });
+                        showToast(
+                          res.emailSent
+                            ? 'Draft saved & resubmitted for Admin approval · Admin notified by email.'
+                            : 'Draft saved & resubmitted for Admin approval · Logged to Admin inbox.'
+                        );
+                        setEditingDraft(null);
+                      } finally {
+                        setIsSubmittingDraft(false);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 disabled:opacity-50 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all whitespace-nowrap"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{isSubmittingDraft ? 'Resubmitting...' : 'Save & Resubmit for Approval'}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

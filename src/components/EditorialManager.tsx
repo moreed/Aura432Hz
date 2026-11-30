@@ -28,6 +28,7 @@ import { Contributor } from './Contributor';
 import { FetchedArticleData } from '../server/metadataFetcher';
 import { stagingStorage } from '../services/stagingStorage';
 import { getAdminAuthHeaders } from '../services/adminAuth';
+import { MinimalPermissionUser } from '../services/teamPermissions';
 import { ConfirmDialog } from './ConfirmDialog';
 
 const SAMPLE_ARTICLE_PRESETS = [
@@ -51,6 +52,10 @@ const SAMPLE_ARTICLE_PRESETS = [
 interface EditorialManagerProps {
   onArticleSaved?: (article: EditorialArticle) => void;
   initialEditArticleId?: string | null;
+  isFullAdmin?: boolean;
+  currentUser?: MinimalPermissionUser | null;
+  onDraftSubmitted?: (info: { title: string; emailSent: boolean }) => void;
+  onNavigateToStaging?: () => void;
 }
 
 const PRESET_AVATARS = [
@@ -62,8 +67,16 @@ const PRESET_AVATARS = [
   { label: 'Fellow / Philologist (Male)', url: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=240&auto=format&fit=crop&q=80' },
 ];
 
-export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSaved, initialEditArticleId }) => {
+export const EditorialManager: React.FC<EditorialManagerProps> = ({
+  onArticleSaved,
+  initialEditArticleId,
+  isFullAdmin = true,
+  currentUser,
+  onDraftSubmitted,
+  onNavigateToStaging,
+}) => {
   const [articles, setArticles] = useState<EditorialArticle[]>(() => editorialStorage.getArticles());
+  const [isSubmittingDraft, setIsSubmittingDraft] = useState(false);
   const [editingArticle, setEditingArticle] = useState<EditorialArticle | null>(() => {
     if (initialEditArticleId) {
       return editorialStorage.getArticles().find((a) => a.id === initialEditArticleId) || null;
@@ -140,12 +153,20 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
     setFetchedArticle(null);
 
     try {
+      let authHeaders: Record<string, string> = getAdminAuthHeaders();
+      if (!authHeaders.Authorization) {
+        try {
+          const { getStaffOrAdminAuthHeaders } = await import('../services/firebase');
+          authHeaders = await getStaffOrAdminAuthHeaders();
+        } catch {}
+      }
+
       const response = await fetch('/api/fetch-article-metadata', {
         method: 'POST',
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          ...getAdminAuthHeaders(),
+          ...authHeaders,
         },
         body: JSON.stringify({ url }),
       });
@@ -204,8 +225,38 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
     setTimeout(() => setSaveSuccessNotice(null), 4000);
   };
 
-  const handleStageInQueue = () => {
+  const handleStageInQueue = async () => {
     if (!fetchedArticle) return;
+    if (!isFullAdmin) {
+      setIsSubmittingDraft(true);
+      try {
+        const result = await stagingStorage.submitForAdminApproval(
+          {
+            destination: 'blog',
+            actionType: 'create',
+            sourceUrl: fetchedArticle.url,
+            articleData: fetchedArticle,
+            editorialNotes: `Fetched from ${fetchedArticle.sourceCitation?.publication || 'Scholarly Publication'} by Team Blog Editor.`,
+          },
+          currentUser
+        );
+        if (onDraftSubmitted) {
+          onDraftSubmitted({ title: fetchedArticle.title, emailSent: result.emailSent });
+        }
+        setFetchedArticle(null);
+        setFetchUrl('');
+        setSaveSuccessNotice(
+          result.emailSent
+            ? `Submitted "${fetchedArticle.title.slice(0, 36)}..." to Staging · Admin notified by email.`
+            : `Submitted "${fetchedArticle.title.slice(0, 36)}..." to Staging · Logged to Admin approval inbox.`
+        );
+        setTimeout(() => setSaveSuccessNotice(null), 5000);
+      } finally {
+        setIsSubmittingDraft(false);
+      }
+      return;
+    }
+
     stagingStorage.addStagedDraft({
       destination: 'blog',
       sourceUrl: fetchedArticle.url,
@@ -237,9 +288,17 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
 
   const handleStartNewArticle = (category: ArticleCategory = 'science') => {
     const placeholder = editorialStorage.createPlaceholder(category);
-    setEditingArticle({ ...placeholder, status: 'published', title: 'New Human-Authored Article Title' });
-    setSaveSuccessNotice('Created new article draft. Configure contributor details and publish below.');
-    setTimeout(() => setSaveSuccessNotice(null), 3000);
+    setEditingArticle({
+      ...placeholder,
+      status: isFullAdmin ? 'published' : 'under_review',
+      title: 'New Human-Authored Article Title',
+    });
+    setSaveSuccessNotice(
+      isFullAdmin
+        ? 'Created new article draft. Configure contributor details and publish below.'
+        : 'Created new article draft. Submitting will route it to Staging for Admin approval.'
+    );
+    setTimeout(() => setSaveSuccessNotice(null), 3500);
   };
 
   const handleCreateDraftPlaceholder = (category: ArticleCategory = 'science') => {
@@ -249,9 +308,66 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
     setTimeout(() => setSaveSuccessNotice(null), 3000);
   };
 
-  const handleSaveArticle = (e: React.FormEvent) => {
+  const handleSaveArticle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingArticle) return;
+
+    if (!isFullAdmin) {
+      setIsSubmittingDraft(true);
+      try {
+        const isExisting = articles.some((a) => a.id === editingArticle.id);
+        const articlePayload: FetchedArticleData = {
+          url: editingArticle.sourceCitation?.doiOrArchive || 'https://aura432hz.com/science',
+          title: editingArticle.title,
+          subtitle: editingArticle.subtitle,
+          category: editingArticle.category,
+          publishedDate: editingArticle.publishedDate,
+          readTimeMinutes: editingArticle.readTimeMinutes,
+          author: {
+            name: editingArticle.author.name,
+            role: editingArticle.author.role,
+            credentials: editingArticle.author.credentials || '',
+            affiliations: editingArticle.author.affiliations || 'Aura 432Hz Editorial Contributor',
+            bio: editingArticle.author.bio || '',
+            avatar:
+              editingArticle.author.avatar ||
+              'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&auto=format&fit=crop&q=80',
+          },
+          sourceCitation: editingArticle.sourceCitation,
+          summary: editingArticle.summary,
+          keyTakeaways: editingArticle.keyTakeaways || [],
+          tags: editingArticle.tags || ['Acoustic Science'],
+          content: editingArticle.content || [],
+        };
+
+        const result = await stagingStorage.submitForAdminApproval(
+          {
+            destination: 'blog',
+            actionType: isExisting ? 'update' : 'create',
+            targetId: isExisting ? editingArticle.id : undefined,
+            sourceUrl: articlePayload.url,
+            articleData: articlePayload,
+            editorialNotes: isExisting
+              ? `Proposed update to Science & Blog article "${editingArticle.title}".`
+              : `New Science & Blog article draft submitted by Team Blog Editor.`,
+          },
+          currentUser
+        );
+        if (onDraftSubmitted) {
+          onDraftSubmitted({ title: editingArticle.title, emailSent: result.emailSent });
+        }
+        setSaveSuccessNotice(
+          result.emailSent
+            ? `Submitted "${editingArticle.title.slice(0, 36)}..." for Admin approval · Admin notified by email.`
+            : `Submitted "${editingArticle.title.slice(0, 36)}..." for Admin approval · Logged to Admin inbox.`
+        );
+        setTimeout(() => setSaveSuccessNotice(null), 5000);
+        setEditingArticle(null);
+      } finally {
+        setIsSubmittingDraft(false);
+      }
+      return;
+    }
 
     editorialStorage.saveArticle(editingArticle);
     if (onArticleSaved) onArticleSaved(editingArticle);
@@ -307,14 +423,16 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
               {articles.length} Total Articles
             </span>
             <span className="text-xs bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full font-medium">
-              Curator Desk
+              {isFullAdmin ? 'Curator Desk' : 'Draft & Staging Mode'}
             </span>
           </div>
           <h3 className="text-xl font-bold text-white tracking-tight">
             Editorial Manager &amp; Contributor Desk
           </h3>
           <p className="text-xs text-slate-400 mt-1 max-w-2xl leading-relaxed">
-            Manage human-authored articles, contributor profiles (names, photos, bios), peer review bylines, and 'Last Updated' timestamps for the public Science &amp; Blog section.
+            {isFullAdmin
+              ? "Manage human-authored articles, contributor profiles (names, photos, bios), peer review bylines, and 'Last Updated' timestamps for the public Science & Blog section."
+              : 'Draft new science articles, fetch scholarly links, or propose edits to existing articles. Submissions wait in Staging until Admin approval (Admin is notified by email).'}
           </p>
         </div>
 
@@ -323,30 +441,43 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
           <button
             type="button"
             onClick={() => handleStartNewArticle('science')}
-            className="px-3.5 py-2 text-xs font-bold text-slate-950 bg-gradient-to-r from-sky-400 to-indigo-400 hover:from-sky-300 hover:to-indigo-300 rounded-xl shadow-md transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+            className="px-3.5 py-2 text-xs font-bold text-slate-950 bg-gradient-to-r from-sky-400 to-indigo-400 hover:from-sky-300 hover:to-indigo-300 rounded-xl shadow-md transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>+ Add Human Article</span>
+            <span>{isFullAdmin ? '+ Add Human Article' : '+ Draft New Article'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => handleCreateDraftPlaceholder('science')}
-            className="px-3 py-2 text-xs font-semibold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-2 text-xs font-semibold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
             <span>+ Add Draft Placeholder</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleResetDefaults}
-            className="px-3 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 bg-slate-800 border border-slate-700 rounded-xl transition-colors flex items-center gap-1 cursor-pointer"
-            title="Reset to default scholarly articles & placeholders"
-          >
-            <RotateCcw className="w-3 h-3 text-slate-400" />
-            <span>Reset Defaults</span>
-          </button>
+          {!isFullAdmin && onNavigateToStaging && (
+            <button
+              type="button"
+              onClick={onNavigateToStaging}
+              className="px-3 py-2 text-xs font-semibold text-indigo-200 bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Layers className="w-3.5 h-3.5 text-indigo-300" />
+              <span>Staging Queue</span>
+            </button>
+          )}
+
+          {isFullAdmin && (
+            <button
+              type="button"
+              onClick={handleResetDefaults}
+              className="px-3 py-2 text-xs font-medium text-slate-400 hover:text-slate-200 bg-slate-800 border border-slate-700 rounded-xl transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              title="Reset to default scholarly articles & placeholders"
+            >
+              <RotateCcw className="w-3 h-3 text-slate-400" />
+              <span>Reset Defaults</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -385,10 +516,17 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 text-xs font-bold text-slate-950 bg-gradient-to-r from-sky-400 to-indigo-400 hover:from-sky-300 hover:to-indigo-300 rounded-xl shadow-md transition-all flex items-center gap-1.5 cursor-pointer"
+                disabled={isSubmittingDraft}
+                className="px-5 py-2 text-xs font-bold text-slate-950 bg-gradient-to-r from-sky-400 to-indigo-400 hover:from-sky-300 hover:to-indigo-300 disabled:opacity-50 rounded-xl shadow-md transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Check className="w-4 h-4" />
-                <span>Save Article to Blog</span>
+                <span>
+                  {isSubmittingDraft
+                    ? 'Submitting...'
+                    : isFullAdmin
+                    ? 'Save Article to Blog'
+                    : 'Submit Draft for Admin Approval'}
+                </span>
               </button>
             </div>
           </div>
@@ -777,9 +915,15 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
             </button>
             <button
               type="submit"
-              className="px-6 py-2.5 text-xs font-bold text-slate-950 bg-gradient-to-r from-sky-400 to-indigo-400 hover:from-sky-300 hover:to-indigo-300 rounded-xl shadow-lg shadow-sky-500/20 transition-all flex items-center gap-1.5 cursor-pointer"
+              disabled={isSubmittingDraft}
+              className="px-6 py-2.5 text-xs font-bold text-slate-950 bg-gradient-to-r from-sky-400 to-indigo-400 hover:from-sky-300 hover:to-indigo-300 disabled:opacity-50 rounded-xl shadow-lg shadow-sky-500/20 transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <Check className="w-4 h-4" /> Save Article to Blog
+              <Check className="w-4 h-4" />{' '}
+              {isSubmittingDraft
+                ? 'Submitting...'
+                : isFullAdmin
+                ? 'Save Article to Blog'
+                : 'Submit Draft for Admin Approval'}
             </button>
           </div>
         </form>
@@ -788,7 +932,8 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
         /* 2. ARTICLES DIRECTORY & MANAGEMENT LIST                                   */
         /* ========================================================================= */
         <div className="space-y-5">
-          {/* DAILY INTERNET RESEARCH & AUTO-FETCH ENGINE */}
+          {/* DAILY INTERNET RESEARCH & AUTO-FETCH ENGINE (Admin Only) */}
+          {isFullAdmin && (
           <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-br from-emerald-950/70 via-slate-900 to-teal-950/50 border border-emerald-500/40 shadow-2xl relative overflow-hidden">
             <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 mb-4">
               <div>
@@ -859,6 +1004,7 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
               </div>
             )}
           </div>
+          )}
 
           {/* EXTERNAL RESEARCH & ARTICLE LINK FETCHER */}
           <div className="p-5 sm:p-6 rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950/40 to-slate-950 border border-sky-500/30 shadow-2xl relative overflow-hidden">
@@ -896,8 +1042,14 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
               <div className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 flex items-center gap-2">
                 <span className="w-5 h-5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 flex items-center justify-center font-bold text-[11px] shrink-0">3</span>
                 <div>
-                  <div className="font-semibold text-slate-200">1-Click Publish</div>
-                  <div className="text-[10px] text-slate-400">Instantly live in Science &amp; Research</div>
+                  <div className="font-semibold text-slate-200">
+                    {isFullAdmin ? '1-Click Publish' : 'Admin Approval Queue'}
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    {isFullAdmin
+                      ? 'Instantly live in Science & Research'
+                      : 'Staged until approved · Admin notified'}
+                  </div>
                 </div>
               </div>
             </div>
@@ -986,20 +1138,29 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
                     </button>
                     <button
                       type="button"
+                      disabled={isSubmittingDraft}
                       onClick={handleStageInQueue}
-                      className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
+                      className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-xs flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer whitespace-nowrap"
                     >
-                      <Layers className="w-3.5 h-3.5 text-indigo-300" />
-                      <span>Stage in Draft Queue</span>
+                      <Layers className="w-3.5 h-3.5 text-indigo-200" />
+                      <span>
+                        {isSubmittingDraft
+                          ? 'Submitting...'
+                          : isFullAdmin
+                          ? 'Stage in Draft Queue'
+                          : 'Submit for Admin Approval'}
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleImportFetchedArticle}
-                      className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer"
-                    >
-                      <Check className="w-4 h-4" />
-                      <span>Publish to Science &amp; Blog</span>
-                    </button>
+                    {isFullAdmin && (
+                      <button
+                        type="button"
+                        onClick={handleImportFetchedArticle}
+                        className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer whitespace-nowrap"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Publish to Science &amp; Blog</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1156,20 +1317,28 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({ onArticleSav
                     <button
                       type="button"
                       onClick={() => setEditingArticle({ ...article })}
-                      className="px-3 py-1 text-xs font-semibold text-sky-300 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
+                      className="px-3 py-1 text-xs font-semibold text-sky-300 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 rounded-lg transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
-                      <span>{article.status === 'placeholder' ? 'Write Article' : 'Edit'}</span>
+                      <span>
+                        {isFullAdmin
+                          ? article.status === 'placeholder'
+                            ? 'Write Article'
+                            : 'Edit'
+                          : 'Propose Edit'}
+                      </span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(article.id, article.title)}
-                      className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
-                      title="Delete article"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {isFullAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(article.id, article.title)}
+                        className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
+                        title="Delete article"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
