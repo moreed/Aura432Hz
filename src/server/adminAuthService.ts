@@ -19,10 +19,13 @@ const FIREBASE_CONFIG_FILE = path.resolve(__dirname, '../../firebase-applet-conf
 const FIREBASE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
+const DEFAULT_FIRESTORE_DATABASE_ID =
+  'ai-studio-aura432hzhealing-85fbf363-4de8-4570-b8b7-2edc94e71319';
+
 function readFirebaseConfig(): { projectId: string | null; firestoreDatabaseId: string } {
   try {
     if (!fs.existsSync(FIREBASE_CONFIG_FILE)) {
-      return { projectId: null, firestoreDatabaseId: '(default)' };
+      return { projectId: null, firestoreDatabaseId: DEFAULT_FIRESTORE_DATABASE_ID };
     }
     const raw = fs.readFileSync(FIREBASE_CONFIG_FILE, 'utf-8');
     const parsed = JSON.parse(raw) as { projectId?: string; firestoreDatabaseId?: string };
@@ -34,10 +37,10 @@ function readFirebaseConfig(): { projectId: string | null; firestoreDatabaseId: 
       firestoreDatabaseId:
         typeof parsed?.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()
           ? parsed.firestoreDatabaseId.trim()
-          : '(default)',
+          : DEFAULT_FIRESTORE_DATABASE_ID,
     };
   } catch {
-    return { projectId: null, firestoreDatabaseId: '(default)' };
+    return { projectId: null, firestoreDatabaseId: DEFAULT_FIRESTORE_DATABASE_ID };
   }
 }
 
@@ -89,6 +92,7 @@ function decodeBase64UrlBuffer(segment: string): Buffer {
 interface VerifiedFirebaseAdminClaims {
   uid: string;
   email: string;
+  emailVerified?: boolean;
 }
 
 export async function verifyFirebaseUserIdToken(
@@ -163,8 +167,8 @@ export async function verifyFirebaseUserIdToken(
   if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) {
     return { valid: false, error: 'Firebase token authentication timestamp is invalid.' };
   }
-  if (payload.email_verified !== true || typeof payload.email !== 'string') {
-    return { valid: false, error: 'A verified email address is required for sanctuary staff access.' };
+  if (typeof payload.email !== 'string' || !payload.email.trim()) {
+    return { valid: false, error: 'A valid email address is required for sanctuary staff access.' };
   }
 
   return {
@@ -172,6 +176,7 @@ export async function verifyFirebaseUserIdToken(
     claims: {
       uid: payload.sub,
       email: payload.email.trim().toLowerCase(),
+      emailVerified: payload.email_verified === true,
     },
   };
 }
@@ -181,6 +186,12 @@ async function verifyFirebaseAdminIdToken(
 ): Promise<{ valid: true; claims: VerifiedFirebaseAdminClaims } | { valid: false; error: string }> {
   const verified = await verifyFirebaseUserIdToken(idToken);
   if (!verified.valid) return verified;
+  if (!verified.claims.emailVerified) {
+    return {
+      valid: false,
+      error: 'A verified Google email address is required for sanctuary administrator access.',
+    };
+  }
   if (verified.claims.email !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
     return {
       valid: false,
@@ -192,6 +203,7 @@ async function verifyFirebaseAdminIdToken(
     claims: {
       uid: verified.claims.uid,
       email: AUTHORIZED_ADMIN_EMAIL,
+      emailVerified: true,
     },
   };
 }
@@ -221,8 +233,8 @@ export async function verifyFirestoreTeamPermission(
     return { ok: false, error: verified.error };
   }
 
-  const { uid, email } = verified.claims;
-  if (email === AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
+  const { uid, email, emailVerified } = verified.claims;
+  if (emailVerified && email === AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
     return { ok: true, uid, email, role: 'admin', permissions: requiredPermissions };
   }
 
@@ -236,8 +248,8 @@ export async function verifyFirestoreTeamPermission(
 
   const checkDocFields = (fields: any): string[] | null => {
     if (!fields || typeof fields !== 'object') return null;
-    const role = fields.role?.stringValue;
-    const status = fields.status?.stringValue || 'active';
+    const role = (fields.role?.stringValue || '').trim().toLowerCase();
+    const status = (fields.status?.stringValue || 'active').trim().toLowerCase();
     if (role !== 'team' || status === 'suspended') return null;
     return decodeFirestoreStringList(fields.permissions);
   };
@@ -255,7 +267,7 @@ export async function verifyFirestoreTeamPermission(
       }
     }
 
-    const emailDocId = email.replace(/[^a-z0-9._-]/g, '_').slice(0, 120);
+    const emailDocId = emailVerified ? email.replace(/[^a-z0-9._-]/g, '_').slice(0, 120) : '';
     if (emailDocId) {
       const inviteRes = await fetch(`${baseDocUrl}/team_invites/${encodeURIComponent(emailDocId)}`, {
         method: 'GET',

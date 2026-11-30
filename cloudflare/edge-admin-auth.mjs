@@ -577,8 +577,8 @@ export async function verifyFirebaseUserIdTokenEdge(idToken) {
   if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) {
     return { valid: false, error: 'Firebase token authentication timestamp is invalid.' };
   }
-  if (payload.email_verified !== true || typeof payload.email !== 'string') {
-    return { valid: false, error: 'A verified email address is required for sanctuary access.' };
+  if (typeof payload.email !== 'string' || !payload.email.trim()) {
+    return { valid: false, error: 'A valid email address is required for sanctuary access.' };
   }
 
   return {
@@ -586,6 +586,7 @@ export async function verifyFirebaseUserIdTokenEdge(idToken) {
     claims: {
       uid: payload.sub,
       email: payload.email.trim().toLowerCase(),
+      emailVerified: payload.email_verified === true,
     },
   };
 }
@@ -593,6 +594,12 @@ export async function verifyFirebaseUserIdTokenEdge(idToken) {
 async function verifyFirebaseIdTokenEdge(idToken) {
   const verified = await verifyFirebaseUserIdTokenEdge(idToken);
   if (!verified.valid) return verified;
+  if (!verified.claims.emailVerified) {
+    return {
+      valid: false,
+      error: 'A verified Google email address is required for sanctuary administrator access.',
+    };
+  }
   if (verified.claims.email !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
     return {
       valid: false,
@@ -604,9 +611,13 @@ async function verifyFirebaseIdTokenEdge(idToken) {
     claims: {
       uid: verified.claims.uid,
       email: AUTHORIZED_ADMIN_EMAIL,
+      emailVerified: true,
     },
   };
 }
+
+const DEFAULT_EDGE_FIRESTORE_DATABASE_ID =
+  'ai-studio-aura432hzhealing-85fbf363-4de8-4570-b8b7-2edc94e71319';
 
 export async function verifyEdgeTeamPermission(request, requiredPermissions) {
   const token = extractBearerToken(request.headers.get('Authorization'));
@@ -615,22 +626,22 @@ export async function verifyEdgeTeamPermission(request, requiredPermissions) {
   const verified = await verifyFirebaseUserIdTokenEdge(token);
   if (!verified.valid) return { ok: false, error: verified.error };
 
-  const { uid, email } = verified.claims;
-  if (email === AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
+  const { uid, email, emailVerified } = verified.claims;
+  if (emailVerified && email === AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
     return { ok: true, uid, email, role: 'admin', permissions: requiredPermissions };
   }
 
   const dbId =
     (typeof firebaseConfig?.firestoreDatabaseId === 'string' && firebaseConfig.firestoreDatabaseId.trim()) ||
-    '(default)';
+    DEFAULT_EDGE_FIRESTORE_DATABASE_ID;
   const baseDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     FIREBASE_PROJECT_ID
   )}/databases/${encodeURIComponent(dbId)}/documents`;
 
   const extractPerms = (fields) => {
     if (!fields || typeof fields !== 'object') return null;
-    const role = fields.role?.stringValue;
-    const status = fields.status?.stringValue || 'active';
+    const role = (fields.role?.stringValue || '').trim().toLowerCase();
+    const status = (fields.status?.stringValue || 'active').trim().toLowerCase();
     if (role !== 'team' || status === 'suspended') return null;
     const values = fields.permissions?.arrayValue?.values;
     if (!Array.isArray(values)) return [];
@@ -650,7 +661,7 @@ export async function verifyEdgeTeamPermission(request, requiredPermissions) {
       }
     }
 
-    const emailDocId = email.replace(/[^a-z0-9._-]/g, '_').slice(0, 120);
+    const emailDocId = emailVerified ? email.replace(/[^a-z0-9._-]/g, '_').slice(0, 120) : '';
     if (emailDocId) {
       const inviteRes = await fetch(`${baseDocUrl}/team_invites/${encodeURIComponent(emailDocId)}`, {
         method: 'GET',
