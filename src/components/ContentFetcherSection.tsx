@@ -96,10 +96,11 @@ function isNonArticleUrlClient(urlObj: URL): boolean {
 
   // Explicit single-article URLs (never flag these)
   const isPubMedSingle =
-    (host.includes('pubmed.ncbi.nlm.nih.gov') && /^\/\d{5,10}(?:\/[^/?#]+)?$/i.test(path)) ||
-    /^\/pubmed\/\d{5,10}(?:\/|$)/i.test(lowerPath) ||
+    (host.includes('pubmed.ncbi.nlm.nih.gov') && /^\/\d{1,12}(?:\/[^/?#]+)?$/i.test(path)) ||
+    /^\/pubmed\/\d{1,12}(?:\/|$)/i.test(lowerPath) ||
     /\/pmc\/articles\/pmc\d+/i.test(lowerPath) ||
-    (host.includes('pmc.') && /^\/articles\/pmc\d+/i.test(lowerPath));
+    (host.includes('pmc.') && /^\/articles\/pmc\d+/i.test(lowerPath)) ||
+    (host.includes('europepmc.org') && /\/(?:article\/pmc|articles)\/pmc\d+/i.test(lowerPath));
   if (isPubMedSingle) return false;
 
   if (
@@ -562,7 +563,10 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
           verifiedFields: vf,
         });
         showToast(
-          verifiedCount > 0
+          art.isBlockedPage
+            ? art.fetchNotice ||
+                'Could not read this page (blocked). Paste the title, authors and abstract manually or try another link.'
+            : verifiedCount > 0
             ? `Extracted ${verifiedCount} of 6 verified article fields from page. Missing fields are marked "Not found".`
             : 'No structured article fields were found on this page. Missing fields are marked "Not found".'
         );
@@ -1713,7 +1717,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                       Boolean(extractedArticle.verifiedFields?.authors && extractedArticle.author?.name?.trim())
                     )}
                   </div>
-                  {extractedArticle.verifiedFields?.authors ? (
+                  {extractedArticle.verifiedFields?.authors || extractedArticle.isBlockedPage ? (
                     <input
                       type="text"
                       value={extractedArticle.author.name}
@@ -1726,7 +1730,8 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                           },
                         })
                       }
-                      className="w-full text-xs text-slate-100 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 focus:border-sky-400 focus:outline-none"
+                      placeholder={extractedArticle.isBlockedPage ? 'Paste authors manually' : 'Not found on page'}
+                      className="w-full text-xs text-slate-100 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
                     />
                   ) : (
                     <p className="text-xs text-slate-500 bg-slate-950/60 border border-slate-800/80 rounded-xl px-3 py-2">

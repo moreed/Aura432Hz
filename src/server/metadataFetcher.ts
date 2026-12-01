@@ -102,12 +102,13 @@ export interface FetchedArticleData {
   heroImage?: string;
   verifiedFields?: ArticleVerifiedFields;
   isNonArticlePage?: boolean;
+  isBlockedPage?: boolean;
   articleWarning?: string;
   fetchNotice?: string;
   wasFallback?: boolean;
 }
 
-// Helper to decode HTML entities
+// Helper to decode HTML / XML entities
 function decodeHtmlEntities(str: string): string {
   if (!str) return '';
   return str
@@ -115,6 +116,7 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
     .replace(/&#39;/g, "'")
     .replace(/&rsquo;/g, '’')
     .replace(/&lsquo;/g, '‘')
@@ -125,7 +127,14 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&#x27;/g, "'")
     .replace(/&#x2F;/g, '/')
     .replace(/&nbsp;/g, ' ')
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(dec))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = Number(dec);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
     .trim();
 }
 
@@ -2032,17 +2041,24 @@ export async function fetchProductMetadata(targetUrl: string): Promise<FetchedPr
 const NON_ARTICLE_PAGE_WARNING =
   'This does not look like an article. Paste a specific article link.';
 
+const BLOCKED_ARTICLE_PAGE_WARNING =
+  'Could not read this page (blocked). Paste the title, authors and abstract manually or try another link.';
+
 function isExplicitSingleArticleUrl(urlObj: URL): boolean {
   const host = urlObj.hostname.toLowerCase();
   const path = urlObj.pathname.replace(/\/+$/, '') || '/';
   const lowerPath = path.toLowerCase();
 
   // PubMed / PMC single article links (e.g. pubmed.ncbi.nlm.nih.gov/31221443/ or /pubmed/31221443 or /articles/PMC123456)
-  if (host.includes('pubmed.ncbi.nlm.nih.gov') && /^\/\d{5,10}(?:\/[^/?#]+)?$/i.test(path)) {
+  if (host.includes('pubmed.ncbi.nlm.nih.gov') && /^\/\d{1,12}(?:\/[^/?#]+)?$/i.test(path)) {
     return true;
   }
-  if (/^\/pubmed\/\d{5,10}(?:\/|$)/i.test(lowerPath)) return true;
-  if (/\/pmc\/articles\/pmc\d+/i.test(lowerPath) || (host.includes('pmc.') && /^\/articles\/pmc\d+/i.test(lowerPath))) {
+  if (/^\/pubmed\/\d{1,12}(?:\/|$)/i.test(lowerPath)) return true;
+  if (
+    /\/pmc\/articles\/pmc\d+/i.test(lowerPath) ||
+    (host.includes('pmc.') && /^\/articles\/pmc\d+/i.test(lowerPath)) ||
+    (host.includes('europepmc.org') && /\/(?:article\/pmc|articles)\/pmc\d+/i.test(lowerPath))
+  ) {
     return true;
   }
 
@@ -2256,11 +2272,77 @@ function isNonArticleHtml(
   return false;
 }
 
+function isBotOrCookieWallTitle(title: string): boolean {
+  const clean = decodeHtmlEntities(title || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!clean) return false;
+  return /(?:cookies?\s+must\s+be\s+enabled|checking\s+your\s+browser|recaptcha|just\s+a\s+moment|access\s+denied|attention\s+required!?\s*\|\s*cloudflare|verify\s+you\s+are\s+human|are\s+you\s+a\s+robot|robot\s+check|enable\s+javascript\s+and\s+cookies|pardon\s+our\s+interruption|security\s+check|ddos\s+protection)/i.test(
+    clean
+  );
+}
+
+function extractBodyVisibleText(html: string): string {
+  if (!html) return '';
+  const bodyMatch = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  const source = bodyMatch?.[1] ?? html;
+  return stripHtmlToVisibleText(source).replace(/\s+/g, ' ').trim();
+}
+
+function isBotOrCookieWallPage(
+  html: string,
+  rawTitleCandidates: string[],
+  httpStatus: number | null,
+  hasStructuredArticleMeta: boolean
+): boolean {
+  // 1. Explicit bot / cookie wall titles
+  for (const candidate of rawTitleCandidates) {
+    if (candidate && isBotOrCookieWallTitle(candidate)) {
+      return true;
+    }
+  }
+
+  // 2. Explicit HTTP block statuses without verified structured article metadata
+  if (
+    httpStatus !== null &&
+    (httpStatus === 401 || httpStatus === 403 || httpStatus === 429 || httpStatus === 503) &&
+    !hasStructuredArticleMeta
+  ) {
+    return true;
+  }
+
+  if (!html) return false;
+
+  const bodyText = extractBodyVisibleText(html);
+
+  // 3. Explicit bot / cookie wall challenge markers in page markup/text
+  if (!hasStructuredArticleMeta) {
+    const hasChallengeMarkup =
+      /(?:cf-browser-verification|\/cdn-cgi\/challenge-platform|id=["']challenge-form["']|class=["'][^"']*g-recaptcha[^"']*["'])/i.test(
+        html
+      );
+    const hasWallBodyText =
+      bodyText.length < 1500 &&
+      /(?:cookies?\s+must\s+be\s+enabled|checking\s+your\s+browser|just\s+a\s+moment|access\s+denied|enable\s+javascript\s+and\s+cookies|verify\s+you\s+are\s+human|complete\s+the\s+captcha|enter\s+the\s+characters\s+you\s+see\s+below)/i.test(
+        bodyText
+      );
+    if (hasChallengeMarkup || hasWallBodyText) {
+      return true;
+    }
+
+    // 4. Page has almost no visible text (empty JS/bot/cookie shell)
+    if (bodyText.length < 150) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function isInvalidArticleTitle(title: string, hostname: string): boolean {
   const clean = title.trim().toLowerCase();
   if (!clean || clean.length < 4) return true;
   // Never treat a bare numeric ID (such as a PubMed ID "31221443") as a title
   if (/^\d+$/.test(clean)) return true;
+  if (isBotOrCookieWallTitle(clean)) return true;
   const hostBare = hostname.toLowerCase().replace(/^www\./, '');
   if (clean === hostBare || clean === hostname.toLowerCase()) return true;
   return /^(pubmed|ncbi|pmc|nature|sciencedirect|springer|wiley|arxiv|biorxiv|substack|medium|home|just a moment\.{0,3}|attention required!?.*|access denied.*|robot check|captcha|sorry!? something went wrong!?|page not found|404(?:\s+not found)?|403(?:\s+forbidden)?|error|blocked|security check|verify you are human)$/i.test(
@@ -2523,25 +2605,138 @@ function extractArticleAbstract(html: string, articleLd: any): string {
   return '';
 }
 
-/**
- * Fetch and extract Science / Research Article metadata strictly from the fetched page.
- * Never invents titles, authors, journals, dates, DOIs, abstracts, subtitles, or license lines.
- */
-export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedArticleData> {
-  const urlObj = validateSafeUrl(targetUrl);
+function extractPubMedId(urlObj: URL): string | null {
+  const host = urlObj.hostname.toLowerCase();
+  const path = urlObj.pathname.replace(/\/+$/, '');
+  if (host === 'pubmed.ncbi.nlm.nih.gov' || host.endsWith('.pubmed.ncbi.nlm.nih.gov')) {
+    const m = path.match(/^\/(\d{1,12})(?:\/|$)/);
+    if (m?.[1]) return m[1];
+  }
+  if (host.includes('ncbi.nlm.nih.gov')) {
+    const m = path.match(/^\/pubmed\/(\d{1,12})(?:\/|$)/i);
+    if (m?.[1]) return m[1];
+  }
+  return null;
+}
 
-  const emptyResult = (
-    overrides: Partial<FetchedArticleData> = {}
-  ): FetchedArticleData => ({
+function extractPmcId(urlObj: URL): string | null {
+  const host = urlObj.hostname.toLowerCase();
+  const path = urlObj.pathname;
+  if (
+    host === 'pmc.ncbi.nlm.nih.gov' ||
+    host.includes('ncbi.nlm.nih.gov') ||
+    host === 'europepmc.org' ||
+    host.endsWith('.europepmc.org')
+  ) {
+    const m = path.match(/\/(?:pmc\/articles|articles|article\/pmc)\/(pmc\d{1,12})(?:\/|$)/i);
+    if (m?.[1]) return m[1].toUpperCase();
+  }
+  return null;
+}
+
+function stripXmlText(fragment: string): string {
+  if (!fragment) return '';
+  return decodeHtmlEntities(
+    fragment
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanDoiString(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const m = decodeHtmlEntities(raw).match(/10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+/);
+  if (!m) return '';
+  return m[0].replace(/[.,;)\]]+$/, '');
+}
+
+function formatPubMedXmlDate(pubDateXml: string): string {
+  if (!pubDateXml) return '';
+  const year = stripXmlText(pubDateXml.match(/<Year\b[^>]*>([\s\S]*?)<\/Year>/i)?.[1] || '');
+  const monthRaw = stripXmlText(pubDateXml.match(/<Month\b[^>]*>([\s\S]*?)<\/Month>/i)?.[1] || '');
+  const dayRaw = stripXmlText(pubDateXml.match(/<Day\b[^>]*>([\s\S]*?)<\/Day>/i)?.[1] || '');
+  const season = stripXmlText(pubDateXml.match(/<Season\b[^>]*>([\s\S]*?)<\/Season>/i)?.[1] || '');
+  const medlineDate = stripXmlText(pubDateXml.match(/<MedlineDate\b[^>]*>([\s\S]*?)<\/MedlineDate>/i)?.[1] || '');
+
+  const monthMap: Record<string, string> = {
+    jan: '01',
+    feb: '02',
+    mar: '03',
+    apr: '04',
+    may: '05',
+    jun: '06',
+    jul: '07',
+    aug: '08',
+    sep: '09',
+    oct: '10',
+    nov: '11',
+    dec: '12',
+  };
+
+  if (year && monthRaw && dayRaw) {
+    const mNum = /^\d{1,2}$/.test(monthRaw)
+      ? monthRaw.padStart(2, '0')
+      : monthMap[monthRaw.slice(0, 3).toLowerCase()];
+    if (mNum && /^\d{1,2}$/.test(dayRaw)) {
+      return `${year}-${mNum}-${dayRaw.padStart(2, '0')}`;
+    }
+    return `${year} ${monthRaw} ${dayRaw}`.trim();
+  }
+  if (year && monthRaw) return `${year} ${monthRaw}`.trim();
+  if (year && season) return `${year} ${season}`.trim();
+  if (medlineDate) return medlineDate;
+  return year;
+}
+
+function classifyArticleCategory(title: string, summary: string): FetchedArticleData['category'] {
+  const fullText = `${title} ${summary}`.toLowerCase();
+  if (/\b(?:brainwave|eeg|alpha|theta|delta|gamma)\b/.test(fullText)) return 'brainwaves';
+  if (/\b(?:solfeggio|528\s*hz|chakra)\b/.test(fullText)) return 'solfeggio';
+  if (/\b(?:sleep|rem|insomnia|bedtime)\b/.test(fullText)) return 'sleep';
+  if (/\b(?:protocol|breathwork|breathing\s+routine)\b/.test(fullText)) return 'protocols';
+  if (/\b(?:headphone|speaker|dac|transducer|audio\s+gear)\b/.test(fullText)) return 'audio';
+  return 'science';
+}
+
+function buildArticleResult(
+  targetUrl: string,
+  fields: {
+    title: string;
+    authors: string[];
+    journal: string;
+    publishedDate: string;
+    doi: string;
+    summary: string;
+    heroImage?: string;
+    isNonArticlePage?: boolean;
+    isBlockedPage?: boolean;
+    articleWarning?: string;
+    fetchNotice?: string;
+    wasFallback?: boolean;
+  }
+): FetchedArticleData {
+  const { title, authors, journal, publishedDate, doi, summary } = fields;
+  const verifiedFields: ArticleVerifiedFields = {
+    title: Boolean(title),
+    authors: authors.length > 0,
+    journal: Boolean(journal),
+    publishedDate: Boolean(publishedDate),
+    doi: Boolean(doi),
+    abstract: Boolean(summary),
+  };
+
+  return {
     url: targetUrl,
-    title: '',
+    title,
     subtitle: '',
-    category: 'science',
-    publishedDate: '',
-    readTimeMinutes: 0,
-    authors: [],
+    category: classifyArticleCategory(title, summary),
+    publishedDate,
+    readTimeMinutes: summary ? Math.max(2, Math.min(15, Math.round(summary.length / 220))) : 0,
+    authors,
     author: {
-      name: '',
+      name: authors.join(', '),
       role: '',
       credentials: '',
       affiliations: '',
@@ -2549,26 +2744,346 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
       avatar: '',
     },
     sourceCitation: {
-      workTitle: '',
-      publication: '',
-      yearOrDate: '',
-      doiOrArchive: '',
+      workTitle: title,
+      publication: journal,
+      yearOrDate: publishedDate,
+      doiOrArchive: doi,
       copyrightNotice: '',
     },
-    summary: '',
+    summary,
     keyTakeaways: [],
     tags: [],
-    content: [],
-    heroImage: '',
-    verifiedFields: {
-      title: false,
-      authors: false,
-      journal: false,
-      publishedDate: false,
-      doi: false,
-      abstract: false,
-    },
-    isNonArticlePage: false,
+    content: summary ? [{ heading: 'Abstract', body: [summary] }] : [],
+    heroImage: fields.heroImage || '',
+    verifiedFields,
+    isNonArticlePage: Boolean(fields.isNonArticlePage),
+    isBlockedPage: Boolean(fields.isBlockedPage),
+    articleWarning: fields.articleWarning,
+    fetchNotice: fields.fetchNotice,
+    wasFallback: Boolean(fields.wasFallback),
+  };
+}
+
+function parsePubMedEfetchXml(xml: string, targetUrl: string): FetchedArticleData | null {
+  const articleBlock =
+    xml.match(/<PubmedArticle\b[^>]*>([\s\S]*?)<\/PubmedArticle>/i)?.[1] ||
+    xml.match(/<PubmedBookArticle\b[^>]*>([\s\S]*?)<\/PubmedBookArticle>/i)?.[1];
+  if (!articleBlock) return null;
+
+  // Strip <ReferenceList> so we never accidentally pull a cited reference's DOI or title
+  const articleWithoutRefs = articleBlock.replace(/<ReferenceList\b[^>]*>[\s\S]*?<\/ReferenceList>/gi, '');
+
+  // 1. Title
+  const rawTitle =
+    stripXmlText(articleWithoutRefs.match(/<ArticleTitle\b[^>]*>([\s\S]*?)<\/ArticleTitle>/i)?.[1] || '') ||
+    stripXmlText(articleWithoutRefs.match(/<BookTitle\b[^>]*>([\s\S]*?)<\/BookTitle>/i)?.[1] || '');
+  const title = isInvalidArticleTitle(rawTitle, 'pubmed.ncbi.nlm.nih.gov') ? '' : rawTitle;
+
+  // 2. Authors
+  const authors: string[] = [];
+  const seenAuthors = new Set<string>();
+  const authorListBlock = articleWithoutRefs.match(/<AuthorList\b[^>]*>([\s\S]*?)<\/AuthorList>/i)?.[1] || '';
+  for (const m of authorListBlock.matchAll(/<Author\b([^>]*)>([\s\S]*?)<\/Author>/gi)) {
+    const attrs = m[1] || '';
+    if (/ValidYN=["']N["']/i.test(attrs)) continue;
+    const body = m[2] || '';
+    const foreName = stripXmlText(body.match(/<ForeName\b[^>]*>([\s\S]*?)<\/ForeName>/i)?.[1] || '');
+    const lastName = stripXmlText(body.match(/<LastName\b[^>]*>([\s\S]*?)<\/LastName>/i)?.[1] || '');
+    const initials = stripXmlText(body.match(/<Initials\b[^>]*>([\s\S]*?)<\/Initials>/i)?.[1] || '');
+    const collective = stripXmlText(body.match(/<CollectiveName\b[^>]*>([\s\S]*?)<\/CollectiveName>/i)?.[1] || '');
+
+    let fullName = '';
+    if (foreName && lastName) fullName = `${foreName} ${lastName}`;
+    else if (lastName && initials) fullName = `${lastName} ${initials}`;
+    else if (lastName) fullName = lastName;
+    else if (collective) fullName = collective;
+
+    const cleaned = cleanAuthorName(fullName);
+    if (cleaned && !seenAuthors.has(cleaned.toLowerCase())) {
+      seenAuthors.add(cleaned.toLowerCase());
+      authors.push(cleaned);
+    }
+    if (authors.length >= 20) break;
+  }
+
+  // 3. Journal
+  const journalBlock = articleWithoutRefs.match(/<Journal\b[^>]*>([\s\S]*?)<\/Journal>/i)?.[1] || '';
+  const journal =
+    stripXmlText(journalBlock.match(/<Title\b[^>]*>([\s\S]*?)<\/Title>/i)?.[1] || '') ||
+    stripXmlText(journalBlock.match(/<ISOAbbreviation\b[^>]*>([\s\S]*?)<\/ISOAbbreviation>/i)?.[1] || '') ||
+    stripXmlText(
+      articleWithoutRefs.match(/<MedlineJournalInfo\b[^>]*>[\s\S]*?<MedlineTA\b[^>]*>([\s\S]*?)<\/MedlineTA>/i)?.[1] ||
+        ''
+    ) ||
+    stripXmlText(articleWithoutRefs.match(/<PublisherName\b[^>]*>([\s\S]*?)<\/PublisherName>/i)?.[1] || '');
+
+  // 4. Publication Date
+  const pubDateXml =
+    journalBlock.match(/<PubDate\b[^>]*>([\s\S]*?)<\/PubDate>/i)?.[1] ||
+    articleWithoutRefs.match(/<PubDate\b[^>]*>([\s\S]*?)<\/PubDate>/i)?.[1] ||
+    articleWithoutRefs.match(/<ArticleDate\b[^>]*>([\s\S]*?)<\/ArticleDate>/i)?.[1] ||
+    '';
+  const publishedDate = normalizeArticleDate(formatPubMedXmlDate(pubDateXml));
+
+  // 5. DOI
+  const pubmedDataBlock = articleWithoutRefs.match(/<PubmedData\b[^>]*>([\s\S]*?)<\/PubmedData>/i)?.[1] || '';
+  const doi =
+    cleanDoiString(
+      pubmedDataBlock.match(/<ArticleId\b[^>]*IdType=["']doi["'][^>]*>([\s\S]*?)<\/ArticleId>/i)?.[1] || ''
+    ) ||
+    cleanDoiString(
+      articleWithoutRefs.match(/<ELocationID\b[^>]*EIdType=["']doi["'][^>]*>([\s\S]*?)<\/ELocationID>/i)?.[1] || ''
+    ) ||
+    cleanDoiString(
+      articleWithoutRefs.match(/<ArticleId\b[^>]*IdType=["']doi["'][^>]*>([\s\S]*?)<\/ArticleId>/i)?.[1] || ''
+    );
+
+  // 6. Abstract (supports structured multi-part <AbstractText Label="..."> sections)
+  const abstractBlock = articleWithoutRefs.match(/<Abstract\b[^>]*>([\s\S]*?)<\/Abstract>/i)?.[1] || '';
+  const abstractParts: string[] = [];
+  for (const m of abstractBlock.matchAll(/<AbstractText\b([^>]*)>([\s\S]*?)<\/AbstractText>/gi)) {
+    const attrs = m[1] || '';
+    const labelRaw = attrs.match(/\bLabel=["']([^"']+)["']/i)?.[1] || '';
+    const label = decodeHtmlEntities(labelRaw).trim();
+    const text = stripXmlText(m[2] || '');
+    if (!text) continue;
+    if (
+      label &&
+      label.toUpperCase() !== 'UNASSIGNED' &&
+      !text.toLowerCase().startsWith(`${label.toLowerCase()}:`)
+    ) {
+      abstractParts.push(`${label}: ${text}`);
+    } else {
+      abstractParts.push(text);
+    }
+  }
+  let summary = abstractParts.join('\n\n').trim().slice(0, 4000);
+  if (summary && isBoilerplateAbstract(summary)) {
+    summary = '';
+  }
+
+  return buildArticleResult(targetUrl, {
+    title,
+    authors,
+    journal,
+    publishedDate,
+    doi,
+    summary,
+  });
+}
+
+async function fetchPubMedViaEutils(pmid: string, targetUrl: string): Promise<FetchedArticleData> {
+  const eutilsUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=${encodeURIComponent(pmid)}&retmode=xml`;
+  try {
+    const { response: res } = await safeFetch(eutilsUrl, {
+      headers: {
+        'User-Agent': 'Aura432Hz-Sanctuary/1.0 (+https://www.aura432hz.com)',
+        Accept: 'application/xml, text/xml;q=0.9, */*;q=0.8',
+      },
+      signal: AbortSignal.timeout(9000),
+    });
+
+    if (!res.ok) {
+      return buildArticleResult(targetUrl, {
+        title: '',
+        authors: [],
+        journal: '',
+        publishedDate: '',
+        doi: '',
+        summary: '',
+        fetchNotice: `NCBI E-utilities returned HTTP ${res.status} for PubMed ID ${pmid}. Missing fields are marked "Not found".`,
+        wasFallback: true,
+      });
+    }
+
+    const xml = await readResponseTextWithLimit(res);
+    const parsed = parsePubMedEfetchXml(xml, targetUrl);
+    if (!parsed) {
+      return buildArticleResult(targetUrl, {
+        title: '',
+        authors: [],
+        journal: '',
+        publishedDate: '',
+        doi: '',
+        summary: '',
+        fetchNotice: `No PubMed record was returned by NCBI E-utilities for ID ${pmid}. Missing fields are marked "Not found".`,
+        wasFallback: true,
+      });
+    }
+    return parsed;
+  } catch (err) {
+    console.warn(`[ArticleFetcher] NCBI E-utilities fetch failed for PMID ${pmid}:`, err);
+    return buildArticleResult(targetUrl, {
+      title: '',
+      authors: [],
+      journal: '',
+      publishedDate: '',
+      doi: '',
+      summary: '',
+      fetchNotice: 'Could not reach NCBI E-utilities for this PubMed link. Missing fields are marked "Not found".',
+      wasFallback: true,
+    });
+  }
+}
+
+async function fetchPmcViaEuropePmc(pmcid: string, targetUrl: string): Promise<FetchedArticleData> {
+  const apiUrl = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=PMCID:${encodeURIComponent(pmcid)}&resultType=core&format=json`;
+  try {
+    const { response: res } = await safeFetch(apiUrl, {
+      headers: {
+        'User-Agent': 'Aura432Hz-Sanctuary/1.0 (+https://www.aura432hz.com)',
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(9000),
+    });
+
+    if (!res.ok) {
+      return buildArticleResult(targetUrl, {
+        title: '',
+        authors: [],
+        journal: '',
+        publishedDate: '',
+        doi: '',
+        summary: '',
+        fetchNotice: `Europe PMC API returned HTTP ${res.status} for ${pmcid}. Missing fields are marked "Not found".`,
+        wasFallback: true,
+      });
+    }
+
+    const rawText = await readResponseTextWithLimit(res);
+    const payload = JSON.parse(rawText);
+    const results: any[] = Array.isArray(payload?.resultList?.result) ? payload.resultList.result : [];
+    const rec =
+      results.find((r) => typeof r?.pmcid === 'string' && r.pmcid.toUpperCase() === pmcid) || results[0];
+
+    if (!rec || typeof rec !== 'object') {
+      return buildArticleResult(targetUrl, {
+        title: '',
+        authors: [],
+        journal: '',
+        publishedDate: '',
+        doi: '',
+        summary: '',
+        fetchNotice: `No PMC record was returned by Europe PMC for ${pmcid}. Missing fields are marked "Not found".`,
+        wasFallback: true,
+      });
+    }
+
+    // 1. Title
+    const rawTitle = typeof rec.title === 'string' ? stripXmlText(rec.title) : '';
+    const title = isInvalidArticleTitle(rawTitle, 'pmc.ncbi.nlm.nih.gov') ? '' : rawTitle;
+
+    // 2. Authors
+    const authors: string[] = [];
+    const seenAuthors = new Set<string>();
+    const addAuthor = (raw: unknown) => {
+      if (typeof raw !== 'string') return;
+      const cleaned = cleanAuthorName(raw);
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (!seenAuthors.has(key)) {
+        seenAuthors.add(key);
+        authors.push(cleaned);
+      }
+    };
+
+    const authorEntries = Array.isArray(rec.authorList?.author) ? rec.authorList.author : [];
+    for (const a of authorEntries) {
+      if (!a || typeof a !== 'object') continue;
+      if (typeof a.fullName === 'string' && a.fullName.trim()) {
+        addAuthor(a.fullName);
+      } else if (typeof a.firstName === 'string' && typeof a.lastName === 'string') {
+        addAuthor(`${a.firstName} ${a.lastName}`);
+      } else if (typeof a.lastName === 'string') {
+        addAuthor(a.lastName);
+      } else if (typeof a.collectiveName === 'string') {
+        addAuthor(a.collectiveName);
+      }
+      if (authors.length >= 20) break;
+    }
+    if (authors.length === 0 && typeof rec.authorString === 'string') {
+      for (const part of rec.authorString.replace(/\.$/, '').split(',')) {
+        addAuthor(part);
+        if (authors.length >= 20) break;
+      }
+    }
+
+    // 3. Journal
+    const rawJournal =
+      (typeof rec.journalInfo?.journal?.title === 'string' ? rec.journalInfo.journal.title : '') ||
+      (typeof rec.journalInfo?.journal?.medlineAbbreviation === 'string'
+        ? rec.journalInfo.journal.medlineAbbreviation
+        : '') ||
+      (typeof rec.journalTitle === 'string' ? rec.journalTitle : '') ||
+      (typeof rec.bookOrReportDetails?.publisher === 'string' ? rec.bookOrReportDetails.publisher : '');
+    const journal = stripXmlText(rawJournal);
+
+    // 4. Publication Date
+    const rawDate =
+      (typeof rec.firstPublicationDate === 'string' ? rec.firstPublicationDate : '') ||
+      (typeof rec.journalInfo?.printPublicationDate === 'string' ? rec.journalInfo.printPublicationDate : '') ||
+      (typeof rec.journalInfo?.dateOfPublication === 'string' ? rec.journalInfo.dateOfPublication : '') ||
+      (rec.pubYear ? String(rec.pubYear) : '');
+    const publishedDate = normalizeArticleDate(rawDate);
+
+    // 5. DOI
+    const doi = cleanDoiString(typeof rec.doi === 'string' ? rec.doi : '');
+
+    // 6. Abstract
+    let summary = '';
+    if (typeof rec.abstractText === 'string' && rec.abstractText.trim()) {
+      const cleanedAbs = stripHtmlToVisibleText(rec.abstractText)
+        .replace(/^abstract\s*:?\s*/i, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 4000);
+      if (cleanedAbs && !isBoilerplateAbstract(cleanedAbs)) {
+        summary = cleanedAbs;
+      }
+    }
+
+    return buildArticleResult(targetUrl, {
+      title,
+      authors,
+      journal,
+      publishedDate,
+      doi,
+      summary,
+    });
+  } catch (err) {
+    console.warn(`[ArticleFetcher] Europe PMC API fetch failed for ${pmcid}:`, err);
+    return buildArticleResult(targetUrl, {
+      title: '',
+      authors: [],
+      journal: '',
+      publishedDate: '',
+      doi: '',
+      summary: '',
+      fetchNotice: 'Could not reach Europe PMC API for this PMC link. Missing fields are marked "Not found".',
+      wasFallback: true,
+    });
+  }
+}
+
+/**
+ * Fetch and extract Science / Research Article metadata strictly from the fetched page.
+ * Uses NCBI E-utilities for PubMed links and Europe PMC REST API for PMC links.
+ * Detects bot / cookie walls and never invents titles, authors, journals, dates, DOIs, abstracts, subtitles, or license lines.
+ */
+export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedArticleData> {
+  const urlObj = validateSafeUrl(targetUrl);
+
+  const emptyResult = (
+    overrides: Partial<FetchedArticleData> = {}
+  ): FetchedArticleData => ({
+    ...buildArticleResult(targetUrl, {
+      title: '',
+      authors: [],
+      journal: '',
+      publishedDate: '',
+      doi: '',
+      summary: '',
+    }),
     ...overrides,
   });
 
@@ -2580,8 +3095,21 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
     });
   }
 
+  // Official API path 1: PubMed -> NCBI E-utilities (efetch, db=pubmed, retmode=xml)
+  const initialPmid = extractPubMedId(urlObj);
+  if (initialPmid) {
+    return fetchPubMedViaEutils(initialPmid, targetUrl);
+  }
+
+  // Official API path 2: PMC -> Europe PMC REST API
+  const initialPmcid = extractPmcId(urlObj);
+  if (initialPmcid) {
+    return fetchPmcViaEuropePmc(initialPmcid, targetUrl);
+  }
+
   let html = '';
   let resolvedTargetUrl = urlObj.href;
+  let httpStatus: number | null = null;
   let fetchNotice: string | undefined;
 
   try {
@@ -2594,12 +3122,17 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
       },
       signal: AbortSignal.timeout(9000),
     });
+    httpStatus = res.status;
     if (finalUrl && finalUrl.startsWith('http')) {
       resolvedTargetUrl = finalUrl;
     }
     if (res.ok) {
       html = await readResponseTextWithLimit(res);
     } else {
+      // Read error body too so bot/cookie walls on 403/429/503 are reliably identified
+      try {
+        html = await readResponseTextWithLimit(res, 256 * 1024);
+      } catch {}
       fetchNotice = `Source page returned HTTP ${res.status}. Only verified fields found on the page are populated.`;
     }
   } catch (err) {
@@ -2620,6 +3153,16 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
     });
   }
 
+  // If a DOI or shortlink redirected to PubMed or PMC, use the official APIs
+  const redirectedPmid = extractPubMedId(resolvedUrlObj);
+  if (redirectedPmid) {
+    return fetchPubMedViaEutils(redirectedPmid, targetUrl);
+  }
+  const redirectedPmcid = extractPmcId(resolvedUrlObj);
+  if (redirectedPmcid) {
+    return fetchPmcViaEuropePmc(redirectedPmcid, targetUrl);
+  }
+
   const jsonLdObjects = html ? extractJsonLd(html) : [];
   const articleLd = jsonLdObjects.find((o) => {
     const types = getJsonLdTypes(o);
@@ -2634,7 +3177,42 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
     );
   });
 
-  // Guard 3: Check HTML / JSON-LD structure for home, category, search, or listing pages
+  // Collect raw title candidates before cleanup to check for bot/cookie walls
+  const htmlTitleTag = html
+    ? stripHtmlToVisibleText(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '')
+    : '';
+  const htmlH1Tag = html
+    ? stripHtmlToVisibleText(html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || '')
+    : '';
+  const citationTitleMeta = extractMeta(html, 'citation_title') || extractMeta(html, 'DC.Title') || extractMeta(html, 'dc.title') || '';
+  const ogTitleMeta = extractMeta(html, 'og:title') || extractMeta(html, 'twitter:title') || '';
+  const ldHeadline =
+    (typeof articleLd?.headline === 'string' ? articleLd.headline : '') ||
+    (typeof articleLd?.name === 'string' ? articleLd.name : '');
+
+  const rawTitleCandidates = [citationTitleMeta, ldHeadline, ogTitleMeta, htmlH1Tag, htmlTitleTag].filter(Boolean);
+
+  // 2. Authors, 5. DOI, 6. Abstract (pre-extracted to determine whether genuine structured article metadata exists)
+  const authors = extractArticleAuthors(html, articleLd);
+  const doi = extractVerifiedDoi(html, articleLd);
+  const summary = extractArticleAbstract(html, articleLd);
+
+  const hasStructuredArticleMeta = Boolean(
+    ((citationTitleMeta && !isBotOrCookieWallTitle(citationTitleMeta)) ||
+      (ldHeadline && !isBotOrCookieWallTitle(ldHeadline))) &&
+      (Boolean(summary) || authors.length > 0 || Boolean(doi))
+  );
+
+  // Guard 3: Bot or cookie wall detection (must run before trusting any title or marking Title verified)
+  if (isBotOrCookieWallPage(html, rawTitleCandidates, httpStatus, hasStructuredArticleMeta)) {
+    return emptyResult({
+      isBlockedPage: true,
+      fetchNotice: BLOCKED_ARTICLE_PAGE_WARNING,
+      wasFallback: true,
+    });
+  }
+
+  // Guard 4: Check HTML / JSON-LD structure for home, category, search, or listing pages
   if (isNonArticleHtml(resolvedUrlObj, html, jsonLdObjects, articleLd)) {
     return emptyResult({
       isNonArticlePage: true,
@@ -2645,28 +3223,20 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
   const isPubMed = resolvedUrlObj.hostname.toLowerCase().includes('pubmed.ncbi.nlm.nih.gov');
 
   // 1. Title Extraction (strictly from the page's own metadata/heading — NEVER from URL slug or PubMed ID)
-  let rawTitle =
-    extractMeta(html, 'citation_title') ||
-    extractMeta(html, 'DC.Title') ||
-    extractMeta(html, 'dc.title') ||
-    (typeof articleLd?.headline === 'string' ? articleLd.headline : '') ||
-    (typeof articleLd?.name === 'string' ? articleLd.name : '') ||
-    '';
+  let rawTitle = citationTitleMeta || ldHeadline || '';
 
   if (!rawTitle && html) {
     const pubmedH1 = html.match(/<h1[^>]+class=["'][^"']*heading-title[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i);
     if (pubmedH1?.[1]) rawTitle = stripHtmlToVisibleText(pubmedH1[1]);
   }
   if (!rawTitle && html) {
-    rawTitle = extractMeta(html, 'og:title') || extractMeta(html, 'twitter:title') || '';
+    rawTitle = ogTitleMeta || '';
   }
   if (!rawTitle && html) {
-    const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-    if (h1Match?.[1]) rawTitle = stripHtmlToVisibleText(h1Match[1]);
+    rawTitle = htmlH1Tag || '';
   }
   if (!rawTitle && html) {
-    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    if (titleMatch?.[1]) rawTitle = stripHtmlToVisibleText(titleMatch[1]);
+    rawTitle = htmlTitleTag || '';
   }
 
   let title = decodeHtmlEntities(rawTitle || '')
@@ -2681,10 +3251,6 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
   if (isInvalidArticleTitle(title, resolvedUrlObj.hostname)) {
     title = '';
   }
-
-  // 2. Authors Extraction (only real authors from the page — never invented)
-  const authors = extractArticleAuthors(html, articleLd);
-  const authorNameJoined = authors.join(', ');
 
   // 3. Journal / Publication Extraction (only real journal/publication from the page)
   let rawJournal =
@@ -2717,6 +3283,7 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
     !journal ||
     journal.length < 2 ||
     (isPubMed && /^pubmed(?:\s+central)?$/i.test(journal)) ||
+    isBotOrCookieWallTitle(journal) ||
     /^(?:just a moment.*|access denied.*|404|error)$/i.test(journal)
   ) {
     journal = '';
@@ -2759,12 +3326,6 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
 
   const publishedDate = normalizeArticleDate(rawDate);
 
-  // 5. DOI Extraction (strictly from the page — never randomized or defaulted to URL)
-  const doi = extractVerifiedDoi(html, articleLd);
-
-  // 6. Abstract Extraction (strictly from the page — never invented)
-  const summary = extractArticleAbstract(html, articleLd);
-
   // 7. Hero Image (strictly from page if present, never stock Unsplash fallback)
   const rawHero =
     (typeof articleLd?.image === 'string'
@@ -2775,61 +3336,17 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
     '';
   const heroImage = resolveImageUrl(rawHero, resolvedUrlObj.origin) || '';
 
-  // 8. Category suggestion from extracted text only
-  let category: FetchedArticleData['category'] = 'science';
-  const fullText = `${title} ${summary}`.toLowerCase();
-  if (/\b(?:brainwave|eeg|alpha|theta|delta|gamma)\b/.test(fullText)) {
-    category = 'brainwaves';
-  } else if (/\b(?:solfeggio|528\s*hz|chakra)\b/.test(fullText)) {
-    category = 'solfeggio';
-  } else if (/\b(?:sleep|rem|insomnia|bedtime)\b/.test(fullText)) {
-    category = 'sleep';
-  } else if (/\b(?:protocol|breathwork|breathing\s+routine)\b/.test(fullText)) {
-    category = 'protocols';
-  } else if (/\b(?:headphone|speaker|dac|transducer|audio\s+gear)\b/.test(fullText)) {
-    category = 'audio';
-  }
-
-  const verifiedFields: ArticleVerifiedFields = {
-    title: Boolean(title),
-    authors: authors.length > 0,
-    journal: Boolean(journal),
-    publishedDate: Boolean(publishedDate),
-    doi: Boolean(doi),
-    abstract: Boolean(summary),
-  };
-
-  return {
-    url: targetUrl,
+  return buildArticleResult(targetUrl, {
     title,
-    subtitle: '',
-    category,
-    publishedDate,
-    readTimeMinutes: summary ? Math.max(2, Math.min(15, Math.round(summary.length / 220))) : 0,
     authors,
-    author: {
-      name: authorNameJoined,
-      role: '',
-      credentials: '',
-      affiliations: '',
-      bio: '',
-      avatar: '',
-    },
-    sourceCitation: {
-      workTitle: title,
-      publication: journal,
-      yearOrDate: publishedDate,
-      doiOrArchive: doi,
-      copyrightNotice: '',
-    },
+    journal,
+    publishedDate,
+    doi,
     summary,
-    keyTakeaways: [],
-    tags: [],
-    content: summary ? [{ heading: 'Abstract', body: [summary] }] : [],
     heroImage,
-    verifiedFields,
     isNonArticlePage: false,
+    isBlockedPage: false,
     fetchNotice,
     wasFallback: !html,
-  };
+  });
 }
