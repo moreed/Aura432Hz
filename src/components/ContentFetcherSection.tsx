@@ -516,16 +516,26 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
             : 'No structured product fields were found on this page. Missing fields are marked "Not found".'
         );
       } else {
-        // Blog destination (strictly real page data — never invented defaults)
-        const res = await fetch('/api/fetch-article-metadata', {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            ...authHeaders,
-          },
-          body: JSON.stringify({ url: queryUrl }),
-        });
+        // Blog destination (strictly real page data — 20s timeout, never invented defaults)
+        const ARTICLE_FETCH_ERROR_MSG =
+          'Could not read this page. Paste the details manually or try another link.';
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 20_000);
+        let res: Response;
+        try {
+          res = await fetch('/api/fetch-article-metadata', {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              ...authHeaders,
+            },
+            body: JSON.stringify({ url: queryUrl }),
+            signal: controller.signal,
+          });
+        } finally {
+          window.clearTimeout(timeoutId);
+        }
 
         let data: any = null;
         try {
@@ -540,10 +550,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
 
         if (!res.ok || !data?.success || !data?.article) {
           setExtractedArticle(null);
-          setFetchError(
-            data?.error ||
-              'Could not fetch this article page to extract real data. Please verify the link and try again.'
-          );
+          setFetchError(ARTICLE_FETCH_ERROR_MSG);
           return;
         }
 
@@ -584,10 +591,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
 
       console.warn('[Fetcher] Science article extraction failed:', err);
       setExtractedArticle(null);
-      setFetchError(
-        err?.message ||
-          'Could not fetch this article page to extract real data. No placeholder preview was created.'
-      );
+      setFetchError('Could not read this page. Paste the details manually or try another link.');
     } finally {
       setIsFetching(false);
     }

@@ -2044,6 +2044,11 @@ const NON_ARTICLE_PAGE_WARNING =
 const BLOCKED_ARTICLE_PAGE_WARNING =
   'Could not read this page (blocked). Paste the title, authors and abstract manually or try another link.';
 
+const ARTICLE_FETCH_ERROR_WARNING =
+  'Could not read this page. Paste the details manually or try another link.';
+
+const ARTICLE_FETCH_TIMEOUT_MS = 20_000;
+
 function isExplicitSingleArticleUrl(urlObj: URL): boolean {
   const host = urlObj.hostname.toLowerCase();
   const path = urlObj.pathname.replace(/\/+$/, '') || '/';
@@ -2880,7 +2885,7 @@ async function fetchPubMedViaEutils(pmid: string, targetUrl: string): Promise<Fe
         'User-Agent': 'Aura432Hz-Sanctuary/1.0 (+https://www.aura432hz.com)',
         Accept: 'application/xml, text/xml;q=0.9, */*;q=0.8',
       },
-      signal: AbortSignal.timeout(9000),
+      signal: AbortSignal.timeout(ARTICLE_FETCH_TIMEOUT_MS),
     });
 
     if (!res.ok) {
@@ -2891,7 +2896,8 @@ async function fetchPubMedViaEutils(pmid: string, targetUrl: string): Promise<Fe
         publishedDate: '',
         doi: '',
         summary: '',
-        fetchNotice: `NCBI E-utilities returned HTTP ${res.status} for PubMed ID ${pmid}. Missing fields are marked "Not found".`,
+        isBlockedPage: true,
+        fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
         wasFallback: true,
       });
     }
@@ -2906,7 +2912,8 @@ async function fetchPubMedViaEutils(pmid: string, targetUrl: string): Promise<Fe
         publishedDate: '',
         doi: '',
         summary: '',
-        fetchNotice: `No PubMed record was returned by NCBI E-utilities for ID ${pmid}. Missing fields are marked "Not found".`,
+        isBlockedPage: true,
+        fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
         wasFallback: true,
       });
     }
@@ -2920,7 +2927,8 @@ async function fetchPubMedViaEutils(pmid: string, targetUrl: string): Promise<Fe
       publishedDate: '',
       doi: '',
       summary: '',
-      fetchNotice: 'Could not reach NCBI E-utilities for this PubMed link. Missing fields are marked "Not found".',
+      isBlockedPage: true,
+      fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
       wasFallback: true,
     });
   }
@@ -2934,7 +2942,7 @@ async function fetchPmcViaEuropePmc(pmcid: string, targetUrl: string): Promise<F
         'User-Agent': 'Aura432Hz-Sanctuary/1.0 (+https://www.aura432hz.com)',
         Accept: 'application/json',
       },
-      signal: AbortSignal.timeout(9000),
+      signal: AbortSignal.timeout(ARTICLE_FETCH_TIMEOUT_MS),
     });
 
     if (!res.ok) {
@@ -2945,7 +2953,8 @@ async function fetchPmcViaEuropePmc(pmcid: string, targetUrl: string): Promise<F
         publishedDate: '',
         doi: '',
         summary: '',
-        fetchNotice: `Europe PMC API returned HTTP ${res.status} for ${pmcid}. Missing fields are marked "Not found".`,
+        isBlockedPage: true,
+        fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
         wasFallback: true,
       });
     }
@@ -2964,7 +2973,8 @@ async function fetchPmcViaEuropePmc(pmcid: string, targetUrl: string): Promise<F
         publishedDate: '',
         doi: '',
         summary: '',
-        fetchNotice: `No PMC record was returned by Europe PMC for ${pmcid}. Missing fields are marked "Not found".`,
+        isBlockedPage: true,
+        fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
         wasFallback: true,
       });
     }
@@ -2973,7 +2983,7 @@ async function fetchPmcViaEuropePmc(pmcid: string, targetUrl: string): Promise<F
     const rawTitle = typeof rec.title === 'string' ? stripXmlText(rec.title) : '';
     const title = isInvalidArticleTitle(rawTitle, 'pmc.ncbi.nlm.nih.gov') ? '' : rawTitle;
 
-    // 2. Authors
+    // 2. Authors (prefer full firstName + lastName over abbreviated fullName like "Dubey P")
     const authors: string[] = [];
     const seenAuthors = new Set<string>();
     const addAuthor = (raw: unknown) => {
@@ -2990,13 +3000,13 @@ async function fetchPmcViaEuropePmc(pmcid: string, targetUrl: string): Promise<F
     const authorEntries = Array.isArray(rec.authorList?.author) ? rec.authorList.author : [];
     for (const a of authorEntries) {
       if (!a || typeof a !== 'object') continue;
-      if (typeof a.fullName === 'string' && a.fullName.trim()) {
-        addAuthor(a.fullName);
-      } else if (typeof a.firstName === 'string' && typeof a.lastName === 'string') {
+      if (typeof a.firstName === 'string' && a.firstName.trim() && typeof a.lastName === 'string' && a.lastName.trim()) {
         addAuthor(`${a.firstName} ${a.lastName}`);
-      } else if (typeof a.lastName === 'string') {
+      } else if (typeof a.fullName === 'string' && a.fullName.trim()) {
+        addAuthor(a.fullName);
+      } else if (typeof a.lastName === 'string' && a.lastName.trim()) {
         addAuthor(a.lastName);
-      } else if (typeof a.collectiveName === 'string') {
+      } else if (typeof a.collectiveName === 'string' && a.collectiveName.trim()) {
         addAuthor(a.collectiveName);
       }
       if (authors.length >= 20) break;
@@ -3029,12 +3039,17 @@ async function fetchPmcViaEuropePmc(pmcid: string, targetUrl: string): Promise<F
     // 5. DOI
     const doi = cleanDoiString(typeof rec.doi === 'string' ? rec.doi : '');
 
-    // 6. Abstract
+    // 6. Abstract (format structured <h4> section labels cleanly)
     let summary = '';
     if (typeof rec.abstractText === 'string' && rec.abstractText.trim()) {
-      const cleanedAbs = stripHtmlToVisibleText(rec.abstractText)
+      const formattedHtml = rec.abstractText.replace(
+        /<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi,
+        (_, heading) => `\n${stripXmlText(heading)}: `
+      );
+      const cleanedAbs = stripHtmlToVisibleText(formattedHtml)
         .replace(/^abstract\s*:?\s*/i, '')
-        .replace(/\s+/g, ' ')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/\n\s*\n+/g, '\n\n')
         .trim()
         .slice(0, 4000);
       if (cleanedAbs && !isBoilerplateAbstract(cleanedAbs)) {
@@ -3059,7 +3074,8 @@ async function fetchPmcViaEuropePmc(pmcid: string, targetUrl: string): Promise<F
       publishedDate: '',
       doi: '',
       summary: '',
-      fetchNotice: 'Could not reach Europe PMC API for this PMC link. Missing fields are marked "Not found".',
+      isBlockedPage: true,
+      fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
       wasFallback: true,
     });
   }
@@ -3120,7 +3136,7 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'en-US,en;q=0.9',
       },
-      signal: AbortSignal.timeout(9000),
+      signal: AbortSignal.timeout(ARTICLE_FETCH_TIMEOUT_MS),
     });
     httpStatus = res.status;
     if (finalUrl && finalUrl.startsWith('http')) {
@@ -3133,11 +3149,15 @@ export async function fetchArticleMetadata(targetUrl: string): Promise<FetchedAr
       try {
         html = await readResponseTextWithLimit(res, 256 * 1024);
       } catch {}
-      fetchNotice = `Source page returned HTTP ${res.status}. Only verified fields found on the page are populated.`;
+      fetchNotice = ARTICLE_FETCH_ERROR_WARNING;
     }
   } catch (err) {
     console.warn(`[ArticleFetcher] Direct HTML fetch failed for ${targetUrl}:`, err);
-    fetchNotice = 'Could not read the full article page HTML directly. Missing fields are left empty.';
+    return emptyResult({
+      isBlockedPage: true,
+      fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
+      wasFallback: true,
+    });
   }
 
   let resolvedUrlObj = urlObj;

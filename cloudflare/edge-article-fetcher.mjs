@@ -12,6 +12,11 @@ const NON_ARTICLE_PAGE_WARNING =
 const BLOCKED_ARTICLE_PAGE_WARNING =
   'Could not read this page (blocked). Paste the title, authors and abstract manually or try another link.';
 
+const ARTICLE_FETCH_ERROR_WARNING =
+  'Could not read this page. Paste the details manually or try another link.';
+
+const ARTICLE_FETCH_TIMEOUT_MS = 20_000;
+
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 
 function decodeHtmlEntities(str) {
@@ -735,24 +740,31 @@ async function readResponseTextWithLimit(res, maxBytes = MAX_HTML_BYTES) {
   return new TextDecoder('utf-8', { fatal: false }).decode(merged);
 }
 
-async function safeEdgeFetch(initialUrl, headers, maxRedirects = 4) {
+async function safeEdgeFetch(initialUrl, headers, maxRedirects = 4, timeoutMs = ARTICLE_FETCH_TIMEOUT_MS) {
   let currentUrl = validateSafeUrl(initialUrl).href;
-  for (let hop = 0; hop <= maxRedirects; hop++) {
-    const response = await fetch(currentUrl, {
-      method: 'GET',
-      headers,
-      redirect: 'manual',
-    });
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get('location');
-      if (!location) return { response, finalUrl: currentUrl };
-      const nextUrl = new URL(location, currentUrl).href;
-      currentUrl = validateSafeUrl(nextUrl).href;
-      continue;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      const response = await fetch(currentUrl, {
+        method: 'GET',
+        headers,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        if (!location) return { response, finalUrl: currentUrl };
+        const nextUrl = new URL(location, currentUrl).href;
+        currentUrl = validateSafeUrl(nextUrl).href;
+        continue;
+      }
+      return { response, finalUrl: currentUrl };
     }
-    return { response, finalUrl: currentUrl };
+    throw new Error('Too many redirects while fetching external URL.');
+  } finally {
+    clearTimeout(timer);
   }
-  throw new Error('Too many redirects while fetching external URL.');
 }
 
 function extractPubMedId(urlObj) {
@@ -1013,7 +1025,8 @@ async function fetchPubMedViaEutils(pmid, targetUrl) {
         publishedDate: '',
         doi: '',
         summary: '',
-        fetchNotice: `NCBI E-utilities returned HTTP ${res.status} for PubMed ID ${pmid}. Missing fields are marked "Not found".`,
+        isBlockedPage: true,
+        fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
         wasFallback: true,
       });
     }
@@ -1028,7 +1041,8 @@ async function fetchPubMedViaEutils(pmid, targetUrl) {
         publishedDate: '',
         doi: '',
         summary: '',
-        fetchNotice: `No PubMed record was returned by NCBI E-utilities for ID ${pmid}. Missing fields are marked "Not found".`,
+        isBlockedPage: true,
+        fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
         wasFallback: true,
       });
     }
@@ -1041,7 +1055,8 @@ async function fetchPubMedViaEutils(pmid, targetUrl) {
       publishedDate: '',
       doi: '',
       summary: '',
-      fetchNotice: 'Could not reach NCBI E-utilities for this PubMed link. Missing fields are marked "Not found".',
+      isBlockedPage: true,
+      fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
       wasFallback: true,
     });
   }
@@ -1063,7 +1078,8 @@ async function fetchPmcViaEuropePmc(pmcid, targetUrl) {
         publishedDate: '',
         doi: '',
         summary: '',
-        fetchNotice: `Europe PMC API returned HTTP ${res.status} for ${pmcid}. Missing fields are marked "Not found".`,
+        isBlockedPage: true,
+        fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
         wasFallback: true,
       });
     }
@@ -1082,7 +1098,8 @@ async function fetchPmcViaEuropePmc(pmcid, targetUrl) {
         publishedDate: '',
         doi: '',
         summary: '',
-        fetchNotice: `No PMC record was returned by Europe PMC for ${pmcid}. Missing fields are marked "Not found".`,
+        isBlockedPage: true,
+        fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
         wasFallback: true,
       });
     }
@@ -1106,13 +1123,13 @@ async function fetchPmcViaEuropePmc(pmcid, targetUrl) {
     const authorEntries = Array.isArray(rec.authorList?.author) ? rec.authorList.author : [];
     for (const a of authorEntries) {
       if (!a || typeof a !== 'object') continue;
-      if (typeof a.fullName === 'string' && a.fullName.trim()) {
-        addAuthor(a.fullName);
-      } else if (typeof a.firstName === 'string' && typeof a.lastName === 'string') {
+      if (typeof a.firstName === 'string' && a.firstName.trim() && typeof a.lastName === 'string' && a.lastName.trim()) {
         addAuthor(`${a.firstName} ${a.lastName}`);
-      } else if (typeof a.lastName === 'string') {
+      } else if (typeof a.fullName === 'string' && a.fullName.trim()) {
+        addAuthor(a.fullName);
+      } else if (typeof a.lastName === 'string' && a.lastName.trim()) {
         addAuthor(a.lastName);
-      } else if (typeof a.collectiveName === 'string') {
+      } else if (typeof a.collectiveName === 'string' && a.collectiveName.trim()) {
         addAuthor(a.collectiveName);
       }
       if (authors.length >= 20) break;
@@ -1144,9 +1161,14 @@ async function fetchPmcViaEuropePmc(pmcid, targetUrl) {
 
     let summary = '';
     if (typeof rec.abstractText === 'string' && rec.abstractText.trim()) {
-      const cleanedAbs = stripHtmlToVisibleText(rec.abstractText)
+      const formattedHtml = rec.abstractText.replace(
+        /<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi,
+        (_, heading) => `\n${stripXmlText(heading)}: `
+      );
+      const cleanedAbs = stripHtmlToVisibleText(formattedHtml)
         .replace(/^abstract\s*:?\s*/i, '')
-        .replace(/\s+/g, ' ')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/\n\s*\n+/g, '\n\n')
         .trim()
         .slice(0, 4000);
       if (cleanedAbs && !isBoilerplateAbstract(cleanedAbs)) {
@@ -1170,7 +1192,8 @@ async function fetchPmcViaEuropePmc(pmcid, targetUrl) {
       publishedDate: '',
       doi: '',
       summary: '',
-      fetchNotice: 'Could not reach Europe PMC API for this PMC link. Missing fields are marked "Not found".',
+      isBlockedPage: true,
+      fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
       wasFallback: true,
     });
   }
@@ -1220,10 +1243,21 @@ export async function fetchEdgeArticleMetadata(targetUrl) {
       try {
         html = await readResponseTextWithLimit(res, 256 * 1024);
       } catch {}
-      fetchNotice = `Source page returned HTTP ${res.status}. Only verified fields found on the page are populated.`;
+      fetchNotice = ARTICLE_FETCH_ERROR_WARNING;
     }
   } catch {
-    fetchNotice = 'Could not read the full article page HTML directly. Missing fields are left empty.';
+    return buildArticleResult(targetUrl, {
+      title: '',
+      authors: [],
+      journal: '',
+      publishedDate: '',
+      doi: '',
+      summary: '',
+      isNonArticlePage: false,
+      isBlockedPage: true,
+      fetchNotice: ARTICLE_FETCH_ERROR_WARNING,
+      wasFallback: true,
+    });
   }
 
   let resolvedUrlObj = urlObj;
