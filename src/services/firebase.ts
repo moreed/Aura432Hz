@@ -1,6 +1,8 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getFirestore,
+  initializeFirestore,
+  Firestore,
   doc,
   getDoc,
   setDoc,
@@ -127,9 +129,22 @@ const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 const designatedDatabaseId =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
   'ai-studio-aura432hzhealing-85fbf363-4de8-4570-b8b7-2edc94e71319';
-export const db = designatedDatabaseId
-  ? getFirestore(app, designatedDatabaseId)
-  : getFirestore(app);
+
+function initSanctuaryFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      { experimentalForceLongPolling: true },
+      designatedDatabaseId || undefined
+    );
+  } catch {
+    return designatedDatabaseId
+      ? getFirestore(app, designatedDatabaseId)
+      : getFirestore(app);
+  }
+}
+
+export const db = initSanctuaryFirestore();
 
 export const auth = getAuth(app);
 export function getSanctuaryAuth() {
@@ -750,18 +765,146 @@ export async function signInAsGuestOneClick(_requestedRole: 'user' = 'user'): Pr
   return guestProfile;
 }
 
-// Sync or create user profile in Firestore
+function decodeFirestoreRestValue(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('nullValue' in val) return null;
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('arrayValue' in val) {
+    const vals = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return vals.map(decodeFirestoreRestValue);
+  }
+  if ('mapValue' in val) {
+    const fields = val.mapValue?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function fetchFirestoreDocViaRest(
+  collectionName: string,
+  docId: string,
+  idToken: string
+): Promise<Record<string, any> | null> {
+  const projectId = (firebaseConfig as { projectId?: string }).projectId;
+  if (!projectId || !idToken || !docId) return null;
+  const dbId = designatedDatabaseId || '(default)';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+  try {
+    const controller = new AbortController();
+    const timer = typeof window !== 'undefined' ? window.setTimeout(() => controller.abort(), 8000) : null;
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as { fields?: Record<string, any> } | null;
+      const fields = json?.fields;
+      if (!fields || typeof fields !== 'object') return null;
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(fields)) {
+        out[k] = decodeFirestoreRestValue(v);
+      }
+      return out;
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  }
+}
+
+function readCachedUserProfile(uid: string): Partial<UserProfile> | null {
+  if (typeof localStorage === 'undefined' || !uid) return null;
+  try {
+    const raw = localStorage.getItem(`aura_fb_profile_cache_${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Partial<UserProfile>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUserProfile(profile: UserProfile): void {
+  if (typeof localStorage === 'undefined' || !profile?.uid) return;
+  try {
+    localStorage.setItem(`aura_fb_profile_cache_${profile.uid}`, JSON.stringify(profile));
+  } catch {}
+}
+
+function isFirestoreOfflineError(err: any): boolean {
+  const code = typeof err?.code === 'string' ? err.code.toLowerCase() : '';
+  const msg = typeof err?.message === 'string' ? err.message.toLowerCase() : '';
+  return (
+    code === 'unavailable' ||
+    code === 'failed-precondition' ||
+    msg.includes('client is offline') ||
+    msg.includes('offline') ||
+    msg.includes('could not reach cloud firestore')
+  );
+}
+
+// Sync or create user profile in Firestore (with REST + offline-safe fallback)
 export async function syncUserProfile(
   fbUser: FirebaseUser,
   overrides?: Partial<FirebaseUser>,
   forcedRole?: 'admin' | 'user'
 ): Promise<UserProfile> {
   const userRef = doc(db, 'users', fbUser.uid);
-  const snap = await getDoc(userRef);
+  let existingFromDb: UserProfile | null = null;
+  let firestoreReachable = true;
 
-  const email = overrides?.email || fbUser.email || `user_${fbUser.uid.slice(0, 6)}@aura432.sanctuary`;
-  const displayName = overrides?.displayName || fbUser.displayName || (email.split('@')[0]);
-  const photoURL = fbUser.photoURL || `https://api.dicebear.com/7.x/bottts/svg?seed=${fbUser.uid}`;
+  try {
+    const snap = await getDoc(userRef);
+    if (snap.exists()) {
+      existingFromDb = snap.data() as UserProfile;
+    }
+  } catch (err: any) {
+    firestoreReachable = false;
+    if (!isFirestoreOfflineError(err)) {
+      console.debug('[Auth] Firestore user profile read notice:', err?.message || err);
+    }
+    // Fallback to authenticated Firestore REST API (bypasses WebChannel/proxy blocks)
+    try {
+      const idToken = await fbUser.getIdToken();
+      const restDoc = await fetchFirestoreDocViaRest('users', fbUser.uid, idToken);
+      if (restDoc) {
+        existingFromDb = normalizeUserProfile(fbUser.uid, restDoc as Partial<UserProfile>);
+      }
+    } catch {}
+  }
+
+  const cachedProfile = !existingFromDb ? readCachedUserProfile(fbUser.uid) : null;
+  const email =
+    overrides?.email ||
+    fbUser.email ||
+    existingFromDb?.email ||
+    cachedProfile?.email ||
+    `user_${fbUser.uid.slice(0, 6)}@aura432.sanctuary`;
+  const displayName =
+    overrides?.displayName ||
+    fbUser.displayName ||
+    existingFromDb?.displayName ||
+    cachedProfile?.displayName ||
+    email.split('@')[0];
+  const photoURL =
+    fbUser.photoURL ||
+    existingFromDb?.photoURL ||
+    cachedProfile?.photoURL ||
+    `https://api.dicebear.com/7.x/bottts/svg?seed=${fbUser.uid}`;
 
   // STRICT SECURITY INVARIANT: Only the authorized administrator with active server-verified session can be Admin
   const isDefaultAdmin = isAuthorizedAdminEmail(email) && (forcedRole === 'admin' || !!getActiveAdminSession());
@@ -774,20 +917,22 @@ export async function syncUserProfile(
     try {
       const inviteDocId = normalizeEmailToDocId(email);
       if (inviteDocId) {
-        const inviteSnap = await getDoc(doc(db, 'team_invites', inviteDocId));
-        if (inviteSnap.exists()) {
-          const inviteData = inviteSnap.data() as {
-            role?: string;
-            permissions?: UserPermission[];
-            status?: string;
-          };
-          if (
-            inviteData?.role === 'team' &&
-            inviteData?.status !== 'suspended' &&
-            Array.isArray(inviteData.permissions)
-          ) {
-            invitedTeamPermissions = inviteData.permissions;
+        let inviteData: { role?: string; permissions?: UserPermission[]; status?: string } | null = null;
+        if (firestoreReachable) {
+          const inviteSnap = await getDoc(doc(db, 'team_invites', inviteDocId));
+          if (inviteSnap.exists()) {
+            inviteData = inviteSnap.data() as any;
           }
+        } else {
+          const idToken = await fbUser.getIdToken();
+          inviteData = (await fetchFirestoreDocViaRest('team_invites', inviteDocId, idToken)) as any;
+        }
+        if (
+          inviteData?.role === 'team' &&
+          inviteData?.status !== 'suspended' &&
+          Array.isArray(inviteData.permissions)
+        ) {
+          invitedTeamPermissions = inviteData.permissions;
         }
       }
     } catch (inviteErr) {
@@ -795,8 +940,9 @@ export async function syncUserProfile(
     }
   }
 
-  if (snap.exists()) {
-    const existing = snap.data() as UserProfile;
+  const existing = existingFromDb || (cachedProfile ? normalizeUserProfile(fbUser.uid, cachedProfile) : null);
+
+  if (existing) {
     const persistedRole: UserRole =
       existing.role === 'admin' && isAuthorizedAdminEmail(existing.email)
         ? 'admin'
@@ -821,12 +967,22 @@ export async function syncUserProfile(
       role: isDefaultAdmin ? 'admin' : persistedRole,
       ...(effectivePermissions !== undefined ? { permissions: effectivePermissions } : {}),
     };
-    await setDoc(userRef, updatedForDb, { merge: true });
+
+    if (firestoreReachable) {
+      try {
+        await setDoc(userRef, updatedForDb, { merge: true });
+      } catch (writeErr) {
+        console.debug('[Auth] Deferred Firestore profile update notice:', writeErr);
+      }
+    }
+
     // Enforce server-verified admin session on the active runtime profile without mutating stored DB role
-    return {
+    const runtimeProfile: UserProfile = {
       ...updatedForDb,
       role: isDefaultAdmin ? 'admin' : persistedRole === 'team' ? 'team' : 'user',
     };
+    writeCachedUserProfile(runtimeProfile);
+    return runtimeProfile;
   } else {
     const assignedRole: UserRole = isDefaultAdmin
       ? 'admin'
@@ -848,13 +1004,20 @@ export async function syncUserProfile(
       createdAt: now,
       lastLoginAt: now,
     };
-    await setDoc(userRef, newUser);
 
-    // Automated Welcome Email System for all newly registered users
-    import('./emailService')
-      .then(({ sendWelcomeEmail }) => sendWelcomeEmail(newUser))
-      .catch((e) => console.debug('Welcome email auto-dispatch notice:', e));
+    if (firestoreReachable) {
+      try {
+        await setDoc(userRef, newUser);
+        // Automated Welcome Email System for all newly registered users
+        import('./emailService')
+          .then(({ sendWelcomeEmail }) => sendWelcomeEmail(newUser))
+          .catch((e) => console.debug('Welcome email auto-dispatch notice:', e));
+      } catch (writeErr) {
+        console.debug('[Auth] Deferred Firestore new profile write notice:', writeErr);
+      }
+    }
 
+    writeCachedUserProfile(newUser);
     return newUser;
   }
 }
