@@ -49,7 +49,10 @@ class AffiliateStorageService {
           if (validItems.length > 0) {
             this.products = validItems.map((item: AffiliateProduct) => {
               const defaultProd = defaultList.find((p) => p && p.id === item.id);
-              const resolvedImg = item.imageUrl || item.photos?.[0] || defaultProd?.imageUrl;
+              const resolvedImg =
+                item.imageUrl === ''
+                  ? ''
+                  : item.productImage?.url || item.imageUrl || item.photos?.[0] || defaultProd?.imageUrl;
               return {
                 ...item,
                 imageUrl: resolvedImg,

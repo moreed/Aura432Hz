@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { MONETIZATION_CONFIG } from '../config/monetization';
 import { analytics } from '../services/analytics';
-import { sanitizeExternalUrl } from '../services/safeUrl';
+import { sanitizeExternalUrl, sanitizeHttpsImageUrl } from '../services/safeUrl';
 
 export interface RetailerOption {
   sellerName: string;
@@ -35,6 +35,11 @@ export interface CuratedAffiliateProduct {
   lastCheckedDate: string;
   availabilityCaveat: string;
   imageUrl?: string;
+  productImage?: {
+    url: string;
+    alt: string;
+    credit?: string;
+  };
   whyItFits: string;
   strengths: string[];
   limitations: string[];
@@ -63,11 +68,36 @@ export const AffiliateProductCard: React.FC<AffiliateProductCardProps> = ({
     });
   };
 
+  const mainImageUrl = sanitizeHttpsImageUrl(
+    product.productImage?.url || product.imageUrl
+  );
+  const mainImageAlt = product.productImage?.alt?.trim() || product.name;
+  const mainImageCredit = product.productImage?.credit?.trim();
+
   return (
     <article
       className="bg-slate-900/70 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-xl flex flex-col justify-between transition-all hover:border-slate-700/80 group space-y-4"
       aria-label={`Product review: ${product.name}`}
     >
+      {mainImageUrl && (
+        <figure className="space-y-1.5">
+          <div className="rounded-2xl overflow-hidden bg-slate-950/70 border border-slate-800 flex items-center justify-center p-2">
+            <img
+              src={mainImageUrl}
+              alt={mainImageAlt}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              className="max-h-56 w-auto h-auto object-contain rounded-xl"
+            />
+          </div>
+          {mainImageCredit && (
+            <figcaption className="text-[11px] text-slate-400 leading-snug">
+              {mainImageCredit}
+            </figcaption>
+          )}
+        </figure>
+      )}
+
       {/* Top Meta Bar */}
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-slate-400">

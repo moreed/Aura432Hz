@@ -39,6 +39,11 @@ export interface SpiritualProduct {
   soundDemoType?: 'bowl' | 'chime' | 'fork' | 'stage' | 'crystal' | 'bundle';
   imageUrl?: string;
   photos?: string[];
+  productImage?: {
+    url: string;
+    alt: string;
+    credit?: string;
+  };
 }
 
 export const SPIRITUAL_AND_AUDIO_PRODUCTS: SpiritualProduct[] = [

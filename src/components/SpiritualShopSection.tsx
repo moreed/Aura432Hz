@@ -26,6 +26,7 @@ import { SpiritualProduct, SPIRITUAL_AND_AUDIO_PRODUCTS } from '../data/spiritua
 import { affiliateStorage, AffiliateProduct } from '../services/affiliateStorage';
 import { MinimalPermissionUser } from '../services/teamPermissions';
 import { applyPageSeo } from '../services/seo';
+import { sanitizeHttpsImageUrl } from '../services/safeUrl';
 
 const ShopAddProductModal = React.lazy(() =>
   import('./ShopAddProductModal').then((m) => ({ default: m.ShopAddProductModal }))
@@ -266,22 +267,30 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
                 )}
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-80 overflow-y-auto pr-1">
-                {catalogProducts.map((product) => (
+                {catalogProducts.map((product) => {
+                  const mainImgUrl = sanitizeHttpsImageUrl(
+                    product.productImage?.url ||
+                      product.imageUrl ||
+                      (product.imageUrl === undefined ? product.photos?.[0] : '')
+                  );
+                  const mainImgAlt = product.productImage?.alt?.trim() || product.name;
+                  const mainImgCredit = product.productImage?.credit?.trim();
+                  return (
                   <div
                     key={product.id}
                     className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 hover:border-amber-500/40 flex items-center justify-between gap-2.5 transition-colors"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      {(product.imageUrl || product.photos?.[0]) ? (
-                        <img
-                          src={product.imageUrl || product.photos?.[0]}
-                          alt={product.name}
-                          className="w-10 h-10 rounded-lg object-cover border border-slate-800 shrink-0 bg-slate-900"
-                        />
-                      ) : (
-                        <div className="w-10 h-10 rounded-lg border border-slate-800 shrink-0 bg-slate-900 flex items-center justify-center text-amber-300">
-                          <ShoppingBag className="w-4 h-4" />
-                        </div>
+                      {mainImgUrl && (
+                        <figure className="shrink-0 space-y-0.5">
+                          <img
+                            src={mainImgUrl}
+                            alt={mainImgAlt}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="max-w-12 max-h-12 w-auto h-auto rounded-lg object-contain border border-slate-800 bg-slate-900"
+                          />
+                        </figure>
                       )}
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-slate-100 truncate">
@@ -290,6 +299,11 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
                         <div className="text-[10px] text-slate-400 truncate">
                           {product.affiliatePartner || product.brand} &bull; <span className="text-amber-300 font-mono">{product.price}</span>
                         </div>
+                        {mainImgUrl && mainImgCredit && (
+                          <div className="text-[9px] text-slate-500 truncate">
+                            {mainImgCredit}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -318,7 +332,8 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

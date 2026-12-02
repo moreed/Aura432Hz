@@ -9,6 +9,7 @@ import { FetchedProductData, FetchedArticleData } from '../server/metadataFetche
 import { affiliateStorage, AffiliateProduct } from './affiliateStorage';
 import { editorialStorage, EditorialArticle, ArticleCategory } from './editorialStorage';
 import { getAdminAuthHeaders } from './adminAuth';
+import { sanitizeHttpsImageUrl } from './safeUrl';
 
 export type StagedDraftStatus = 'pending_review' | 'approved' | 'rejected' | 'discarded';
 
@@ -618,6 +619,29 @@ class StagingStorageService {
         return 'bowl';
       };
 
+      const resolvedMainImageUrl = sanitizeHttpsImageUrl(
+        p.productImage?.url ||
+          p.image ||
+          (p.image === undefined ? p.photos?.[0] : '') ||
+          ''
+      );
+      const resolvedPhotos = Array.isArray(p.photos)
+        ? p.photos.map((u) => sanitizeHttpsImageUrl(u)).filter(Boolean)
+        : [];
+      const finalPhotos =
+        resolvedMainImageUrl && !resolvedPhotos.includes(resolvedMainImageUrl)
+          ? [resolvedMainImageUrl, ...resolvedPhotos]
+          : resolvedPhotos;
+      const resolvedProductImage = resolvedMainImageUrl
+        ? {
+            url: resolvedMainImageUrl,
+            alt: typeof p.productImage?.alt === 'string' ? p.productImage.alt : '',
+            ...(typeof p.productImage?.credit === 'string' && p.productImage.credit.trim()
+              ? { credit: p.productImage.credit.trim() }
+              : {}),
+          }
+        : undefined;
+
       const newAffiliateProduct: AffiliateProduct = {
         ...(existingProd || ({} as AffiliateProduct)),
         id: resolvedProductId,
@@ -661,17 +685,9 @@ class StagingStorageService {
         gradient: existingProd?.gradient || 'from-sky-950/80 via-slate-900 to-indigo-950/70',
         iconType: existingProd?.iconType || resolveIconType(cat),
         soundDemoType: existingProd?.soundDemoType || (cat === 'audio_headphones' || cat === 'audio_speakers_dacs' ? 'stage' : 'bowl'),
-        imageUrl:
-          p.image ||
-          p.photos?.[0] ||
-          existingProd?.imageUrl ||
-          'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
-        photos:
-          p.photos && p.photos.length > 0
-            ? p.photos
-            : existingProd?.photos || [
-                p.image || 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
-              ],
+        imageUrl: resolvedMainImageUrl,
+        photos: finalPhotos,
+        productImage: resolvedProductImage,
         clicksCount: existingProd?.clicksCount ?? 0,
         dateAdded: existingProd?.dateAdded || now,
         status: 'active',

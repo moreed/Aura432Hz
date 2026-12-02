@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { sanitizeExternalUrl } from '../services/safeUrl';
+import { sanitizeExternalUrl, sanitizeHttpsImageUrl } from '../services/safeUrl';
 import {
   ShoppingBag,
   ExternalLink,
@@ -26,29 +26,7 @@ import { stagingStorage } from '../services/stagingStorage';
 import { MinimalPermissionUser } from '../services/teamPermissions';
 import { ShopAddProductModal } from './ShopAddProductModal';
 import { ConfirmDialog } from './ConfirmDialog';
-
-const SAMPLE_FETCH_PRESETS = [
-  {
-    label: '432Hz Quartz Crystal Singing Bowl Set',
-    url: 'https://www.amazon.com/dp/B08XYZ432B/432hz-frosted-quartz-crystal-singing-bowl-set',
-    partner: 'Amazon Associates',
-  },
-  {
-    label: 'Sennheiser HD650 Reference Audiophile Headphones',
-    url: 'https://www.sweetwater.com/store/detail/HD650--sennheiser-hd-650-open-back-audiophile-headphones',
-    partner: 'Sweetwater / Direct',
-  },
-  {
-    label: 'Koshi Bamboo Wind Chimes (Aria 432Hz)',
-    url: 'https://www.thomann.de/intl/koshi_chime_aria_432hz.htm',
-    partner: 'Thomann Music',
-  },
-  {
-    label: 'GOTS Organic Cotton Cymatics 432Hz T-Shirt',
-    url: 'https://aura432hz.com/gear',
-    partner: 'Sanctuary Apparel',
-  },
-];
+import { ProductImageSlotField } from './ProductImageSlotField';
 
 interface AffiliateDashboardProps {
   isFullAdmin?: boolean;
@@ -74,7 +52,6 @@ export const AffiliateDashboard: React.FC<AffiliateDashboardProps> = ({
   const [isFetching, setIsFetching] = useState(false);
   const [fetchedData, setFetchedData] = useState<FetchedProductData | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
 
   // Edit / Manual Modal State
   const [editingProduct, setEditingProduct] = useState<AffiliateProduct | null>(null);
@@ -114,8 +91,28 @@ export const AffiliateDashboard: React.FC<AffiliateDashboardProps> = ({
 
     try {
       const data = await affiliateStorage.fetchProductFromUrl(target);
-      setFetchedData(data);
-      setActivePhotoIdx(0);
+      const safePhotos = Array.isArray(data.photos)
+        ? data.photos.map((u) => sanitizeHttpsImageUrl(u)).filter(Boolean)
+        : [];
+      const safeMain =
+        sanitizeHttpsImageUrl(data.productImage?.url) ||
+        sanitizeHttpsImageUrl(data.image) ||
+        safePhotos[0] ||
+        '';
+      setFetchedData({
+        ...data,
+        photos: safePhotos,
+        image: safeMain,
+        productImage: safeMain
+          ? {
+              url: safeMain,
+              alt: data.productImage?.alt || '',
+              ...(data.productImage?.credit?.trim()
+                ? { credit: data.productImage.credit.trim() }
+                : {}),
+            }
+          : undefined,
+      });
       setSuccessToast(`Successfully extracted metadata for: "${data.title.slice(0, 32)}..."`);
       setTimeout(() => setSuccessToast(null), 4000);
     } catch (err: any) {
@@ -161,7 +158,11 @@ export const AffiliateDashboard: React.FC<AffiliateDashboardProps> = ({
       gradient: 'from-sky-950/80 via-slate-900 to-indigo-950/70',
       iconType: fetchedData.category === 'apparel_fabrics' ? 'shirt' : 'bowl',
       soundDemoType: 'bowl',
-      photos: fetchedData.photos,
+      imageUrl: sanitizeHttpsImageUrl(fetchedData.productImage?.url || fetchedData.image),
+      photos: Array.isArray(fetchedData.photos) ? fetchedData.photos : [],
+      ...(fetchedData.productImage?.url
+        ? { productImage: { ...fetchedData.productImage } }
+        : {}),
       sampleReviews: fetchedData.sampleReviews,
       clicksCount: 0,
       dateAdded: new Date().toISOString(),
@@ -393,25 +394,6 @@ export const AffiliateDashboard: React.FC<AffiliateDashboardProps> = ({
           </button>
         </div>
 
-        {/* Quick Sample Presets for Instant 1-Click Testing */}
-        <div className="mt-3 flex items-center gap-2 flex-wrap text-xs">
-          <span className="text-slate-400 text-[11px] font-medium">Try 1-Click Samples:</span>
-          {SAMPLE_FETCH_PRESETS.map((preset, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => {
-                setFetchUrl(preset.url);
-                handleFetchLink(preset.url);
-              }}
-              className="px-2.5 py-1 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] transition-all flex items-center gap-1 cursor-pointer active:scale-95"
-            >
-              <span>{preset.label}</span>
-              <span className="text-[10px] text-sky-400 font-mono">({preset.partner.split(' ')[0]})</span>
-            </button>
-          ))}
-        </div>
-
         {/* Error Notice */}
         {fetchError && (
           <div className="mt-3 p-3 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs flex items-center gap-2">
@@ -463,39 +445,26 @@ export const AffiliateDashboard: React.FC<AffiliateDashboardProps> = ({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
-              {/* Photo Carousel & Gallery */}
-              <div className="md:col-span-4 space-y-2">
-                <div className="aspect-square rounded-2xl overflow-hidden bg-slate-900 border border-slate-800 relative">
-                  <img
-                    src={fetchedData.photos[activePhotoIdx] || fetchedData.image}
-                    alt={fetchedData.title}
-                    className="w-full h-full object-cover"
-                  />
-                  <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-slate-950/80 backdrop-blur-md text-[10px] text-amber-300 font-bold border border-slate-700">
-                    {fetchedData.badge}
-                  </div>
-                </div>
-
-                {fetchedData.photos.length > 1 && (
-                  <div className="flex flex-wrap items-center gap-1.5 pb-1">
-                    {fetchedData.photos.map((photo, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        onClick={() => setActivePhotoIdx(i)}
-                        className={`w-12 h-12 rounded-lg overflow-hidden border transition-all shrink-0 ${
-                          activePhotoIdx === i ? 'border-sky-400 ring-2 ring-sky-400/50' : 'border-slate-800 opacity-60'
-                        }`}
-                      >
-                        <img src={photo} alt="" className="w-full h-full object-cover" />
-                      </button>
-                    ))}
-                  </div>
-                )}
+              {/* Product Image Slot */}
+              <div className="md:col-span-5 space-y-2">
+                <ProductImageSlotField
+                  idPrefix="affiliate-dashboard-product-image"
+                  photos={fetchedData.photos}
+                  mainImageUrl={fetchedData.image}
+                  value={fetchedData.productImage}
+                  onChange={({ image, photos, productImage }) => {
+                    setFetchedData({
+                      ...fetchedData,
+                      image,
+                      photos,
+                      productImage,
+                    });
+                  }}
+                />
               </div>
 
               {/* Product Details Form & Review Quotes */}
-              <div className="md:col-span-8 space-y-3">
+              <div className="md:col-span-7 space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h3 className="text-base sm:text-lg font-bold text-white leading-snug">
@@ -622,12 +591,38 @@ export const AffiliateDashboard: React.FC<AffiliateDashboardProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filteredProducts.map((prod) => {
           const isCopied = copiedId === prod.id;
+          const cardImageUrl = sanitizeHttpsImageUrl(
+            prod.productImage?.url ||
+              prod.imageUrl ||
+              (prod.imageUrl === undefined ? prod.photos?.[0] : '')
+          );
+          const cardImageAlt = prod.productImage?.alt?.trim() || prod.name;
+          const cardImageCredit = prod.productImage?.credit?.trim();
           return (
             <div
               key={prod.id}
               className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 flex flex-col justify-between gap-3 shadow-md hover:border-slate-700 transition-all group"
             >
               <div className="space-y-2.5">
+                {cardImageUrl && (
+                  <figure className="space-y-1">
+                    <div className="rounded-xl overflow-hidden bg-slate-950/70 border border-slate-800/80 flex items-center justify-center p-1.5">
+                      <img
+                        src={cardImageUrl}
+                        alt={cardImageAlt}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="max-h-44 w-auto h-auto object-contain rounded-lg"
+                      />
+                    </div>
+                    {cardImageCredit && (
+                      <figcaption className="text-[10px] text-slate-400 leading-snug">
+                        {cardImageCredit}
+                      </figcaption>
+                    )}
+                  </figure>
+                )}
+
                 <div className="flex items-start justify-between gap-2">
                   <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 text-[10px] font-medium border border-slate-700">
                     <span>{prod.brand}</span>

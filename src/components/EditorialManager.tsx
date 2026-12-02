@@ -34,24 +34,6 @@ import { FullArticleTextField } from './FullArticleTextField';
 import { ArticleImageSlotField } from './ArticleImageSlotField';
 import { sanitizeArticleImageUrl } from '../services/safeUrl';
 
-const SAMPLE_ARTICLE_PRESETS = [
-  {
-    label: 'PubMed (NCBI): 432Hz vs 440Hz Clinical Pilot on Heart Rate Variability',
-    url: 'https://pubmed.ncbi.nlm.nih.gov/31221443/music-tuned-to-432-hz-versus-440-hz-pilot-study',
-    journal: 'PubMed Central',
-  },
-  {
-    label: 'Journal of Acoustic Ecology: Sacred Geometry & 432Hz Liquid Cymatics',
-    url: 'https://www.nature.com/articles/s41598-020-0432-cymatics-water-frequency',
-    journal: 'Nature Acoustics',
-  },
-  {
-    label: 'Acoustic Neuroscience: Vagal Nerve Autonomic Modulation Through Harmonic Chimes',
-    url: 'https://www.sciencedirect.com/science/article/pii/S030645222030432X',
-    journal: 'ScienceDirect',
-  },
-];
-
 interface EditorialManagerProps {
   onArticleSaved?: (article: EditorialArticle) => void;
   initialEditArticleId?: string | null;
@@ -1142,25 +1124,6 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({
                   </>
                 )}
               </button>
-            </div>
-
-            {/* Sample Links */}
-            <div className="mt-3 flex items-center gap-2 flex-wrap text-xs">
-              <span className="text-slate-400 text-[11px] font-medium">Try 1-Click Samples:</span>
-              {SAMPLE_ARTICLE_PRESETS.map((preset, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => {
-                    setFetchUrl(preset.url);
-                    handleFetchArticle(preset.url);
-                  }}
-                  className="px-2.5 py-1 rounded-xl bg-slate-800/80 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-700 text-[11px] transition-all flex items-center gap-1 cursor-pointer active:scale-95"
-                >
-                  <span className="truncate max-w-[280px]">{preset.label}</span>
-                  <span className="text-[10px] text-sky-400 font-mono">({preset.journal})</span>
-                </button>
-              ))}
             </div>
 
             {/* Error Message */}

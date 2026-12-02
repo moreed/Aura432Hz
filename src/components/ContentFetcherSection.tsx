@@ -1,5 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { sanitizeExternalUrl, sanitizeArticleImageUrl } from '../services/safeUrl';
+import {
+  sanitizeExternalUrl,
+  sanitizeArticleImageUrl,
+  sanitizeHttpsImageUrl,
+} from '../services/safeUrl';
 import {
   Download,
   ShoppingBag,
@@ -33,6 +37,7 @@ import { getAdminAuthHeaders } from '../services/adminAuth';
 import { MinimalPermissionUser } from '../services/teamPermissions';
 import { FullArticleTextField } from './FullArticleTextField';
 import { ArticleImageSlotField } from './ArticleImageSlotField';
+import { ProductImageSlotField } from './ProductImageSlotField';
 
 const CATEGORY_PAGE_WARNING =
   'This looks like a category page. Paste a specific product link.';
@@ -261,47 +266,6 @@ export const SANCTUARY_HARMONICS = [
   { value: 'Acoustic Pure Resonance (Broadband Analog Natural)', label: 'Acoustic Pure Resonance — Broadband Analog Natural' },
 ];
 
-const SHOP_PRESETS = [
-  {
-    label: '432Hz Quartz Crystal Singing Bowl (8-Inch A Note - Verified Photos)',
-    url: 'https://www.amazon.com/dp/B07CY1CCDY/quartz-crystal-singing-bowl-432hz',
-    partner: 'Amazon Associates',
-  },
-  {
-    label: 'Koshi Bamboo Wind Chimes Aria 432Hz (Handmade - Verified Photos)',
-    url: 'https://www.amazon.com/dp/B07HKPC2P4/koshi-aria-wind-chimes',
-    partner: 'Amazon Associates',
-  },
-  {
-    label: 'Sennheiser HD650 Audiophile Headphones (Verified High-Res Photos)',
-    url: 'https://www.amazon.com/dp/B07Q9MJKBV/sennheiser-hd-650-open-back-audiophile-headphones',
-    partner: 'Amazon Associates',
-  },
-  {
-    label: 'Audio-Technica ATH-M50x Studio Headphones (18 Multi-Angle Real Photos)',
-    url: 'https://www.amazon.com/dp/B00HVLUR86/audio-technica-ath-m50x-professional-studio-monitor-headphones',
-    partner: 'Amazon Associates',
-  },
-];
-
-const BLOG_PRESETS = [
-  {
-    label: 'PubMed (NCBI): 432Hz vs 440Hz Clinical Pilot on Autonomic Vital Signs',
-    url: 'https://pubmed.ncbi.nlm.nih.gov/31221443/music-tuned-to-432-hz-versus-440-hz-pilot-study',
-    journal: 'PubMed Central',
-  },
-  {
-    label: 'Journal of Acoustic Ecology: Sacred Geometry & 432Hz Liquid Cymatics',
-    url: 'https://www.nature.com/articles/s41598-020-0432-cymatics-water-frequency',
-    journal: 'Nature Acoustics',
-  },
-  {
-    label: 'Acoustic Neuroscience: Vagal Nerve Autonomic Modulation Through Harmonic Chimes',
-    url: 'https://www.sciencedirect.com/science/article/pii/S030645222030432X',
-    journal: 'ScienceDirect',
-  },
-];
-
 interface ContentFetcherSectionProps {
   onNavigateToShop?: () => void;
   onNavigateToBlog?: () => void;
@@ -338,7 +302,6 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
 
   // Description view & edit mode: 'original' vs 'short' vs 'long'
   const [productDescTab, setProductDescTab] = useState<'original' | 'short' | 'long'>('original');
-  const [newPhotoUrlInput, setNewPhotoUrlInput] = useState('');
 
   // Staging Queue & Modal Edit State
   const [drafts, setDrafts] = useState<StagedContentDraft[]>(() => stagingStorage.getStagedDrafts());
@@ -355,7 +318,6 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
   // Editing Draft Modal State
   const [editingDraft, setEditingDraft] = useState<StagedContentDraft | null>(null);
   const [editingDraftDescTab, setEditingDraftDescTab] = useState<'original' | 'short' | 'long'>('original');
-  const [editingDraftNewPhotoUrl, setEditingDraftNewPhotoUrl] = useState('');
   const [previewPhotoModalUrl, setPreviewPhotoModalUrl] = useState<string | null>(null);
 
   // UI Toast notification
@@ -507,8 +469,30 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
         };
         const verifiedCount = Object.values(vf).filter(Boolean).length;
 
+        const safePhotos = Array.isArray(prod.photos)
+          ? prod.photos
+              .map((u) => sanitizeHttpsImageUrl(u))
+              .filter(Boolean)
+          : [];
+        const safeMain =
+          sanitizeHttpsImageUrl(prod.productImage?.url) ||
+          sanitizeHttpsImageUrl(prod.image) ||
+          safePhotos[0] ||
+          '';
+
         setExtractedProduct({
           ...prod,
+          photos: safePhotos,
+          image: safeMain,
+          productImage: safeMain
+            ? {
+                url: safeMain,
+                alt: prod.productImage?.alt || '',
+                ...(prod.productImage?.credit?.trim()
+                  ? { credit: prod.productImage.credit.trim() }
+                  : {}),
+              }
+            : undefined,
           verifiedFields: vf,
         });
         setProductDescTab('original');
@@ -976,29 +960,6 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                 </div>
               )}
             </div>
-
-            {/* Verification Presets Showcase */}
-            <div className="pt-2 border-t border-slate-800/80">
-              <span className="text-[11px] text-slate-400 font-medium block mb-2">
-                Verified Presets (Click to instant-test extraction):
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {(destination === 'shop' ? SHOP_PRESETS : BLOG_PRESETS).map((p, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => {
-                      setUrl(p.url);
-                      handleFetch(p.url);
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-950/80 hover:bg-slate-850 border border-slate-800 text-[11px] text-slate-300 flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <ExternalLink className="w-3 h-3 text-sky-400 shrink-0" />
-                    <span className="truncate max-w-[240px] sm:max-w-xs">{p.label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
 
           {/* =============================================================== */}
@@ -1041,185 +1002,28 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                 {/* LEFT COLUMN: REAL PHOTO MANAGER & GALLERY (5 of 12 cols)  */}
                 {/* ========================================================= */}
                 <div className="lg:col-span-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                        <ImageIcon className="w-3.5 h-3.5 text-sky-400" />
-                        <span>Images ({extractedProduct.photos?.length || 0})</span>
-                      </span>
-                      {renderFieldStatusBadge(
-                        Boolean(
-                          extractedProduct.verifiedFields?.images &&
-                            extractedProduct.photos &&
-                            extractedProduct.photos.length > 0
-                        )
-                      )}
-                    </div>
-                    {extractedProduct.photos && extractedProduct.photos.length > 0 && (
-                      <span className="text-[10px] text-slate-400">
-                        Click any photo to set as cover
-                      </span>
+                  <ProductImageSlotField
+                    idPrefix="shop-preview-product-image"
+                    photos={extractedProduct.photos}
+                    mainImageUrl={extractedProduct.image}
+                    value={extractedProduct.productImage}
+                    statusBadge={renderFieldStatusBadge(
+                      Boolean(
+                        extractedProduct.verifiedFields?.images &&
+                          extractedProduct.photos &&
+                          extractedProduct.photos.length > 0
+                      )
                     )}
-                  </div>
-
-                  {/* Primary Large Cover Photo */}
-                  <div className="aspect-square rounded-2xl bg-slate-950 border border-slate-800 overflow-hidden relative group/img shadow-inner flex items-center justify-center">
-                    {extractedProduct.image || extractedProduct.photos?.[0] ? (
-                      <>
-                        <img
-                          src={extractedProduct.image || extractedProduct.photos?.[0]}
-                          alt={extractedProduct.title || 'Extracted product image'}
-                          className="w-full h-full object-cover transition-transform duration-500 group-hover/img:scale-105"
-                          referrerPolicy="no-referrer"
-                          onError={() => {
-                            const broken = extractedProduct.image || extractedProduct.photos?.[0];
-                            const remaining = (extractedProduct.photos || []).filter((p) => p !== broken);
-                            setExtractedProduct({
-                              ...extractedProduct,
-                              photos: remaining,
-                              image: remaining[0] || '',
-                              verifiedFields: {
-                                title: Boolean(extractedProduct.verifiedFields?.title),
-                                price: Boolean(extractedProduct.verifiedFields?.price),
-                                description: Boolean(extractedProduct.verifiedFields?.description),
-                                rating: Boolean(extractedProduct.verifiedFields?.rating),
-                                reviewsCount: Boolean(extractedProduct.verifiedFields?.reviewsCount),
-                                images: remaining.length > 0 && Boolean(extractedProduct.verifiedFields?.images),
-                              },
-                            });
-                          }}
-                        />
-                        <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-slate-950/85 backdrop-blur-md border border-emerald-500/40 text-emerald-300 text-[10px] font-bold font-mono flex items-center gap-1 shadow-md">
-                          <Check className="w-3 h-3 text-emerald-400" />
-                          <span>Primary Cover Photo</span>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => setPreviewPhotoModalUrl(extractedProduct.image || extractedProduct.photos?.[0])}
-                          className="absolute bottom-2.5 right-2.5 p-2 rounded-xl bg-slate-950/80 hover:bg-slate-900 border border-slate-700 text-slate-300 text-[11px] font-medium flex items-center gap-1 backdrop-blur-sm cursor-pointer transition-colors shadow-md"
-                          title="Inspect full resolution"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>Enlarge</span>
-                        </button>
-                      </>
-                    ) : (
-                      <div className="p-6 text-center space-y-2">
-                        <ImageIcon className="w-8 h-8 text-slate-600 mx-auto" />
-                        <p className="text-xs font-semibold text-slate-400">No product images found on page</p>
-                        <div>{renderFieldStatusBadge(false)}</div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Extracted Photos Thumbnails Strip */}
-                  {extractedProduct.photos && extractedProduct.photos.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="grid grid-cols-4 sm:grid-cols-5 gap-2 max-h-48 overflow-y-auto p-1 bg-slate-950/60 rounded-xl border border-slate-800/80">
-                        {extractedProduct.photos.map((ph, idx) => {
-                          const isCover = (extractedProduct.image || extractedProduct.photos[0]) === ph;
-                          return (
-                            <div
-                              key={idx}
-                              className={`relative group aspect-square rounded-xl overflow-hidden border cursor-pointer transition-all ${
-                                isCover
-                                  ? 'border-emerald-400 ring-2 ring-emerald-400/50 shadow-md scale-95'
-                                  : 'border-slate-800 hover:border-sky-400 opacity-80 hover:opacity-100'
-                              }`}
-                              onClick={() => setExtractedProduct({ ...extractedProduct, image: ph })}
-                              title={isCover ? 'Current cover photo' : 'Click to select as cover'}
-                            >
-                              <img
-                                src={ph}
-                                alt={`photo-${idx + 1}`}
-                                className="w-full h-full object-cover"
-                                referrerPolicy="no-referrer"
-                              />
-                              {isCover && (
-                                <div className="absolute inset-0 bg-emerald-950/30 flex items-center justify-center pointer-events-none">
-                                  <div className="w-4 h-4 rounded-full bg-emerald-400 text-slate-950 flex items-center justify-center font-bold text-[9px]">
-                                    ✓
-                                  </div>
-                                </div>
-                              )}
-                              {/* Remove individual photo button */}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const updated = extractedProduct.photos.filter((p) => p !== ph);
-                                  const newCover = isCover ? updated[0] || '' : extractedProduct.image;
-                                  setExtractedProduct({
-                                    ...extractedProduct,
-                                    photos: updated,
-                                    image: newCover,
-                                  });
-                                  showToast('Photo removed from product gallery.');
-                                }}
-                                className="absolute top-1 right-1 p-1 rounded-md bg-slate-950/90 text-rose-400 hover:text-white hover:bg-rose-600 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer shadow-sm"
-                                title="Remove photo"
-                              >
-                                <Trash2 className="w-2.5 h-2.5" />
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Add Real Photo URL Input Field */}
-                  <div className="p-3 bg-slate-950/80 border border-slate-800 rounded-xl space-y-2">
-                    <span className="text-[11px] font-semibold text-slate-300 block">
-                      + Add Real Photo URL directly:
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="url"
-                        placeholder="https://... (CDN or manufacturer high-res photo)"
-                        value={newPhotoUrlInput}
-                        onChange={(e) => setNewPhotoUrlInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            const val = newPhotoUrlInput.trim();
-                            if (val && val.startsWith('http')) {
-                              const curr = extractedProduct.photos || [];
-                              setExtractedProduct({
-                                ...extractedProduct,
-                                photos: [val, ...curr],
-                                image: val,
-                              });
-                              setNewPhotoUrlInput('');
-                              showToast('Custom photo added & set as cover!');
-                            }
-                          }
-                        }}
-                        className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const val = newPhotoUrlInput.trim();
-                          if (val && val.startsWith('http')) {
-                            const curr = extractedProduct.photos || [];
-                            setExtractedProduct({
-                              ...extractedProduct,
-                              photos: [val, ...curr],
-                              image: val,
-                            });
-                            setNewPhotoUrlInput('');
-                            showToast('Custom photo added & set as cover!');
-                          } else {
-                            showToast('Please enter a valid URL starting with http:// or https://');
-                          }
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs cursor-pointer shrink-0 transition-colors"
-                      >
-                        Add
-                      </button>
-                    </div>
-                  </div>
+                    onEnlarge={(imgUrl) => setPreviewPhotoModalUrl(imgUrl)}
+                    onChange={({ image, photos, productImage }) => {
+                      setExtractedProduct({
+                        ...extractedProduct,
+                        image,
+                        photos,
+                        productImage,
+                      });
+                    }}
+                  />
                 </div>
 
                 {/* ========================================================= */}
@@ -2088,7 +1892,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                   ? draft.productData?.partner
                   : draft.articleData?.author?.name;
                 const image = isShop
-                  ? draft.productData?.image || draft.productData?.photos?.[0]
+                  ? undefined
                   : !draft.articleData?.articleImage?.url && !draft.articleData?.authorImage?.url
                   ? draft.articleData?.author?.avatar
                   : undefined;
@@ -2213,6 +2017,52 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                             <strong>Admin Review Note:</strong> {draft.reviewNotes}
                           </p>
                         )}
+                        {isShop && (() => {
+                          const prodImgUrl = sanitizeHttpsImageUrl(
+                            draft.productData?.productImage?.url ||
+                              draft.productData?.image ||
+                              (draft.productData?.image === undefined
+                                ? draft.productData?.photos?.[0]
+                                : '')
+                          );
+                          if (!prodImgUrl) return null;
+                          return (
+                            <div className="mt-2 pt-2 border-t border-slate-800/70">
+                              <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2 max-w-md">
+                                <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                                  Product image
+                                </div>
+                                <div className="rounded-lg overflow-hidden border border-slate-800 bg-slate-900/60 flex items-center justify-center p-1">
+                                  <img
+                                    src={prodImgUrl}
+                                    alt={
+                                      draft.productData?.productImage?.alt ||
+                                      title ||
+                                      'Product image'
+                                    }
+                                    loading="lazy"
+                                    referrerPolicy="no-referrer"
+                                    className="max-h-36 w-auto h-auto object-contain"
+                                  />
+                                </div>
+                                <div className="text-[11px] text-slate-300 space-y-0.5 break-words">
+                                  <div>
+                                    <span className="text-slate-500">Alt text:</span>{' '}
+                                    {draft.productData?.productImage?.alt?.trim() || (
+                                      <span className="text-slate-500 italic">Not set</span>
+                                    )}
+                                  </div>
+                                  <div>
+                                    <span className="text-slate-500">Credit / license:</span>{' '}
+                                    {draft.productData?.productImage?.credit?.trim() || (
+                                      <span className="text-slate-500 italic">None</span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })()}
                         {!isShop && (
                           <div className="mt-2 pt-2 border-t border-slate-800/70 space-y-1">
                             <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -2325,7 +2175,6 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                               onClick={() => {
                                 setEditingDraft(JSON.parse(JSON.stringify(draft)));
                                 setEditingDraftDescTab('original');
-                                setEditingDraftNewPhotoUrl('');
                               }}
                               className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                               title="Edit draft details before approval"
@@ -2471,94 +2320,27 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
             <div className="p-4 sm:p-6 overflow-y-auto space-y-4">
               {editingDraft.destination === 'shop' && editingDraft.productData && (
                 <>
-                  {/* Photo Preview & Management */}
-                  <div className="space-y-2">
-                    <label className="text-[11px] font-semibold text-slate-300 block">
-                      Product Photos ({editingDraft.productData.photos?.length || 0}):
-                    </label>
-                    <div className="flex items-start gap-4">
-                      <div className="w-24 h-24 rounded-xl bg-slate-950 border border-slate-800 overflow-hidden shrink-0 relative flex items-center justify-center">
-                        {editingDraft.productData.image || editingDraft.productData.photos?.[0] ? (
-                          <>
-                            <img
-                              src={editingDraft.productData.image || editingDraft.productData.photos?.[0]}
-                              alt="Cover"
-                              className="w-full h-full object-cover"
-                              referrerPolicy="no-referrer"
-                            />
-                            <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[9px] text-emerald-300 font-bold">
-                              Cover
-                            </span>
-                          </>
-                        ) : (
-                          <span className="text-[10px] text-slate-500 text-center px-1">Not found</span>
-                        )}
-                      </div>
-
-                      <div className="flex-1 space-y-2">
-                        {/* Thumbnails */}
-                        <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-                          {editingDraft.productData.photos?.map((ph, idx) => {
-                            const isCover = (editingDraft.productData?.image || editingDraft.productData?.photos?.[0]) === ph;
-                            return (
-                              <div
-                                key={idx}
-                                className={`relative w-12 h-12 rounded-lg overflow-hidden border cursor-pointer ${
-                                  isCover ? 'border-emerald-400 ring-2 ring-emerald-400/50' : 'border-slate-800 opacity-80'
-                                }`}
-                                onClick={() => {
-                                  if (editingDraft.productData) {
-                                    setEditingDraft({
-                                      ...editingDraft,
-                                      productData: {
-                                        ...editingDraft.productData,
-                                        image: ph,
-                                      },
-                                    });
-                                  }
-                                }}
-                              >
-                                <img src={ph} alt="thumb" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                              </div>
-                            );
-                          })}
-                        </div>
-
-                        {/* Add custom photo input */}
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="url"
-                            placeholder="Add photo URL..."
-                            value={editingDraftNewPhotoUrl}
-                            onChange={(e) => setEditingDraftNewPhotoUrl(e.target.value)}
-                            className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const val = editingDraftNewPhotoUrl.trim();
-                              if (val && val.startsWith('http') && editingDraft.productData) {
-                                const curr = editingDraft.productData.photos || [];
-                                setEditingDraft({
-                                  ...editingDraft,
-                                  productData: {
-                                    ...editingDraft.productData,
-                                    photos: [val, ...curr],
-                                    image: val,
-                                  },
-                                });
-                                setEditingDraftNewPhotoUrl('');
-                                showToast('Photo added to draft!');
-                              }
-                            }}
-                            className="px-2.5 py-1 bg-sky-500 text-slate-950 font-bold text-xs rounded-lg cursor-pointer"
-                          >
-                            Add
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                  {/* Product Image Slot (Edit Draft) */}
+                  <ProductImageSlotField
+                    idPrefix={`edit-draft-product-image-${editingDraft.id}`}
+                    photos={editingDraft.productData.photos}
+                    mainImageUrl={editingDraft.productData.image}
+                    value={editingDraft.productData.productImage}
+                    onEnlarge={(imgUrl) => setPreviewPhotoModalUrl(imgUrl)}
+                    onChange={({ image, photos, productImage }) => {
+                      if (editingDraft.productData) {
+                        setEditingDraft({
+                          ...editingDraft,
+                          productData: {
+                            ...editingDraft.productData,
+                            image,
+                            photos,
+                            productImage,
+                          },
+                        });
+                      }
+                    }}
+                  />
 
                   {/* Title & Price */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

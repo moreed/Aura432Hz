@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { sanitizeExternalUrl } from '../services/safeUrl';
+import { sanitizeExternalUrl, sanitizeHttpsImageUrl } from '../services/safeUrl';
 import {
   X,
   Sparkles,
@@ -11,40 +11,16 @@ import {
   AlertCircle,
   CheckCircle2,
   Tag,
-  Image as ImageIcon,
   FileText,
   Wand2,
-  Trash2,
 } from 'lucide-react';
 import { affiliateStorage, AffiliateProduct } from '../services/affiliateStorage';
 import { stagingStorage } from '../services/stagingStorage';
 import { MinimalPermissionUser } from '../services/teamPermissions';
 import { SpiritualProduct } from '../data/spiritualProducts';
-import { FetchedProductData } from '../server/metadataFetcher';
+import { FetchedProductData, ProductImageSlot } from '../server/metadataFetcher';
 import { SANCTUARY_CATEGORIES, SANCTUARY_HARMONICS } from './ContentFetcherSection';
-
-const SAMPLE_FETCH_PRESETS = [
-  {
-    label: '432Hz Quartz Crystal Singing Bowl (Verified Real Photos)',
-    url: 'https://www.amazon.com/dp/B07CY1CCDY/quartz-crystal-singing-bowl-432hz',
-    partner: 'Amazon Associates',
-  },
-  {
-    label: 'Koshi Bamboo Wind Chimes Aria 432Hz (Verified Real Photos)',
-    url: 'https://www.amazon.com/dp/B07HKPC2P4/koshi-aria-wind-chimes',
-    partner: 'Amazon Associates',
-  },
-  {
-    label: 'Sennheiser HD650 Audiophile Headphones (Verified Real Photos)',
-    url: 'https://www.amazon.com/dp/B07Q9MJKBV/sennheiser-hd-650-open-back-audiophile-headphones',
-    partner: 'Amazon Associates',
-  },
-  {
-    label: 'Audio-Technica ATH-M50x Studio Headphones (18 Verified Real Photos)',
-    url: 'https://www.amazon.com/dp/B00HVLUR86/audio-technica-ath-m50x-professional-studio-monitor-headphones',
-    partner: 'Amazon Associates',
-  },
-];
+import { ProductImageSlotField } from './ProductImageSlotField';
 
 interface ShopAddProductModalProps {
   isOpen: boolean;
@@ -73,9 +49,7 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
   const [isFetching, setIsFetching] = useState(false);
   const [fetchedData, setFetchedData] = useState<FetchedProductData | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [fetchDescTab, setFetchDescTab] = useState<'original' | 'short' | 'long'>('original');
-  const [fetchNewPhotoUrl, setFetchNewPhotoUrl] = useState('');
 
   const handleAutoGenerateShort = (data: FetchedProductData) => {
     const mainDesc = data.description || '';
@@ -102,6 +76,9 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
   const [manualDescription, setManualDescription] = useState('');
   const [manualWhy, setManualWhy] = useState('');
   const [manualPros, setManualPros] = useState('Certified 432Hz acoustic alignment, Ethical natural materials, Deep restorative alpha entrainment');
+  const [manualPhotos, setManualPhotos] = useState<string[]>([]);
+  const [manualImageUrl, setManualImageUrl] = useState<string>('');
+  const [manualProductImage, setManualProductImage] = useState<ProductImageSlot | undefined>(undefined);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
   // Sync form when editingProduct changes
@@ -118,6 +95,31 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
       setManualDescription(editingProduct.description || '');
       setManualWhy(editingProduct.whyForSanctuary || '');
       setManualPros(editingProduct.pros ? editingProduct.pros.join(', ') : '');
+      const existingPhotos = Array.isArray(editingProduct.photos)
+        ? editingProduct.photos.map((u) => sanitizeHttpsImageUrl(u)).filter(Boolean)
+        : [];
+      const existingMain =
+        sanitizeHttpsImageUrl(editingProduct.productImage?.url) ||
+        sanitizeHttpsImageUrl(editingProduct.imageUrl) ||
+        existingPhotos[0] ||
+        '';
+      setManualPhotos(
+        existingMain && !existingPhotos.includes(existingMain)
+          ? [existingMain, ...existingPhotos]
+          : existingPhotos
+      );
+      setManualImageUrl(existingMain);
+      setManualProductImage(
+        existingMain
+          ? {
+              url: existingMain,
+              alt: editingProduct.productImage?.alt || '',
+              ...(editingProduct.productImage?.credit?.trim()
+                ? { credit: editingProduct.productImage.credit.trim() }
+                : {}),
+            }
+          : undefined
+      );
     } else {
       setManualName('');
       setManualBrand('');
@@ -129,6 +131,9 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
       setManualDescription('');
       setManualWhy('');
       setManualPros('Certified 432Hz acoustic alignment, Ethical natural materials, Deep restorative alpha entrainment');
+      setManualPhotos([]);
+      setManualImageUrl('');
+      setManualProductImage(undefined);
     }
   }, [editingProduct, isOpen]);
 
@@ -153,9 +158,29 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
       if (!data.longDescription) {
         data.longDescription = handleGenerateHarmonicTemplate(data);
       }
-      setFetchedData(data);
+      const safePhotos = Array.isArray(data.photos)
+        ? data.photos.map((u) => sanitizeHttpsImageUrl(u)).filter(Boolean)
+        : [];
+      const safeMain =
+        sanitizeHttpsImageUrl(data.productImage?.url) ||
+        sanitizeHttpsImageUrl(data.image) ||
+        safePhotos[0] ||
+        '';
+      setFetchedData({
+        ...data,
+        photos: safePhotos,
+        image: safeMain,
+        productImage: safeMain
+          ? {
+              url: safeMain,
+              alt: data.productImage?.alt || '',
+              ...(data.productImage?.credit?.trim()
+                ? { credit: data.productImage.credit.trim() }
+                : {}),
+            }
+          : undefined,
+      });
       setFetchDescTab('original');
-      setActivePhotoIdx(0);
       setSuccessToast(`Extracted metadata & photos for: "${data.title.slice(0, 36)}..."`);
       setTimeout(() => setSuccessToast(null), 4000);
     } catch (err: any) {
@@ -252,8 +277,11 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
       gradient: 'from-amber-950/80 via-slate-900 to-indigo-950/70',
       iconType: resolveIcon(cat),
       soundDemoType: cat === 'audio_headphones' || cat === 'audio_speakers_dacs' ? 'stage' : 'bowl',
-      imageUrl: fetchedData.image || fetchedData.photos?.[0],
-      photos: fetchedData.photos,
+      imageUrl: sanitizeHttpsImageUrl(fetchedData.productImage?.url || fetchedData.image),
+      photos: Array.isArray(fetchedData.photos) ? fetchedData.photos : [],
+      ...(fetchedData.productImage?.url
+        ? { productImage: { ...fetchedData.productImage } }
+        : {}),
       sampleReviews: fetchedData.sampleReviews,
       clicksCount: 0,
       dateAdded: new Date().toISOString(),
@@ -289,11 +317,9 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
     if (!isFullAdmin) {
       setIsSubmittingDraft(true);
       try {
-        const existingPhotos =
-          (editingProduct as AffiliateProduct | null)?.photos ||
-          ((editingProduct as AffiliateProduct | null)?.imageUrl
-            ? [(editingProduct as AffiliateProduct).imageUrl as string]
-            : []);
+        const stagedMainUrl = sanitizeHttpsImageUrl(
+          manualProductImage?.url || manualImageUrl
+        );
         const stagedProductData: FetchedProductData = {
           url: resolvedUrl,
           title: manualName.trim(),
@@ -307,8 +333,11 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
           partner: manualPartner.trim() || 'Amazon Associates',
           rating: (editingProduct as any)?.rating || 5.0,
           reviewsCount: (editingProduct as any)?.reviewCount || 48,
-          photos: existingPhotos,
-          image: existingPhotos[0] || 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
+          photos: manualPhotos,
+          image: stagedMainUrl,
+          ...(stagedMainUrl && manualProductImage
+            ? { productImage: { ...manualProductImage, url: stagedMainUrl } }
+            : {}),
           badge: editingProduct?.badge || '★ Verified Sanctuary Equipment',
           pros: prosArray.length > 0 ? prosArray : (editingProduct?.pros || ['Artisan craftsmanship', 'Acoustic wave purity']),
           sampleReviews: (editingProduct as AffiliateProduct | null)?.sampleReviews || [],
@@ -369,6 +398,16 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
       gradient: editingProduct?.gradient || 'from-amber-950/70 via-slate-900 to-indigo-950/60',
       iconType: editingProduct?.iconType || (manualCategory === 'apparel_fabrics' ? 'shirt' : 'bowl'),
       soundDemoType: editingProduct?.soundDemoType || 'bowl',
+      imageUrl: sanitizeHttpsImageUrl(manualProductImage?.url || manualImageUrl),
+      photos: manualPhotos,
+      ...(manualProductImage?.url
+        ? {
+            productImage: {
+              ...manualProductImage,
+              url: sanitizeHttpsImageUrl(manualProductImage.url),
+            },
+          }
+        : {}),
       clicksCount: (editingProduct as any)?.clicksCount || 0,
       dateAdded: (editingProduct as any)?.dateAdded || new Date().toISOString(),
       status: 'active',
@@ -545,24 +584,6 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
                 </button>
               </div>
 
-              {/* 1-Click Sample Presets */}
-              <div className="flex items-center gap-2 flex-wrap text-xs pt-1">
-                <span className="text-slate-400 text-[11px] font-medium">Quick 1-Click Samples:</span>
-                {SAMPLE_FETCH_PRESETS.map((preset, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => {
-                      setFetchUrl(preset.url);
-                      handleFetchLink(preset.url);
-                    }}
-                    className="px-2.5 py-1 rounded-xl bg-slate-800/80 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-700 text-[11px] transition-all flex items-center gap-1 cursor-pointer active:scale-95"
-                  >
-                    <span>{preset.label}</span>
-                  </button>
-                ))}
-              </div>
-
               {/* Error Box */}
               {fetchError && (
                 <div className="p-3.5 bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs rounded-2xl flex items-center gap-2">
@@ -612,144 +633,22 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
-                    {/* Left: Photos Preview & Real Photo Manager (5 cols) */}
+                    {/* Left: Product Image Slot (5 cols) */}
                     <div className="md:col-span-5 space-y-2.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-                          <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
-                          <span>Real Product Photos ({fetchedData.photos?.length || 0})</span>
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-mono">
-                          Cover: #{activePhotoIdx + 1}
-                        </span>
-                      </div>
-
-                      {/* Main Cover Photo Display */}
-                      <div className="aspect-square rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 relative group shadow-inner">
-                        {fetchedData.photos && fetchedData.photos.length > 0 ? (
-                          <img
-                            src={fetchedData.photos[activePhotoIdx] || fetchedData.photos[0]}
-                            alt={fetchedData.title}
-                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                            referrerPolicy="no-referrer"
-                            onError={(e) => {
-                              (e.target as HTMLImageElement).src =
-                                'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80';
-                            }}
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-slate-600">
-                            <ImageIcon className="w-10 h-10" />
-                          </div>
-                        )}
-                        <span className="absolute bottom-2 left-2 px-2.5 py-1 rounded-lg bg-slate-950/85 backdrop-blur-xs text-[10px] text-emerald-300 font-mono font-bold border border-emerald-500/30">
-                          Photo {activePhotoIdx + 1} of {fetchedData.photos?.length || 1}
-                        </span>
-                      </div>
-
-                      {/* Photo Thumbnails Strip */}
-                      {fetchedData.photos && fetchedData.photos.length > 1 && (
-                        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-950/60 rounded-xl border border-slate-800 max-h-36 overflow-y-auto">
-                          {fetchedData.photos.map((photo, pIdx) => {
-                            const isCurrent = activePhotoIdx === pIdx;
-                            return (
-                              <div
-                                key={pIdx}
-                                className={`relative group/item aspect-square w-12 rounded-lg overflow-hidden border cursor-pointer transition-all ${
-                                  isCurrent
-                                    ? 'border-amber-400 ring-2 ring-amber-400/40 scale-105'
-                                    : 'border-slate-800 opacity-60 hover:opacity-100 hover:border-slate-600'
-                                }`}
-                                onClick={() => {
-                                  setActivePhotoIdx(pIdx);
-                                  setFetchedData({
-                                    ...fetchedData,
-                                    image: photo,
-                                  });
-                                }}
-                              >
-                                <img
-                                  src={photo}
-                                  alt=""
-                                  className="w-full h-full object-cover"
-                                  referrerPolicy="no-referrer"
-                                />
-                                {fetchedData.photos && fetchedData.photos.length > 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      const updated = fetchedData.photos?.filter((_, idx) => idx !== pIdx) || [];
-                                      setFetchedData({
-                                        ...fetchedData,
-                                        photos: updated,
-                                        image: updated[0] || '',
-                                      });
-                                      if (activePhotoIdx >= updated.length) {
-                                        setActivePhotoIdx(Math.max(0, updated.length - 1));
-                                      }
-                                    }}
-                                    className="absolute top-0.5 right-0.5 p-0.5 rounded bg-slate-950/90 text-rose-400 hover:text-white hover:bg-rose-600 opacity-0 group-hover/item:opacity-100 transition-opacity"
-                                    title="Remove this photo"
-                                  >
-                                    <Trash2 className="w-2.5 h-2.5" />
-                                  </button>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {/* Add Custom Photo URL */}
-                      <div className="p-2.5 bg-slate-950/80 border border-slate-800 rounded-xl space-y-1.5">
-                        <span className="text-[10px] font-semibold text-slate-300 block">
-                          + Add Photo URL directly:
-                        </span>
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="url"
-                            value={fetchNewPhotoUrl}
-                            onChange={(e) => setFetchNewPhotoUrl(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                const val = fetchNewPhotoUrl.trim();
-                                if (val && val.startsWith('http')) {
-                                  const curr = fetchedData.photos || [];
-                                  setFetchedData({
-                                    ...fetchedData,
-                                    photos: [val, ...curr],
-                                    image: val,
-                                  });
-                                  setActivePhotoIdx(0);
-                                  setFetchNewPhotoUrl('');
-                                }
-                              }
-                            }}
-                            placeholder="https://... photo link"
-                            className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const val = fetchNewPhotoUrl.trim();
-                              if (val && val.startsWith('http')) {
-                                const curr = fetchedData.photos || [];
-                                setFetchedData({
-                                  ...fetchedData,
-                                  photos: [val, ...curr],
-                                  image: val,
-                                });
-                                setActivePhotoIdx(0);
-                                setFetchNewPhotoUrl('');
-                              }
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] shrink-0 cursor-pointer"
-                          >
-                            Add
-                          </button>
-                        </div>
-                      </div>
+                      <ProductImageSlotField
+                        idPrefix="shop-modal-fetched-product-image"
+                        photos={fetchedData.photos}
+                        mainImageUrl={fetchedData.image}
+                        value={fetchedData.productImage}
+                        onChange={({ image, photos, productImage }) => {
+                          setFetchedData({
+                            ...fetchedData,
+                            image,
+                            photos,
+                            productImage,
+                          });
+                        }}
+                      />
                     </div>
 
                     {/* Right: Extracted Metadata Details (7 cols) */}
@@ -1120,6 +1019,18 @@ export const ShopAddProductModal: React.FC<ShopAddProductModalProps> = ({
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-400"
                 />
               </div>
+
+              <ProductImageSlotField
+                idPrefix="shop-modal-manual-product-image"
+                photos={manualPhotos}
+                mainImageUrl={manualImageUrl}
+                value={manualProductImage}
+                onChange={({ image, photos, productImage }) => {
+                  setManualImageUrl(image);
+                  setManualPhotos(photos);
+                  setManualProductImage(productImage);
+                }}
+              />
 
               <div className="pt-2 flex items-center justify-end gap-2">
                 <button

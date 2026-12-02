@@ -16,6 +16,12 @@ export interface ProductVerifiedFields {
   reviewsCount: boolean;
 }
 
+export interface ProductImageSlot {
+  url: string;
+  alt: string;
+  credit?: string;
+}
+
 export interface FetchedProductData {
   url: string;
   title: string;
@@ -44,6 +50,7 @@ export interface FetchedProductData {
   reviewsCount: number | null;
   photos: string[];
   image: string;
+  productImage?: ProductImageSlot;
   badge?: string;
   pros: string[];
   sampleReviews: {
