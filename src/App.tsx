@@ -1826,7 +1826,7 @@ export default function App() {
                 title="Tap to reveal navigation tabs"
                 aria-label="Reveal navigation tabs bar"
               >
-                <span className="capitalize">{activeTab === 'player' ? 'Sanctuary' : activeTab === 'musical' ? 'Harp' : activeTab === 'gear' ? (siteContent.shopLive ? 'Aura Shop' : 'Aura Shop (Soon)') : activeTab}</span>
+                <span className="capitalize">{activeTab === 'player' ? 'Sanctuary' : activeTab === 'musical' ? 'Harp' : activeTab === 'gear' ? (siteContent.shopLive ? 'Aura Shop (New)' : 'Aura Shop (Soon)') : activeTab}</span>
                 <ChevronDown className="w-3 h-3 text-aurora-teal" />
               </button>
             )}
@@ -1941,11 +1941,9 @@ export default function App() {
               >
                 <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400 group-hover:scale-125 group-hover:scale-y-130 transition-transform duration-200 shrink-0" />
                 <span className="whitespace-nowrap font-bold text-slate-100 group-hover:text-amber-200">Aura Shop</span>
-                {!siteContent.shopLive && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[8px] sm:text-[9px] font-black uppercase tracking-wider leading-none shadow-sm shadow-amber-400/40 shrink-0">
-                    Soon
-                  </span>
-                )}
+                <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[8px] sm:text-[9px] font-black uppercase tracking-wider leading-none shadow-sm shadow-amber-400/40 shrink-0">
+                  {siteContent.shopLive ? 'New' : 'Soon'}
+                </span>
               </a>
 
               {/* 6. Community */}

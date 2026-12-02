@@ -27,6 +27,7 @@ import {
   revokeAdminRequestSession,
   setAdminTwoFactor,
   verifyAdminRequestSession,
+  verifyFirebaseUserIdToken,
   verifyFirestoreTeamPermission,
 } from './src/server/adminAuthService.ts';
 import {
@@ -158,7 +159,10 @@ app.use((req, res, next) => {
   }
 
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, cf-connecting-ip');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-Requested-With, X-Firebase-Id-Token, cf-connecting-ip'
+  );
   res.setHeader('Access-Control-Max-Age', '86400');
 
   if (req.method === 'OPTIONS') {
@@ -1073,10 +1077,52 @@ app.post('/api/site-content', (req, res) => {
 });
 
 // POST /api/shop/live: Owner-only switch to toggle public Shop visibility (OFF / ON)
-app.post('/api/shop/live', (req, res) => {
+app.post('/api/shop/live', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const verified = verifyAdminRequestSession(req.headers.authorization, req.headers.cookie);
-  if (!verified) {
+  if (verified?.source === 'cookie' && !checkCookieCsrf(req)) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: Cross-origin CSRF verification failed.',
+    });
+  }
+
+  const firebaseIdToken =
+    typeof req.headers['x-firebase-id-token'] === 'string'
+      ? req.headers['x-firebase-id-token'].trim()
+      : '';
+  let ownerFirebaseVerified = false;
+  if (firebaseIdToken) {
+    const fbCheck = await verifyFirebaseUserIdToken(firebaseIdToken);
+    if (
+      !fbCheck.valid ||
+      !fbCheck.claims.emailVerified ||
+      fbCheck.claims.email.trim().toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()
+    ) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Only the Sanctuary Owner can change shopLive.',
+      });
+    }
+    ownerFirebaseVerified = true;
+  }
+
+  const hasValidOwnerSession = Boolean(
+    verified &&
+      verified.session.role === 'admin' &&
+      verified.session.email.trim().toLowerCase() === AUTHORIZED_ADMIN_EMAIL.toLowerCase()
+  );
+
+  if (!hasValidOwnerSession && ownerFirebaseVerified) {
+    if ((req.headers.cookie || req.headers.origin) && !checkCookieCsrf(req)) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Cross-origin CSRF verification failed.',
+      });
+    }
+  }
+
+  if (!hasValidOwnerSession && !ownerFirebaseVerified) {
     if (req.headers.authorization) {
       return res.status(403).json({
         success: false,
@@ -1088,21 +1134,6 @@ app.post('/api/shop/live', (req, res) => {
       error: 'Active Sanctuary Owner session required.',
     });
   }
-  if (verified.source === 'cookie' && !checkCookieCsrf(req)) {
-    return res.status(403).json({
-      success: false,
-      error: 'Forbidden: Cross-origin CSRF verification failed.',
-    });
-  }
-  if (
-    verified.session.role !== 'admin' ||
-    verified.session.email.trim().toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()
-  ) {
-    return res.status(403).json({
-      success: false,
-      error: 'Forbidden: Only the Sanctuary Owner can change shopLive.',
-    });
-  }
   if (!req.body || typeof req.body !== 'object' || typeof req.body.shopLive !== 'boolean') {
     return res.status(400).json({
       success: false,
@@ -1112,13 +1143,14 @@ app.post('/api/shop/live', (req, res) => {
   try {
     const current = normalizePersistedSiteContent(readPersistedSiteContent());
     const nowIso = new Date().toISOString();
+    const ownerEmail = verified?.session.email || AUTHORIZED_ADMIN_EMAIL;
     const updated = {
       ...current,
       shopLive: req.body.shopLive,
       shopLiveChangedAt: nowIso,
-      shopLiveChangedBy: verified.session.email,
+      shopLiveChangedBy: ownerEmail,
       updatedAt: nowIso,
-      lastUpdatedBy: verified.session.email,
+      lastUpdatedBy: ownerEmail,
     };
     writePersistedSiteContent(updated);
     return res.json({

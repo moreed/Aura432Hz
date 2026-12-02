@@ -387,8 +387,8 @@ export function getLocalSiteContent(): SiteContentConfig {
 export async function fetchSiteContent(): Promise<SiteContentConfig> {
   const local = getLocalSiteContent();
 
-  // Fetch /api/site-content and public Firestore REST document in parallel (zero Firebase SDK needed)
-  const [serverContent, firestoreContent] = await Promise.all([
+  // Fetch /api/site-content, /api/shop/status (no-store), and public Firestore REST document in parallel
+  const [serverContent, shopStatus, firestoreContent] = await Promise.all([
     (async (): Promise<Partial<SiteContentConfig> | null> => {
       try {
         const res = await fetch('/api/site-content', { cache: 'no-store' });
@@ -400,6 +400,28 @@ export async function fetchSiteContent(): Promise<SiteContentConfig> {
         }
       } catch (err) {
         console.debug('Server site content fetch notice:', err);
+      }
+      return null;
+    })(),
+    (async (): Promise<{
+      shopLive: boolean;
+      changedAt: string | null;
+      changedBy: string | null;
+    } | null> => {
+      try {
+        const res = await fetch('/api/shop/status', { cache: 'no-store' });
+        if (res.ok) {
+          const data: any = await res.json();
+          if (data && data.success && typeof data.shopLive === 'boolean') {
+            return {
+              shopLive: data.shopLive === true,
+              changedAt: typeof data.changedAt === 'string' ? data.changedAt : null,
+              changedBy: typeof data.changedBy === 'string' ? data.changedBy : null,
+            };
+          }
+        }
+      } catch (err) {
+        console.debug('Shop status fetch notice:', err);
       }
       return null;
     })(),
@@ -421,7 +443,65 @@ export async function fetchSiteContent(): Promise<SiteContentConfig> {
     remote = serverContent;
   }
 
-  if (Object.keys(remote).length > 0) {
+  // Reconcile shopLive by comparing dedicated shopLiveChangedAt across /api/shop/status, /api/site-content, and Firestore
+  const shopCandidates: Array<{
+    shopLive: boolean;
+    changedAt: string | null;
+    changedBy: string | null;
+    ts: number;
+  }> = [];
+  if (shopStatus) {
+    shopCandidates.push({
+      shopLive: shopStatus.shopLive === true,
+      changedAt: shopStatus.changedAt,
+      changedBy: shopStatus.changedBy,
+      ts: parseUpdatedAtMs(shopStatus.changedAt),
+    });
+  }
+  if (serverContent && typeof serverContent.shopLive === 'boolean') {
+    shopCandidates.push({
+      shopLive: serverContent.shopLive === true,
+      changedAt:
+        typeof serverContent.shopLiveChangedAt === 'string' ? serverContent.shopLiveChangedAt : null,
+      changedBy:
+        typeof serverContent.shopLiveChangedBy === 'string' ? serverContent.shopLiveChangedBy : null,
+      ts: parseUpdatedAtMs(serverContent.shopLiveChangedAt),
+    });
+  }
+  if (firestoreContent && typeof firestoreContent.shopLive === 'boolean') {
+    shopCandidates.push({
+      shopLive: firestoreContent.shopLive === true,
+      changedAt:
+        typeof firestoreContent.shopLiveChangedAt === 'string'
+          ? firestoreContent.shopLiveChangedAt
+          : null,
+      changedBy:
+        typeof firestoreContent.shopLiveChangedBy === 'string'
+          ? firestoreContent.shopLiveChangedBy
+          : null,
+      ts: parseUpdatedAtMs(firestoreContent.shopLiveChangedAt),
+    });
+  }
+
+  let resolvedShopLive = remote.shopLive === true;
+  let resolvedShopLiveChangedAt =
+    typeof remote.shopLiveChangedAt === 'string' ? remote.shopLiveChangedAt : null;
+  let resolvedShopLiveChangedBy =
+    typeof remote.shopLiveChangedBy === 'string' ? remote.shopLiveChangedBy : null;
+
+  if (shopCandidates.length > 0) {
+    let bestShopCandidate = shopCandidates[0];
+    for (let i = 1; i < shopCandidates.length; i++) {
+      if (shopCandidates[i].ts > bestShopCandidate.ts) {
+        bestShopCandidate = shopCandidates[i];
+      }
+    }
+    resolvedShopLive = bestShopCandidate.shopLive;
+    resolvedShopLiveChangedAt = bestShopCandidate.changedAt;
+    resolvedShopLiveChangedBy = bestShopCandidate.changedBy;
+  }
+
+  if (Object.keys(remote).length > 0 || shopStatus) {
     const hasExplicitSpotifyUrl = remote.social?.spotifyUrl !== undefined;
     const hasExplicitSpotifyVis = remote.socialVisibility?.spotify !== undefined;
     const rawSocial: SocialLinksConfig = {
@@ -443,11 +523,9 @@ export async function fetchSiteContent(): Promise<SiteContentConfig> {
     const merged: SiteContentConfig = {
       ...DEFAULT_SITE_CONTENT,
       ...remote,
-      shopLive: remote.shopLive === true,
-      shopLiveChangedAt:
-        typeof remote.shopLiveChangedAt === 'string' ? remote.shopLiveChangedAt : null,
-      shopLiveChangedBy:
-        typeof remote.shopLiveChangedBy === 'string' ? remote.shopLiveChangedBy : null,
+      shopLive: resolvedShopLive,
+      shopLiveChangedAt: resolvedShopLiveChangedAt,
+      shopLiveChangedBy: resolvedShopLiveChangedBy,
       social: normalized.social,
       socialVisibility: normalized.socialVisibility,
       flags: {
@@ -464,7 +542,7 @@ export async function fetchSiteContent(): Promise<SiteContentConfig> {
           : typeof remote.announcementEnabled === 'boolean'
             ? remote.announcementEnabled
             : DEFAULT_SITE_CONTENT.announcementEnabled,
-      updatedAt: remote.updatedAt || new Date().toISOString(),
+      updatedAt: remote.updatedAt || resolvedShopLiveChangedAt || new Date().toISOString(),
     };
     let prevSerialized: string | null = null;
     try {
@@ -721,15 +799,33 @@ export async function setShopLiveStatus(enabled: boolean): Promise<SiteContentCo
     throw new Error('Forbidden: Only the Sanctuary Owner can change the Shop visibility.');
   }
 
-  const res = await fetch('/api/shop/live', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...getAdminAuthHeaders(),
-    },
-    body: JSON.stringify({ shopLive: Boolean(enabled) }),
-  });
+  let firebaseIdToken: string | null = null;
+  try {
+    const { auth } = await import('./firebase');
+    if (auth?.currentUser) {
+      firebaseIdToken = await auth.currentUser.getIdToken(false);
+    }
+  } catch {}
+
+  const targetState = Boolean(enabled);
+  let res: Response;
+  try {
+    res = await fetch('/api/shop/live', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAdminAuthHeaders(),
+        ...(firebaseIdToken ? { 'X-Firebase-Id-Token': firebaseIdToken } : {}),
+      },
+      body: JSON.stringify({ shopLive: targetState }),
+    });
+  } catch (networkErr: any) {
+    await fetchSiteContent().catch(() => null);
+    throw new Error(
+      `Network error saving Shop visibility: ${networkErr?.message || 'Unable to reach server.'}`
+    );
+  }
 
   let data: any = null;
   try {
@@ -737,12 +833,17 @@ export async function setShopLiveStatus(enabled: boolean): Promise<SiteContentCo
   } catch {}
 
   if (!res.ok || !data?.success || !data?.content) {
-    throw new Error(data?.error || `Failed to update Shop visibility (HTTP ${res.status}).`);
+    // Re-sync with the real saved server state so the UI never displays an unsaved toggle state
+    await fetchSiteContent().catch(() => null);
+    const reason =
+      data?.error ||
+      `HTTP ${res.status}${res.statusText ? ` (${res.statusText})` : ''}`;
+    throw new Error(`Could not save Shop setting: ${reason}`);
   }
 
   const current = getLocalSiteContent();
   const serverContent = data.content as Partial<SiteContentConfig>;
-  const merged: SiteContentConfig = {
+  let savedConfig: SiteContentConfig = {
     ...current,
     ...serverContent,
     shopLive: serverContent.shopLive === true,
@@ -754,25 +855,58 @@ export async function setShopLiveStatus(enabled: boolean): Promise<SiteContentCo
     lastUpdatedBy: serverContent.lastUpdatedBy || activeSession.email,
   };
 
-  if (typeof window !== 'undefined') {
-    (window as any).__AURA_INITIAL_SITE_CONTENT__ = merged;
-  }
-  try {
-    localStorage.setItem(SITE_CONTENT_STORAGE_KEY, JSON.stringify(merged));
-  } catch {}
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(SITE_CONTENT_EVENT, { detail: merged }));
-  }
-
-  // Best-effort sync to Firestore system_settings/site_content so both remote stores match timestamps
+  // Sync Firestore client document too if Owner Firebase session is active (non-hanging if Firestore offline)
   try {
     const { saveFirestoreSiteContent } = await import('./adminFirestoreContent');
-    await saveFirestoreSiteContent(merged);
+    await Promise.race([
+      saveFirestoreSiteContent(savedConfig),
+      new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+    ]);
   } catch (e) {
     console.debug('Firestore shopLive sync notice:', e);
   }
 
-  return merged;
+  // Read the real saved state back from the server after saving
+  try {
+    const statusRes = await fetch('/api/shop/status', { cache: 'no-store' });
+    if (statusRes.ok) {
+      const statusData: any = await statusRes.json();
+      if (statusData && statusData.success && typeof statusData.shopLive === 'boolean') {
+        savedConfig = {
+          ...savedConfig,
+          shopLive: statusData.shopLive === true,
+          shopLiveChangedAt:
+            typeof statusData.changedAt === 'string'
+              ? statusData.changedAt
+              : savedConfig.shopLiveChangedAt,
+          shopLiveChangedBy:
+            typeof statusData.changedBy === 'string'
+              ? statusData.changedBy
+              : savedConfig.shopLiveChangedBy,
+        };
+      }
+    }
+  } catch (readbackErr) {
+    console.debug('Shop status readback notice:', readbackErr);
+  }
+
+  if (typeof window !== 'undefined') {
+    (window as any).__AURA_INITIAL_SITE_CONTENT__ = savedConfig;
+  }
+  try {
+    localStorage.setItem(SITE_CONTENT_STORAGE_KEY, JSON.stringify(savedConfig));
+  } catch {}
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SITE_CONTENT_EVENT, { detail: savedConfig }));
+  }
+
+  if (savedConfig.shopLive !== targetState) {
+    throw new Error(
+      `Could not confirm Shop change on server (server still reports ${savedConfig.shopLive ? 'ON' : 'OFF'}).`
+    );
+  }
+
+  return savedConfig;
 }
 
 /**
