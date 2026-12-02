@@ -59,6 +59,12 @@ export interface FetchedProductData {
   wasFallback?: boolean;
 }
 
+export interface ArticleImageSlot {
+  url: string;
+  alt: string;
+  credit?: string;
+}
+
 export interface ArticleVerifiedFields {
   title: boolean;
   authors: boolean;
@@ -92,6 +98,9 @@ export interface FetchedArticleData {
     copyrightNotice: string;
   };
   summary: string;
+  bodyText?: string;
+  articleImage?: ArticleImageSlot;
+  authorImage?: ArticleImageSlot;
   keyTakeaways: string[];
   tags: string[];
   content: {

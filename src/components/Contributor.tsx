@@ -2,9 +2,10 @@ import React from 'react';
 import {
   Calendar,
   ShieldCheck,
-  User,
   FileCheck2,
 } from 'lucide-react';
+import type { ArticleImageSlot } from '../server/metadataFetcher';
+import { sanitizeArticleImageUrl } from '../services/safeUrl';
 
 export interface ContributorProfile {
   name: string;
@@ -25,6 +26,7 @@ export interface ReviewerProfile {
 
 interface ContributorProps {
   author: ContributorProfile;
+  authorImage?: ArticleImageSlot;
   lastUpdated: string;
   publishedDate?: string;
   reviewer?: ReviewerProfile;
@@ -36,6 +38,7 @@ interface ContributorProps {
 
 export const Contributor: React.FC<ContributorProps> = ({
   author,
+  authorImage,
   lastUpdated,
   publishedDate,
   reviewer,
@@ -43,6 +46,8 @@ export const Contributor: React.FC<ContributorProps> = ({
   status = 'published',
   className = '',
 }) => {
+  const safeAuthorImageUrl = sanitizeArticleImageUrl(authorImage?.url);
+  const legacyAvatarUrl = !safeAuthorImageUrl && author.avatar ? sanitizeArticleImageUrl(author.avatar) : '';
   const getStatusBadge = () => {
     switch (status) {
       case 'placeholder':
@@ -76,18 +81,22 @@ export const Contributor: React.FC<ContributorProps> = ({
       <div className={`space-y-2 ${className}`}>
         <div className="flex items-center justify-between gap-2 text-[11px]">
           <div className="flex items-center gap-2 min-w-0">
-            {author.avatar ? (
+            {safeAuthorImageUrl ? (
               <img
-                src={author.avatar}
+                src={safeAuthorImageUrl}
+                alt={authorImage?.alt || author.name}
+                className="w-7 h-7 rounded-full object-cover border border-slate-700 shrink-0"
+                loading="lazy"
+                referrerPolicy="no-referrer"
+              />
+            ) : legacyAvatarUrl ? (
+              <img
+                src={legacyAvatarUrl}
                 alt={author.name}
                 className="w-7 h-7 rounded-full object-cover border border-slate-700 shrink-0"
                 loading="lazy"
               />
-            ) : (
-              <div className="w-7 h-7 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-xs font-semibold text-sky-400 shrink-0">
-                {author.name.charAt(0) || <User className="w-3.5 h-3.5" />}
-              </div>
-            )}
+            ) : null}
             <div className="min-w-0">
               <div className="font-medium text-slate-200 truncate flex items-center gap-1">
                 <span>{author.name}</span>
@@ -123,17 +132,21 @@ export const Contributor: React.FC<ContributorProps> = ({
       <div className={`p-4 sm:p-5 rounded-2xl bg-slate-850/90 border border-slate-800 space-y-3.5 ${className}`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
           <div className="flex items-start sm:items-center gap-3.5">
-            {author.avatar ? (
+            {safeAuthorImageUrl ? (
               <img
-                src={author.avatar}
+                src={safeAuthorImageUrl}
+                alt={authorImage?.alt || author.name}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                className="w-11 h-11 sm:w-12 sm:h-12 rounded-full object-cover border border-slate-700 shrink-0 shadow-md"
+              />
+            ) : legacyAvatarUrl ? (
+              <img
+                src={legacyAvatarUrl}
                 alt={author.name}
                 className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl object-cover border border-slate-700 shrink-0 shadow-md"
               />
-            ) : (
-              <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl bg-slate-800 border border-slate-700 flex items-center justify-center text-lg font-bold text-sky-400 shrink-0">
-                {author.name.charAt(0) || <User className="w-6 h-6" />}
-              </div>
-            )}
+            ) : null}
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h4 className="text-sm sm:text-base font-bold text-slate-100">
@@ -147,6 +160,11 @@ export const Contributor: React.FC<ContributorProps> = ({
               {author.credentials && (
                 <p className="text-[11px] text-slate-400 mt-0.5">
                   {author.credentials}
+                </p>
+              )}
+              {safeAuthorImageUrl && authorImage?.credit?.trim() && (
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  Photo: {authorImage.credit.trim()}
                 </p>
               )}
             </div>
@@ -192,17 +210,21 @@ export const Contributor: React.FC<ContributorProps> = ({
   // Profile variant for author bio sidebar or directory
   return (
     <div className={`p-4 rounded-2xl bg-slate-900 border border-slate-800 text-center space-y-3 ${className}`}>
-      {author.avatar ? (
+      {safeAuthorImageUrl ? (
         <img
-          src={author.avatar}
+          src={safeAuthorImageUrl}
+          alt={authorImage?.alt || author.name}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          className="w-16 h-16 rounded-full object-cover border-2 border-indigo-400/40 mx-auto shadow-md"
+        />
+      ) : legacyAvatarUrl ? (
+        <img
+          src={legacyAvatarUrl}
           alt={author.name}
           className="w-16 h-16 rounded-full object-cover border-2 border-indigo-400/40 mx-auto shadow-md"
         />
-      ) : (
-        <div className="w-16 h-16 rounded-full bg-slate-800 border-2 border-slate-700 flex items-center justify-center text-xl font-bold text-sky-400 mx-auto">
-          {author.name.charAt(0)}
-        </div>
-      )}
+      ) : null}
       <div>
         <h4 className="font-bold text-sm text-slate-100">{author.name}</h4>
         <p className="text-xs text-sky-300">{author.role}</p>

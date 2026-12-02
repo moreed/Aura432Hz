@@ -1,6 +1,7 @@
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { fetchProductMetadata, fetchArticleMetadata } from './src/server/metadataFetcher.ts';
@@ -442,6 +443,144 @@ app.post('/api/fetch-article-metadata', async (req, res) => {
       error: error?.message || 'Failed to fetch article metadata',
     });
   }
+});
+
+// Article & Author Image Storage (Admin or Team Staff with manage_blog)
+const ARTICLE_UPLOADS_DIR = path.resolve(__dirname, 'data', 'uploads', 'articles');
+const MAX_ARTICLE_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+function detectAllowedImageFormat(
+  buf: Buffer
+): { ext: 'jpg' | 'png' | 'webp'; mime: string } | null {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
+  }
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return { ext: 'png', mime: 'image/png' };
+  }
+  if (
+    buf.length >= 12 &&
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+  return null;
+}
+
+app.post('/api/uploads/article-image', async (req, res) => {
+  const authResult = await isAuthorizedAdminOrTeamRequest(req, ['manage_blog']);
+  if (!authResult.ok) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: Active administrator or Blog & Science Editor permission required.',
+    });
+  }
+
+  const declaredLen = Number(req.headers['content-length']);
+  if (Number.isFinite(declaredLen) && declaredLen > MAX_ARTICLE_IMAGE_BYTES) {
+    return res.status(413).json({
+      success: false,
+      error: 'File is too large. Maximum allowed size is 5 MB.',
+    });
+  }
+
+  try {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let exceededLimit = false;
+
+    await new Promise<void>((resolve, reject) => {
+      req.on('data', (chunk: Buffer) => {
+        if (exceededLimit) return;
+        totalBytes += chunk.length;
+        if (totalBytes > MAX_ARTICLE_IMAGE_BYTES) {
+          exceededLimit = true;
+          resolve();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => resolve());
+      req.on('error', (err) => reject(err));
+    });
+
+    if (exceededLimit) {
+      return res.status(413).json({
+        success: false,
+        error: 'File is too large. Maximum allowed size is 5 MB.',
+      });
+    }
+
+    const fileBuffer = Buffer.concat(chunks);
+    if (fileBuffer.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'No image data received. Please select a JPG, PNG, or WebP file.',
+      });
+    }
+
+    const detected = detectAllowedImageFormat(fileBuffer);
+    if (!detected) {
+      return res.status(400).json({
+        success: false,
+        error: 'Unsupported file type. Only JPG, PNG, or WebP images (max 5 MB) are allowed.',
+      });
+    }
+
+    await fs.promises.mkdir(ARTICLE_UPLOADS_DIR, { recursive: true });
+    const filename = `img_${Date.now()}_${crypto.randomBytes(12).toString('hex')}.${detected.ext}`;
+    const targetPath = path.resolve(ARTICLE_UPLOADS_DIR, filename);
+    if (!targetPath.startsWith(ARTICLE_UPLOADS_DIR + path.sep)) {
+      return res.status(400).json({ success: false, error: 'Invalid upload destination.' });
+    }
+
+    await fs.promises.writeFile(targetPath, fileBuffer);
+    return res.status(201).json({
+      success: true,
+      url: `/api/uploads/article-image/${filename}`,
+      mime: detected.mime,
+      size: fileBuffer.length,
+    });
+  } catch (error: any) {
+    console.error('Error uploading article image:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Could not save uploaded image. Please try again.',
+    });
+  }
+});
+
+app.get('/api/uploads/article-image/:filename', (req, res) => {
+  const filename = String(req.params.filename || '');
+  if (!/^[a-zA-Z0-9_-]+\.(?:jpg|png|webp)$/.test(filename)) {
+    return res.status(404).end();
+  }
+  const targetPath = path.resolve(ARTICLE_UPLOADS_DIR, filename);
+  if (!targetPath.startsWith(ARTICLE_UPLOADS_DIR + path.sep)) {
+    return res.status(404).end();
+  }
+  if (!fs.existsSync(targetPath)) {
+    return res.status(404).end();
+  }
+  const ext = path.extname(filename).toLowerCase();
+  const mime =
+    ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+  res.setHeader('Content-Type', mime);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  return res.sendFile(targetPath);
 });
 
 // Team Staging Submission -> Admin Email Notification Endpoint

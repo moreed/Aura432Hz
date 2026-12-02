@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { sanitizeExternalUrl } from '../services/safeUrl';
+import { sanitizeExternalUrl, sanitizeArticleImageUrl } from '../services/safeUrl';
 import {
   Download,
   ShoppingBag,
@@ -31,6 +31,8 @@ import type { FetchedProductData, FetchedArticleData } from '../server/metadataF
 import { stagingStorage, StagedContentDraft } from '../services/stagingStorage';
 import { getAdminAuthHeaders } from '../services/adminAuth';
 import { MinimalPermissionUser } from '../services/teamPermissions';
+import { FullArticleTextField } from './FullArticleTextField';
+import { ArticleImageSlotField } from './ArticleImageSlotField';
 
 const CATEGORY_PAGE_WARNING =
   'This looks like a category page. Paste a specific product link.';
@@ -567,6 +569,9 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
 
         setExtractedArticle({
           ...art,
+          bodyText: '',
+          articleImage: undefined,
+          authorImage: undefined,
           verifiedFields: vf,
         });
         showToast(
@@ -1862,6 +1867,50 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                   />
                 </div>
 
+                {/* 7. Full article text (optional) */}
+                <FullArticleTextField
+                  id="fetched-article-body-text"
+                  value={extractedArticle.bodyText || ''}
+                  onChange={(nextBodyText) =>
+                    setExtractedArticle({
+                      ...extractedArticle,
+                      bodyText: nextBodyText,
+                    })
+                  }
+                />
+
+                {/* 8. Optional Article image & Author image */}
+                <div className="space-y-3 pt-1">
+                  <ArticleImageSlotField
+                    idPrefix="fetched-article-image"
+                    label="Article image"
+                    description="A picture that fits the article."
+                    variant="article"
+                    value={extractedArticle.articleImage}
+                    onChange={(nextArticleImage) =>
+                      setExtractedArticle({
+                        ...extractedArticle,
+                        articleImage: nextArticleImage,
+                      })
+                    }
+                  />
+
+                  <ArticleImageSlotField
+                    idPrefix="fetched-author-image"
+                    label="Author image"
+                    description="A small photo of the author."
+                    helperText="Only use a photo we have permission to publish."
+                    variant="author"
+                    value={extractedArticle.authorImage}
+                    onChange={(nextAuthorImage) =>
+                      setExtractedArticle({
+                        ...extractedArticle,
+                        authorImage: nextAuthorImage,
+                      })
+                    }
+                  />
+                </div>
+
                 {/* Actions */}
                 <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center gap-2.5">
                   <button
@@ -2040,7 +2089,9 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                   : draft.articleData?.author?.name;
                 const image = isShop
                   ? draft.productData?.image || draft.productData?.photos?.[0]
-                  : draft.articleData?.author?.avatar;
+                  : !draft.articleData?.articleImage?.url && !draft.articleData?.authorImage?.url
+                  ? draft.articleData?.author?.avatar
+                  : undefined;
 
                 return (
                   <div
@@ -2161,6 +2212,107 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                           <p className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-lg px-2.5 py-1.5 mt-1">
                             <strong>Admin Review Note:</strong> {draft.reviewNotes}
                           </p>
+                        )}
+                        {!isShop && (
+                          <div className="mt-2 pt-2 border-t border-slate-800/70 space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="font-semibold text-slate-400 uppercase tracking-wider">
+                                Full article text
+                              </span>
+                              {draft.articleData?.bodyText && draft.articleData.bodyText.trim().length > 0 && (
+                                <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                  {draft.articleData.bodyText.length.toLocaleString()} chars
+                                </span>
+                              )}
+                            </div>
+                            {draft.articleData?.bodyText && draft.articleData.bodyText.trim().length > 0 ? (
+                              <div className="max-h-48 overflow-y-auto rounded-xl bg-slate-950/90 border border-slate-800 p-3 text-xs text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
+                                {draft.articleData.bodyText}
+                              </div>
+                            ) : (
+                              <p className="text-[11px] text-slate-500 italic">No full text added</p>
+                            )}
+
+                            {/* Attached Article & Author Images (Admin Approval View) */}
+                            {(() => {
+                              const articleImgUrl = sanitizeArticleImageUrl(
+                                draft.articleData?.articleImage?.url
+                              );
+                              const authorImgUrl = sanitizeArticleImageUrl(
+                                draft.articleData?.authorImage?.url
+                              );
+                              if (!articleImgUrl && !authorImgUrl) return null;
+                              return (
+                                <div className="pt-2 mt-2 border-t border-slate-800/70 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  {articleImgUrl && (
+                                    <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
+                                      <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                                        Article image
+                                      </div>
+                                      <div className="rounded-lg overflow-hidden border border-slate-800 bg-slate-900/60 flex items-center justify-center">
+                                        <img
+                                          src={articleImgUrl}
+                                          alt={draft.articleData?.articleImage?.alt || title || 'Article image'}
+                                          loading="lazy"
+                                          referrerPolicy="no-referrer"
+                                          className="max-h-32 w-auto h-auto object-contain"
+                                        />
+                                      </div>
+                                      <div className="text-[11px] text-slate-300 space-y-0.5 break-words">
+                                        <div>
+                                          <span className="text-slate-500">Alt text:</span>{' '}
+                                          {draft.articleData?.articleImage?.alt?.trim() || (
+                                            <span className="text-slate-500 italic">Not set</span>
+                                          )}
+                                        </div>
+                                        <div>
+                                          <span className="text-slate-500">Credit / license:</span>{' '}
+                                          {draft.articleData?.articleImage?.credit?.trim() || (
+                                            <span className="text-slate-500 italic">None</span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {authorImgUrl && (
+                                    <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
+                                      <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                                        Author image
+                                      </div>
+                                      <div className="flex items-center gap-3">
+                                        <img
+                                          src={authorImgUrl}
+                                          alt={
+                                            draft.articleData?.authorImage?.alt ||
+                                            authorOrPartner ||
+                                            'Author image'
+                                          }
+                                          loading="lazy"
+                                          referrerPolicy="no-referrer"
+                                          className="w-12 h-12 rounded-full object-cover border border-slate-700 shrink-0"
+                                        />
+                                        <div className="text-[11px] text-slate-300 space-y-0.5 min-w-0 break-words">
+                                          <div>
+                                            <span className="text-slate-500">Alt text:</span>{' '}
+                                            {draft.articleData?.authorImage?.alt?.trim() || (
+                                              <span className="text-slate-500 italic">Not set</span>
+                                            )}
+                                          </div>
+                                          <div>
+                                            <span className="text-slate-500">Credit / license:</span>{' '}
+                                            {draft.articleData?.authorImage?.credit?.trim() || (
+                                              <span className="text-slate-500 italic">None</span>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </div>
                         )}
                       </div>
 
@@ -2683,6 +2835,63 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                         }
                       }}
                       className="w-full text-xs text-slate-200 bg-slate-950 border border-slate-700 rounded-xl p-2.5 focus:border-sky-400 focus:outline-none"
+                    />
+                  </div>
+
+                  <FullArticleTextField
+                    id="edit-draft-article-body-text"
+                    value={editingDraft.articleData.bodyText || ''}
+                    onChange={(nextBodyText) => {
+                      if (editingDraft.articleData) {
+                        setEditingDraft({
+                          ...editingDraft,
+                          articleData: {
+                            ...editingDraft.articleData,
+                            bodyText: nextBodyText,
+                          },
+                        });
+                      }
+                    }}
+                  />
+
+                  <div className="space-y-3 pt-1">
+                    <ArticleImageSlotField
+                      idPrefix="edit-draft-article-image"
+                      label="Article image"
+                      description="A picture that fits the article."
+                      variant="article"
+                      value={editingDraft.articleData.articleImage}
+                      onChange={(nextArticleImage) => {
+                        if (editingDraft.articleData) {
+                          setEditingDraft({
+                            ...editingDraft,
+                            articleData: {
+                              ...editingDraft.articleData,
+                              articleImage: nextArticleImage,
+                            },
+                          });
+                        }
+                      }}
+                    />
+
+                    <ArticleImageSlotField
+                      idPrefix="edit-draft-author-image"
+                      label="Author image"
+                      description="A small photo of the author."
+                      helperText="Only use a photo we have permission to publish."
+                      variant="author"
+                      value={editingDraft.articleData.authorImage}
+                      onChange={(nextAuthorImage) => {
+                        if (editingDraft.articleData) {
+                          setEditingDraft({
+                            ...editingDraft,
+                            articleData: {
+                              ...editingDraft.articleData,
+                              authorImage: nextAuthorImage,
+                            },
+                          });
+                        }
+                      }}
                     />
                   </div>
                 </div>

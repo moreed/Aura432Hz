@@ -28,6 +28,7 @@ import { applyArticleSeo, applyPageSeo } from '../services/seo';
 import { Contributor } from './Contributor';
 import { EditorialManagerModal } from './EditorialManagerModal';
 import { MinimalPermissionUser } from '../services/teamPermissions';
+import { sanitizeArticleImageUrl } from '../services/safeUrl';
 
 interface BlogSectionProps {
   onSelectPreset?: (preset: MixPreset) => void;
@@ -427,6 +428,26 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                   </div>
                 </div>
 
+                {/* Optional Article Image (above title, aspect ratio preserved, lazy-loaded) */}
+                {(() => {
+                  const cardImgUrl = sanitizeArticleImageUrl(post.articleImage?.url);
+                  if (!cardImgUrl) return null;
+                  return (
+                    <div
+                      onClick={() => setReadingPost(post)}
+                      className="mb-3 rounded-2xl overflow-hidden border border-slate-800 bg-slate-950/60 cursor-pointer flex items-center justify-center"
+                    >
+                      <img
+                        src={cardImgUrl}
+                        alt={post.articleImage?.alt || post.title}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-auto max-h-56 object-contain"
+                      />
+                    </div>
+                  );
+                })()}
+
                 {/* Title */}
                 <h3
                   onClick={() => setReadingPost(post)}
@@ -448,6 +469,7 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                 <div className="mb-3 p-2.5 rounded-2xl bg-slate-950/50 border border-slate-800/80">
                   <Contributor
                     author={post.author}
+                    authorImage={post.authorImage}
                     lastUpdated={post.lastUpdated}
                     publishedDate={post.publishedDate}
                     status={post.status}
@@ -596,9 +618,34 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
 
               {/* Modal Body */}
               <div className="flex-1 overflow-y-auto p-5 sm:p-8 space-y-6 text-slate-300 text-sm leading-relaxed scrollbar-thin scrollbar-thumb-slate-700">
+                {/* Optional Article Image at the top with credit underneath */}
+                {(() => {
+                  const heroImgUrl = sanitizeArticleImageUrl(readingPost.articleImage?.url);
+                  if (!heroImgUrl) return null;
+                  return (
+                    <figure className="space-y-1.5">
+                      <div className="rounded-2xl overflow-hidden border border-slate-800 bg-slate-950/70 flex items-center justify-center">
+                        <img
+                          src={heroImgUrl}
+                          alt={readingPost.articleImage?.alt || readingPost.title}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-auto max-h-[420px] object-contain"
+                        />
+                      </div>
+                      {readingPost.articleImage?.credit?.trim() && (
+                        <figcaption className="text-[11px] text-slate-400 px-1">
+                          {readingPost.articleImage.credit.trim()}
+                        </figcaption>
+                      )}
+                    </figure>
+                  );
+                })()}
+
                 {/* CONTRIBUTOR COMPONENT: FULL PROFILE WITH LAST UPDATED & REVIEWER BYLINE */}
                 <Contributor
                   author={readingPost.author}
+                  authorImage={readingPost.authorImage}
                   lastUpdated={readingPost.lastUpdated}
                   publishedDate={readingPost.publishedDate}
                   reviewer={readingPost.reviewer}
@@ -700,6 +747,34 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                     )}
                   </div>
                 ))}
+
+                {/* Full article text (plain text, HTML-escaped, one paragraph per blank-line break) */}
+                {(() => {
+                  if (typeof readingPost.bodyText !== 'string' || !readingPost.bodyText.trim()) {
+                    return null;
+                  }
+                  const paragraphs = readingPost.bodyText
+                    .replace(/\r\n/g, '\n')
+                    .split(/\n\s*\n+/)
+                    .map((p) => p.trim())
+                    .filter((p) => p.length > 0);
+                  if (paragraphs.length === 0) return null;
+                  return (
+                    <div className="space-y-3 pt-2 border-t border-slate-800/80">
+                      <h3 className="text-base sm:text-lg font-bold text-slate-100">
+                        Full article
+                      </h3>
+                      {paragraphs.map((paragraph, pIdx) => (
+                        <p
+                          key={pIdx}
+                          className="text-xs sm:text-sm text-slate-300 leading-relaxed whitespace-pre-line break-words"
+                        >
+                          {paragraph}
+                        </p>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 {/* Tags */}
                 <div className="pt-4 border-t border-slate-800 flex items-center gap-1.5 flex-wrap">

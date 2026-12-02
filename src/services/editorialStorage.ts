@@ -5,6 +5,7 @@
  */
 
 import { ContributorProfile, ReviewerProfile } from '../components/Contributor';
+import type { ArticleImageSlot } from '../server/metadataFetcher';
 
 export type ArticleCategory =
   | 'science'
@@ -29,6 +30,9 @@ export interface EditorialArticle {
   readTimeMinutes: number;
   recommendedPresetId: string;
   summary: string;
+  bodyText?: string;
+  articleImage?: ArticleImageSlot;
+  authorImage?: ArticleImageSlot;
   sourceCitation: {
     workTitle: string;
     publication: string;

@@ -33,3 +33,26 @@ export function sanitizeMailtoEmail(raw: unknown, fallback = 'admin@aura432hz.co
   }
   return fallback;
 }
+
+export function sanitizeArticleImageUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  // Allow app-owned uploaded article image paths only
+  if (/^\/api\/uploads\/article-image\/[a-zA-Z0-9_-]+\.(?:jpg|png|webp)$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+  } catch {
+    return '';
+  }
+
+  return '';
+}
+

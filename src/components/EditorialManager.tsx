@@ -30,6 +30,9 @@ import { stagingStorage } from '../services/stagingStorage';
 import { getAdminAuthHeaders } from '../services/adminAuth';
 import { MinimalPermissionUser } from '../services/teamPermissions';
 import { ConfirmDialog } from './ConfirmDialog';
+import { FullArticleTextField } from './FullArticleTextField';
+import { ArticleImageSlotField } from './ArticleImageSlotField';
+import { sanitizeArticleImageUrl } from '../services/safeUrl';
 
 const SAMPLE_ARTICLE_PRESETS = [
   {
@@ -177,7 +180,12 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({
 
       const data: any = await response.json();
       if (data.success && data.article) {
-        setFetchedArticle(data.article);
+        setFetchedArticle({
+          ...data.article,
+          bodyText: '',
+          articleImage: undefined,
+          authorImage: undefined,
+        });
         setSaveSuccessNotice(`Successfully extracted article: "${data.article.title.slice(0, 36)}..."`);
         setTimeout(() => setSaveSuccessNotice(null), 4000);
       } else {
@@ -202,7 +210,10 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({
       publishedDate: fetchedArticle.publishedDate,
       lastUpdated: new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
       readTimeMinutes: fetchedArticle.readTimeMinutes,
-      author: fetchedArticle.author,
+      author: {
+        ...fetchedArticle.author,
+        avatar: fetchedArticle.authorImage?.url || fetchedArticle.author.avatar || '',
+      },
       reviewer: {
         name: 'Sanctuary Scientific Editorial Board',
         role: 'Peer Review & Archival Reviewer',
@@ -210,6 +221,11 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({
       },
       recommendedPresetId: 'zen_sanctuary',
       summary: fetchedArticle.summary,
+      ...(typeof fetchedArticle.bodyText === 'string' && fetchedArticle.bodyText.length > 0
+        ? { bodyText: fetchedArticle.bodyText }
+        : {}),
+      ...(fetchedArticle.articleImage?.url ? { articleImage: { ...fetchedArticle.articleImage } } : {}),
+      ...(fetchedArticle.authorImage?.url ? { authorImage: { ...fetchedArticle.authorImage } } : {}),
       sourceCitation: fetchedArticle.sourceCitation,
       keyTakeaways: fetchedArticle.keyTakeaways,
       tags: fetchedArticle.tags,
@@ -329,12 +345,19 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({
             credentials: editingArticle.author.credentials || '',
             affiliations: editingArticle.author.affiliations || 'Aura 432Hz Editorial Contributor',
             bio: editingArticle.author.bio || '',
-            avatar:
-              editingArticle.author.avatar ||
-              'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&auto=format&fit=crop&q=80',
+            avatar: editingArticle.authorImage?.url || editingArticle.author.avatar || '',
           },
           sourceCitation: editingArticle.sourceCitation,
           summary: editingArticle.summary,
+          ...(typeof editingArticle.bodyText === 'string'
+            ? { bodyText: editingArticle.bodyText }
+            : {}),
+          ...(editingArticle.articleImage?.url
+            ? { articleImage: { ...editingArticle.articleImage } }
+            : {}),
+          ...(editingArticle.authorImage?.url
+            ? { authorImage: { ...editingArticle.authorImage } }
+            : {}),
           keyTakeaways: editingArticle.keyTakeaways || [],
           tags: editingArticle.tags || ['Acoustic Science'],
           content: editingArticle.content || [],
@@ -654,6 +677,39 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({
                 value={editingArticle.subtitle}
                 onChange={(e) => setEditingArticle({ ...editingArticle, subtitle: e.target.value })}
                 className="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-xs text-slate-200 focus:outline-none focus:border-sky-400 resize-none"
+              />
+            </div>
+
+            <FullArticleTextField
+              id="editorial-article-body-text"
+              value={editingArticle.bodyText || ''}
+              onChange={(nextBodyText) =>
+                setEditingArticle({ ...editingArticle, bodyText: nextBodyText })
+              }
+            />
+
+            <div className="space-y-3 pt-1">
+              <ArticleImageSlotField
+                idPrefix="editorial-article-image"
+                label="Article image"
+                description="A picture that fits the article."
+                variant="article"
+                value={editingArticle.articleImage}
+                onChange={(nextArticleImage) =>
+                  setEditingArticle({ ...editingArticle, articleImage: nextArticleImage })
+                }
+              />
+
+              <ArticleImageSlotField
+                idPrefix="editorial-author-image"
+                label="Author image"
+                description="A small photo of the author."
+                helperText="Only use a photo we have permission to publish."
+                variant="author"
+                value={editingArticle.authorImage}
+                onChange={(nextAuthorImage) =>
+                  setEditingArticle({ ...editingArticle, authorImage: nextAuthorImage })
+                }
               />
             </div>
           </div>
@@ -1174,14 +1230,59 @@ export const EditorialManager: React.FC<EditorialManagerProps> = ({
                     </p>
                   </div>
 
+                  {/* Full article text (optional) */}
+                  <FullArticleTextField
+                    id="editorial-fetched-article-body-text"
+                    value={fetchedArticle.bodyText || ''}
+                    onChange={(nextBodyText) =>
+                      setFetchedArticle({ ...fetchedArticle, bodyText: nextBodyText })
+                    }
+                  />
+
+                  {/* Optional Article image & Author image */}
+                  <div className="space-y-3 pt-1">
+                    <ArticleImageSlotField
+                      idPrefix="editorial-fetched-article-image"
+                      label="Article image"
+                      description="A picture that fits the article."
+                      variant="article"
+                      value={fetchedArticle.articleImage}
+                      onChange={(nextArticleImage) =>
+                        setFetchedArticle({ ...fetchedArticle, articleImage: nextArticleImage })
+                      }
+                    />
+
+                    <ArticleImageSlotField
+                      idPrefix="editorial-fetched-author-image"
+                      label="Author image"
+                      description="A small photo of the author."
+                      helperText="Only use a photo we have permission to publish."
+                      variant="author"
+                      value={fetchedArticle.authorImage}
+                      onChange={(nextAuthorImage) =>
+                        setFetchedArticle({ ...fetchedArticle, authorImage: nextAuthorImage })
+                      }
+                    />
+                  </div>
+
                   {/* Author & Citation Strip */}
                   <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                     <div className="flex items-center gap-3">
-                      <img
-                        src={fetchedArticle.author.avatar}
-                        alt=""
-                        className="w-10 h-10 rounded-full object-cover border border-slate-700"
-                      />
+                      {(() => {
+                        const previewAuthorImg =
+                          sanitizeArticleImageUrl(fetchedArticle.authorImage?.url) ||
+                          sanitizeArticleImageUrl(fetchedArticle.author.avatar);
+                        if (!previewAuthorImg) return null;
+                        return (
+                          <img
+                            src={previewAuthorImg}
+                            alt={fetchedArticle.authorImage?.alt || fetchedArticle.author.name}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-full object-cover border border-slate-700"
+                          />
+                        );
+                      })()}
                       <div>
                         <div className="font-bold text-white">{fetchedArticle.author.name}</div>
                         <div className="text-[11px] text-slate-400">{fetchedArticle.author.role} • {fetchedArticle.author.credentials}</div>

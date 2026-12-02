@@ -281,7 +281,7 @@ class StagingStorageService {
       const docRef = doc(db, 'staged_content_drafts', draft.id);
       const clean = stripUndefinedDeep(draft);
       if (merge) {
-        await setDoc(docRef, clean, { merge: true });
+        await setDoc(docRef, clean, { mergeFields: Object.keys(clean) });
       } else {
         await setDoc(docRef, clean);
       }
@@ -728,7 +728,7 @@ class StagingStorageService {
           credentials: a.author?.credentials || existingArt?.author?.credentials || 'Peer-Reviewed Acoustic Literature Contributor',
           affiliations: a.author?.affiliations || existingArt?.author?.affiliations || 'Independent Acoustic Research Foundation',
           bio: a.author?.bio || existingArt?.author?.bio || 'Author specializing in sound frequency dynamics, physiological entrainment, and psychoacoustics.',
-          avatar: a.author?.avatar || existingArt?.author?.avatar || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=240&auto=format&fit=crop&q=80',
+          avatar: a.authorImage?.url || a.author?.avatar || existingArt?.author?.avatar || '',
         },
         reviewer: {
           name: 'Aura 432Hz Editorial Desk',
@@ -737,6 +737,33 @@ class StagingStorageService {
         },
         recommendedPresetId: existingArt?.recommendedPresetId || 'zen_sanctuary',
         summary: a.summary || existingArt?.summary || '',
+        ...(typeof a.bodyText === 'string'
+          ? { bodyText: a.bodyText }
+          : existingArt?.bodyText !== undefined
+          ? { bodyText: existingArt.bodyText }
+          : {}),
+        ...(a.articleImage?.url
+          ? {
+              articleImage: {
+                url: a.articleImage.url,
+                alt: a.articleImage.alt ?? '',
+                ...(a.articleImage.credit !== undefined ? { credit: a.articleImage.credit } : {}),
+              },
+            }
+          : existingArt?.articleImage && a.articleImage === undefined
+          ? { articleImage: existingArt.articleImage }
+          : {}),
+        ...(a.authorImage?.url
+          ? {
+              authorImage: {
+                url: a.authorImage.url,
+                alt: a.authorImage.alt ?? '',
+                ...(a.authorImage.credit !== undefined ? { credit: a.authorImage.credit } : {}),
+              },
+            }
+          : existingArt?.authorImage && a.authorImage === undefined
+          ? { authorImage: existingArt.authorImage }
+          : {}),
         sourceCitation: {
           workTitle: a.sourceCitation?.workTitle || existingArt?.sourceCitation?.workTitle || a.title,
           publication: a.sourceCitation?.publication || existingArt?.sourceCitation?.publication || 'Scholarly Publication Archive',

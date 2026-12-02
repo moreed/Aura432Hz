@@ -18,6 +18,7 @@ import {
   deleteDoc,
   where,
   onSnapshot,
+  setLogLevel,
 } from 'firebase/firestore';
 import {
   getAuth,
@@ -131,10 +132,15 @@ const designatedDatabaseId =
   'ai-studio-aura432hzhealing-85fbf363-4de8-4570-b8b7-2edc94e71319';
 
 function initSanctuaryFirestore(): Firestore {
+  // Suppress @firebase/firestore's internal WebChannel retry console.error spam;
+  // application-level try/catch and onSnapshot error callbacks still receive all errors.
+  try {
+    setLogLevel('silent');
+  } catch {}
   try {
     return initializeFirestore(
       app,
-      { experimentalForceLongPolling: true },
+      { experimentalAutoDetectLongPolling: true },
       designatedDatabaseId || undefined
     );
   } catch {
@@ -178,15 +184,44 @@ export { onAuthStateChanged } from 'firebase/auth';
 
 // Connection test as required by skill guidelines
 export async function validateFirestoreConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, '_health', 'ping'));
     return true;
   } catch (error: any) {
-    if (error?.message && error.message.includes('offline')) {
-      console.warn('Firebase client is running in offline mode.');
+    if (isFirestoreOfflineError(error)) {
+      // Verify Firestore backend reachability via standard HTTPS REST when WebChannel is blocked/interrupted
+      const projectId = (firebaseConfig as { projectId?: string }).projectId;
+      if (projectId && typeof fetch === 'function') {
+        try {
+          const controller = new AbortController();
+          const timer =
+            typeof window !== 'undefined'
+              ? window.setTimeout(() => controller.abort(), 5000)
+              : null;
+          try {
+            const dbId = designatedDatabaseId || '(default)';
+            const res = await fetch(
+              `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+                projectId
+              )}/databases/${encodeURIComponent(dbId)}/documents/_health/ping`,
+              { method: 'GET', headers: { Accept: 'application/json' }, signal: controller.signal }
+            );
+            // 200, 403, or 404 from Firestore REST confirms the backend is reachable over HTTPS
+            if (res.status >= 200 && res.status < 500) {
+              return true;
+            }
+          } finally {
+            if (timer !== null) window.clearTimeout(timer);
+          }
+        } catch {}
+      }
+      console.debug('Firebase client is running in offline mode.');
       return false;
     }
-    // Any other response means connection reached the server
+    // Any other response (e.g. permission-denied) means connection reached the server
     return true;
   }
 }
