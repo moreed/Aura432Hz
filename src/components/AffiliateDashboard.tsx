@@ -588,6 +588,19 @@ export const AffiliateDashboard: React.FC<AffiliateDashboardProps> = ({
       </div>
 
       {/* PRODUCT GRID */}
+      {products.length === 0 ? (
+        <div className="p-8 rounded-2xl bg-slate-900/70 border border-slate-800 text-center space-y-1.5">
+          <p className="text-sm font-medium text-slate-200">
+            No products yet. Approved drafts will appear here.
+          </p>
+        </div>
+      ) : filteredProducts.length === 0 ? (
+        <div className="p-8 rounded-2xl bg-slate-900/70 border border-slate-800 text-center">
+          <p className="text-xs text-slate-400">
+            No matching products found.
+          </p>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filteredProducts.map((prod) => {
           const isCopied = copiedId === prod.id;
@@ -719,6 +732,7 @@ export const AffiliateDashboard: React.FC<AffiliateDashboardProps> = ({
           );
         })}
       </div>
+      )}
 
       {/* Edit Product Modal */}
       <ShopAddProductModal

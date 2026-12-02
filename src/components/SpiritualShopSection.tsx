@@ -66,9 +66,9 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
   });
   const [subscribeMessage, setSubscribeMessage] = useState<string | null>(null);
 
-  // Inline Shop Curation & Affiliate Fetcher state (Admin & Shop Editor Team Staff only)
+  // Live Shop Catalog state (also drives inline Shop Curation bar for Admin & Shop Editor Team Staff)
   const [catalogProducts, setCatalogProducts] = useState<AffiliateProduct[]>(() =>
-    canEditShop ? affiliateStorage.getProducts() : []
+    affiliateStorage.getProducts()
   );
   const [showCatalogManager, setShowCatalogManager] = useState<boolean>(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState<boolean>(false);
@@ -79,12 +79,11 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
   } | null>(null);
 
   useEffect(() => {
-    if (!canEditShop) return;
     setCatalogProducts(affiliateStorage.getProducts());
     return affiliateStorage.subscribe((updated) => {
       setCatalogProducts(updated);
     });
-  }, [canEditShop]);
+  }, []);
 
   // Apply SEO on mount (without auto-scrolling the page)
   React.useEffect(() => {
@@ -266,6 +265,11 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
                   </span>
                 )}
               </div>
+              {catalogProducts.length === 0 ? (
+                <div className="p-6 rounded-xl bg-slate-950/70 border border-slate-800 text-center text-xs text-slate-400">
+                  No products yet. Approved drafts will appear here.
+                </div>
+              ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-80 overflow-y-auto pr-1">
                 {catalogProducts.map((product) => {
                   const mainImgUrl = sanitizeHttpsImageUrl(
@@ -335,6 +339,7 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
                   );
                 })}
               </div>
+              )}
             </div>
           )}
         </div>
@@ -612,6 +617,15 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Empty Catalog Notice on Shop Page */}
+        {catalogProducts.length === 0 && (
+          <div className="relative z-10 text-center p-5 rounded-2xl bg-slate-950/60 border border-slate-800/80">
+            <p className="text-sm font-medium text-slate-200">
+              Products are coming soon.
+            </p>
+          </div>
+        )}
 
         {/* Launch Invitation Circle Card */}
         <div className="relative z-10 max-w-xl mx-auto p-5 sm:p-6 rounded-2xl bg-gradient-to-r from-amber-500/10 via-slate-950 to-amber-500/10 border border-amber-400/40 text-center space-y-3.5 shadow-xl">

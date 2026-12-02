@@ -22,6 +22,42 @@ export interface AffiliateProduct extends SpiritualProduct {
 }
 
 const STORAGE_KEY = 'aura_affiliate_products_v2';
+const LEGACY_DEMO_CLEANUP_FLAG = 'aura_shop_demo_cleanup_v1';
+
+// Exact IDs of the 31 legacy placeholder products removed in the one-time cleanup
+const LEGACY_DEMO_PRODUCT_IDS = new Set<string>([
+  'mayan-copal-brass-burner',
+  'peruvian-palo-santo-dish',
+  'white-sage-abalone-kit',
+  'kyoto-temple-aloeswood-incense',
+  'cascading-lotus-backflow-burner',
+  'tibetan-singing-bowl-set',
+  'quartz-crystal-singing-bowl-432',
+  'koshi-wind-chimes-suite',
+  'solfeggio-tuning-forks-set',
+  'sacred-tibetan-tingsha-bells',
+  'himalayan-pink-salt-lamp',
+  'ultrasonic-ceramic-diffuser',
+  'buckwheat-meditation-zafu-set',
+  'selenite-crystal-grid-kit',
+  'pure-raw-beeswax-candles',
+  'sennheiser-hd660s2',
+  'hifiman-sundara',
+  'meze-99-classics',
+  'sleepphones-wireless',
+  'shokz-openrun-pro',
+  'sonos-era-300',
+  'bang-olufsen-beosound-a1',
+  'fiio-btr7',
+  'sanctuary-starter-bundle',
+  'deep-sound-bath-bundle',
+  'aura-432hz-cymatics-organic-cotton-tshirt',
+  'flower-of-life-pure-flax-linen-altar-cloth',
+  'bodhi-organic-hemp-buckwheat-zafu-cushion',
+  'somna-mulberry-silk-acoustic-eye-mask',
+  'aura-432hz-heavyweight-french-terry-hoodie',
+  'prana-loom-bamboo-meditation-shawl',
+]);
 
 class AffiliateStorageService {
   private products: AffiliateProduct[] = [];
@@ -33,82 +69,74 @@ class AffiliateStorageService {
 
   private loadProducts() {
     if (typeof window === 'undefined') {
-      this.products = this.seedInitialProducts();
+      this.products = [];
       return;
     }
 
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
+      const cleanupDone = localStorage.getItem(LEGACY_DEMO_CLEANUP_FLAG) === 'done';
+
+      if (stored !== null) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const defaultList = Array.isArray(SPIRITUAL_AND_AUDIO_PRODUCTS) ? SPIRITUAL_AND_AUDIO_PRODUCTS : [];
-          // Filter to only valid object items with IDs
-          const validItems = parsed.filter((item): item is AffiliateProduct => Boolean(item && typeof item === 'object' && item.id));
-          
-          if (validItems.length > 0) {
-            this.products = validItems.map((item: AffiliateProduct) => {
-              const defaultProd = defaultList.find((p) => p && p.id === item.id);
-              const resolvedImg =
-                item.imageUrl === ''
-                  ? ''
-                  : item.productImage?.url || item.imageUrl || item.photos?.[0] || defaultProd?.imageUrl;
-              return {
-                ...item,
-                imageUrl: resolvedImg,
-                photos: item.photos && item.photos.length > 0 ? item.photos : resolvedImg ? [resolvedImg] : [],
-                soundDemoType: item.soundDemoType || defaultProd?.soundDemoType,
-              };
-            });
-            return;
+        if (Array.isArray(parsed)) {
+          let validItems = parsed.filter((item): item is AffiliateProduct =>
+            Boolean(item && typeof item === 'object' && item.id)
+          );
+
+          let didCleanup = false;
+          if (!cleanupDone) {
+            const beforeLen = validItems.length;
+            validItems = validItems.filter((item) => !LEGACY_DEMO_PRODUCT_IDS.has(item.id));
+            didCleanup = validItems.length !== beforeLen;
+            localStorage.setItem(LEGACY_DEMO_CLEANUP_FLAG, 'done');
           }
+
+          this.products = validItems.map((item: AffiliateProduct) => {
+            const resolvedImg =
+              item.imageUrl === ''
+                ? ''
+                : item.productImage?.url || item.imageUrl || item.photos?.[0] || '';
+            return {
+              ...item,
+              imageUrl: resolvedImg,
+              photos: item.photos && item.photos.length > 0 ? item.photos : resolvedImg ? [resolvedImg] : [],
+            };
+          });
+
+          if (didCleanup) {
+            this.persist();
+          }
+          return;
         }
+      }
+
+      if (!cleanupDone) {
+        localStorage.setItem(LEGACY_DEMO_CLEANUP_FLAG, 'done');
       }
     } catch (err) {
       console.error('[AffiliateStorage] Failed to read from localStorage:', err);
     }
 
-    // Seed defaults
+    // Start empty — never re-seed placeholder demo products
     this.products = this.seedInitialProducts();
     this.persist();
   }
 
   private seedInitialProducts(): AffiliateProduct[] {
-    const now = new Date().toISOString();
-    const sourceList = Array.isArray(SPIRITUAL_AND_AUDIO_PRODUCTS) ? SPIRITUAL_AND_AUDIO_PRODUCTS.filter(Boolean) : [];
-    
+    const sourceList = Array.isArray(SPIRITUAL_AND_AUDIO_PRODUCTS)
+      ? SPIRITUAL_AND_AUDIO_PRODUCTS.filter(Boolean)
+      : [];
     if (sourceList.length === 0) {
       return [];
     }
-
-    return sourceList.map((prod) => {
-      const defaultPhotos = prod.imageUrl
-        ? [prod.imageUrl]
-        : [
-            prod.category === 'apparel_fabrics'
-              ? 'https://images.unsplash.com/photo-1521572267360-ee0c2909d518?w=800&auto=format&fit=crop&q=80'
-              : prod.category === 'audio_headphones' || prod.category === 'audio_speakers_dacs'
-              ? 'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800&auto=format&fit=crop&q=80'
-              : 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
-          ];
-
-      return {
-        ...prod,
-        imageUrl: prod.imageUrl || defaultPhotos[0],
-        photos: prod.photos && prod.photos.length > 0 ? prod.photos : defaultPhotos,
-        sampleReviews: [
-          {
-            author: 'Verified Meditator',
-            rating: prod.rating || 5,
-            text: `Exceptional acoustic resonance and pristine quality for sanctuary listening. Verified 432Hz compatibility.`,
-            date: 'Recent verified purchase',
-          },
-        ],
-        clicksCount: Math.floor((prod.reviewCount || 0) * 0.12),
-        dateAdded: now,
-        status: 'active',
-      };
-    });
+    const now = new Date().toISOString();
+    return sourceList.map((prod) => ({
+      ...prod,
+      clicksCount: 0,
+      dateAdded: now,
+      status: 'active' as const,
+    }));
   }
 
   private persist() {
