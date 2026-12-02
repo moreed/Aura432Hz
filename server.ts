@@ -16,6 +16,7 @@ import {
   Ga4ApiError,
 } from './src/server/ga4Service.ts';
 import {
+  AUTHORIZED_ADMIN_EMAIL,
   authenticateAdminWithFirebase,
   buildAdminSessionCookieHeader,
   buildClearAdminSessionCookieHeader,
@@ -734,6 +735,16 @@ app.post('/api/research/daily-auto-fetch', async (req, res) => {
 const DATA_DIR = path.resolve(__dirname, 'data');
 const SITE_CONTENT_FILE = path.resolve(DATA_DIR, 'site_content.json');
 
+function normalizePersistedSiteContent(raw: any): any {
+  const base = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  return {
+    ...base,
+    shopLive: base.shopLive === true,
+    shopLiveChangedAt: typeof base.shopLiveChangedAt === 'string' ? base.shopLiveChangedAt : null,
+    shopLiveChangedBy: typeof base.shopLiveChangedBy === 'string' ? base.shopLiveChangedBy : null,
+  };
+}
+
 function readPersistedSiteContent(): any | null {
   try {
     if (fs.existsSync(SITE_CONTENT_FILE)) {
@@ -757,10 +768,23 @@ function writePersistedSiteContent(content: any): void {
   }
 }
 
-// GET /api/site-content: Delivers live site configuration (including under construction status)
+// GET /api/site-content: Delivers live site configuration (including under construction & shopLive status)
 app.get('/api/site-content', (_req, res) => {
-  const content = readPersistedSiteContent();
+  res.setHeader('Cache-Control', 'no-store');
+  const content = normalizePersistedSiteContent(readPersistedSiteContent());
   res.json({ success: true, content });
+});
+
+// GET /api/shop/status: Public reader for shared visitor shopLive status (defaults to false / OFF)
+app.get('/api/shop/status', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const content = normalizePersistedSiteContent(readPersistedSiteContent());
+  res.json({
+    success: true,
+    shopLive: content.shopLive === true,
+    changedAt: content.shopLiveChangedAt,
+    changedBy: content.shopLiveChangedBy,
+  });
 });
 
 // POST /api/usage-event: Validated, non-cached telemetry collector (strict schema + 405 on wrong methods)
@@ -926,6 +950,9 @@ const ALLOWED_SITE_CONTENT_TOP_KEYS = new Set([
   'footerTagline',
   'dailyAffirmation',
   'contactEmail',
+  'shopLive',
+  'shopLiveChangedAt',
+  'shopLiveChangedBy',
   'updatedAt',
   'lastUpdatedBy',
 ]);
@@ -980,11 +1007,18 @@ function sanitizeSocialRecord(input: unknown): Record<string, any> {
   return raw;
 }
 
-// POST /api/site-content: Updates and persists site configuration across all devices and visitors (Admin only)
+// POST /api/site-content: Updates and persists site configuration across all devices and visitors (Owner only)
 app.post('/api/site-content', (req, res) => {
-  if (!isAuthorizedAdminRequest(req)) {
+  res.setHeader('Cache-Control', 'no-store');
+  const verified = verifyAdminRequestSession(req.headers.authorization, req.headers.cookie);
+  if (!verified || verified.session.role !== 'admin' || verified.session.email.trim().toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()) {
     return res.status(403).json({
-      error: 'Forbidden: Active sanctuary administrator session required.',
+      error: 'Forbidden: Active sanctuary owner session required.',
+    });
+  }
+  if (verified.source === 'cookie' && !checkCookieCsrf(req)) {
+    return res.status(403).json({
+      error: 'Forbidden: Cross-origin CSRF verification failed.',
     });
   }
   try {
@@ -992,15 +1026,26 @@ app.post('/api/site-content', (req, res) => {
     if (!rawUpdates || typeof rawUpdates !== 'object' || Array.isArray(rawUpdates)) {
       return res.status(400).json({ error: 'Valid site content payload required' });
     }
+    if ('shopLive' in rawUpdates && typeof rawUpdates.shopLive !== 'boolean') {
+      return res.status(400).json({ error: 'shopLive must be a boolean' });
+    }
     const serializedBytes = Buffer.byteLength(JSON.stringify(rawUpdates), 'utf8');
     if (serializedBytes > MAX_SITE_CONTENT_BYTES) {
       return res.status(413).json({ error: 'Site content payload exceeds 64 KB limit.' });
     }
     const updates = sanitizePlainRecord(rawUpdates, ALLOWED_SITE_CONTENT_TOP_KEYS);
-    const current = readPersistedSiteContent() || {};
+    const current = normalizePersistedSiteContent(readPersistedSiteContent());
+    const nowIso = new Date().toISOString();
+    const hasShopLiveUpdate = typeof updates.shopLive === 'boolean';
+    const nextShopLive = hasShopLiveUpdate ? updates.shopLive : current.shopLive === true;
+    const shopLiveChanged = hasShopLiveUpdate && updates.shopLive !== (current.shopLive === true);
+
     const merged = {
       ...current,
       ...updates,
+      shopLive: nextShopLive,
+      shopLiveChangedAt: shopLiveChanged ? nowIso : current.shopLiveChangedAt,
+      shopLiveChangedBy: shopLiveChanged ? verified.session.email : current.shopLiveChangedBy,
       social: {
         ...(current.social || {}),
         ...sanitizeSocialRecord(updates.social),
@@ -1017,13 +1062,78 @@ app.post('/api/site-content', (req, res) => {
         ...(current.underConstruction || {}),
         ...sanitizePlainRecord(updates.underConstruction),
       },
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     };
     writePersistedSiteContent(merged);
     return res.json({ success: true, content: merged });
   } catch (err: any) {
     console.error('Error saving site content:', err);
     return res.status(500).json({ error: err?.message || 'Failed to persist site content' });
+  }
+});
+
+// POST /api/shop/live: Owner-only switch to toggle public Shop visibility (OFF / ON)
+app.post('/api/shop/live', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const verified = verifyAdminRequestSession(req.headers.authorization, req.headers.cookie);
+  if (!verified) {
+    if (req.headers.authorization) {
+      return res.status(403).json({
+        success: false,
+        error: 'Forbidden: Only the Sanctuary Owner can change shopLive.',
+      });
+    }
+    return res.status(401).json({
+      success: false,
+      error: 'Active Sanctuary Owner session required.',
+    });
+  }
+  if (verified.source === 'cookie' && !checkCookieCsrf(req)) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: Cross-origin CSRF verification failed.',
+    });
+  }
+  if (
+    verified.session.role !== 'admin' ||
+    verified.session.email.trim().toLowerCase() !== AUTHORIZED_ADMIN_EMAIL.toLowerCase()
+  ) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: Only the Sanctuary Owner can change shopLive.',
+    });
+  }
+  if (!req.body || typeof req.body !== 'object' || typeof req.body.shopLive !== 'boolean') {
+    return res.status(400).json({
+      success: false,
+      error: 'shopLive must be a boolean (true or false).',
+    });
+  }
+  try {
+    const current = normalizePersistedSiteContent(readPersistedSiteContent());
+    const nowIso = new Date().toISOString();
+    const updated = {
+      ...current,
+      shopLive: req.body.shopLive,
+      shopLiveChangedAt: nowIso,
+      shopLiveChangedBy: verified.session.email,
+      updatedAt: nowIso,
+      lastUpdatedBy: verified.session.email,
+    };
+    writePersistedSiteContent(updated);
+    return res.json({
+      success: true,
+      shopLive: updated.shopLive,
+      changedAt: updated.shopLiveChangedAt,
+      changedBy: updated.shopLiveChangedBy,
+      content: updated,
+    });
+  } catch (err: any) {
+    console.error('Error toggling shopLive:', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to update Shop visibility',
+    });
   }
 });
 
@@ -1036,7 +1146,7 @@ app.post('/api/site-content/toggle-construction', (req, res) => {
   }
   try {
     const { enabled } = req.body;
-    const current = readPersistedSiteContent() || {};
+    const current = normalizePersistedSiteContent(readPersistedSiteContent());
     const updated = {
       ...current,
       underConstruction: {
@@ -1107,9 +1217,9 @@ async function startServer() {
       .replace(/\u2029/g, '\\u2029');
   }
 
-  // Zero-Flicker Synchronous HTML Injection: Ensures the client browser knows Under Construction status on Frame 0
+  // Zero-Flicker Synchronous HTML Injection: Ensures the client browser knows Under Construction & shopLive status on Frame 0
   function injectInitialSiteContent(html: string): string {
-    const content = readPersistedSiteContent();
+    const content = normalizePersistedSiteContent(readPersistedSiteContent());
     const serialized = safeJsonForInlineScript(content);
     const injection = `<script id="aura-initial-site-content">window.__AURA_INITIAL_SITE_CONTENT__ = ${serialized};</script>`;
     if (html.includes('</head>')) {

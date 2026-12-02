@@ -20,13 +20,16 @@ import {
   ChevronDown,
   ChevronUp,
   X,
+  ExternalLink,
+  Star,
 } from 'lucide-react';
 import { audioEngine } from '../services/audioEngine';
 import { SpiritualProduct, SPIRITUAL_AND_AUDIO_PRODUCTS } from '../data/spiritualProducts';
 import { affiliateStorage, AffiliateProduct } from '../services/affiliateStorage';
 import { MinimalPermissionUser } from '../services/teamPermissions';
 import { applyPageSeo } from '../services/seo';
-import { sanitizeHttpsImageUrl } from '../services/safeUrl';
+import { sanitizeExternalUrl, sanitizeHttpsImageUrl } from '../services/safeUrl';
+import { useSiteContent } from '../services/siteContent';
 
 const ShopAddProductModal = React.lazy(() =>
   import('./ShopAddProductModal').then((m) => ({ default: m.ShopAddProductModal }))
@@ -66,10 +69,16 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
   });
   const [subscribeMessage, setSubscribeMessage] = useState<string | null>(null);
 
+  // Shop Live setting (false = Launching Soon page, true = Real Shop catalog)
+  const siteContent = useSiteContent();
+  const isShopLive = Boolean(siteContent.shopLive);
+
   // Live Shop Catalog state (also drives inline Shop Curation bar for Admin & Shop Editor Team Staff)
   const [catalogProducts, setCatalogProducts] = useState<AffiliateProduct[]>(() =>
     affiliateStorage.getProducts()
   );
+  const activeLiveProducts = catalogProducts.filter((p) => p.status === 'active');
+  const [selectedProduct, setSelectedProduct] = useState<AffiliateProduct | null>(null);
   const [showCatalogManager, setShowCatalogManager] = useState<boolean>(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState<boolean>(false);
   const [editingProduct, setEditingProduct] = useState<AffiliateProduct | null>(null);
@@ -360,17 +369,24 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
               <span>Official Aura Shop</span>
             </div>
 
-            <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs sm:text-sm uppercase tracking-wider shadow-lg shadow-amber-500/40 border border-amber-300 animate-pulse">
-              <Clock className="w-4 h-4 text-slate-950" />
-              <span>Launching Soon</span>
-            </div>
+            {!isShopLive && (
+              <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs sm:text-sm uppercase tracking-wider shadow-lg shadow-amber-500/40 border border-amber-300 animate-pulse">
+                <Clock className="w-4 h-4 text-slate-950" />
+                <span>Launching Soon</span>
+              </div>
+            )}
           </div>
 
           <h2 className="text-2xl sm:text-4xl md:text-5xl font-light text-slate-100 tracking-tight leading-tight">
-            Welcome to the <strong className="text-amber-400 font-extrabold">Aura Shop</strong>{' '}
-            <span className="text-amber-300 font-bold text-xl sm:text-3xl md:text-4xl block sm:inline mt-1 sm:mt-0">
-              — Launching Soon
-            </span>
+            Welcome to the <strong className="text-amber-400 font-extrabold">Aura Shop</strong>
+            {!isShopLive && (
+              <>
+                {' '}
+                <span className="text-amber-300 font-bold text-xl sm:text-3xl md:text-4xl block sm:inline mt-1 sm:mt-0">
+                  — Launching Soon
+                </span>
+              </>
+            )}
           </h2>
           <div className="text-sm sm:text-base text-slate-300 font-medium mt-1">
             Audio Gear, Mindful Atmosphere, Sacred Incense &amp; Sound Meditation Tools
@@ -508,170 +524,390 @@ export const SpiritualShopSection: React.FC<SpiritualShopSectionProps> = ({
         </div>
       </div>
 
-      {/* ========================================================================= */}
-      {/* 2. LAUNCHING SOON PROMISE SECTION (TO VISITORS) */}
-      {/* ========================================================================= */}
-      <div className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-slate-900/90 to-amber-950/30 border border-amber-500/30 rounded-3xl p-6 sm:p-8 md:p-10 shadow-2xl space-y-8">
-        {/* Ambient background aura glow */}
-        <div className="absolute -top-24 -left-24 w-80 h-80 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-24 -right-24 w-80 h-80 bg-rose-500/10 rounded-full blur-3xl pointer-events-none" />
-
-        {/* Header Statement */}
-        <div className="relative z-10 text-center max-w-2xl mx-auto space-y-3">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-400/10 border border-amber-400/40 text-amber-300 text-xs font-bold uppercase tracking-widest shadow-sm">
-            <Sparkle className="w-3.5 h-3.5 text-amber-400 animate-spin" style={{ animationDuration: '6s' }} />
-            <span>Our Sacred Promise to Visitors</span>
-          </div>
-
-          <h3 className="text-2xl sm:text-3xl md:text-4xl font-light text-slate-100 tracking-tight">
-            We Are Launching <strong className="font-bold text-amber-400">Very Soon</strong>
-          </h3>
-
-          <p className="text-xs sm:text-sm md:text-base text-slate-300 leading-relaxed font-normal">
-            We are hand-crafting and meticulously curating our sanctuary storefront. We promise to bring you certified 
-            432Hz harmonic acoustic gear, authentic Himalayan singing bowls, pure organic temple incense, and audiophile 
-            sound meditation equipment — all tuned to elevate your daily practice.
-          </p>
-        </div>
-
-        {/* Feature Preview Cards */}
-        <div className="relative z-10 grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
-          <div className="p-5 sm:p-6 rounded-2xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-400/30 transition-all space-y-2.5">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300 text-lg">
-              🥣
-            </div>
-            <h4 className="text-sm sm:text-base font-semibold text-slate-100 flex items-center gap-2">
-              <span>Hand-Hammered Tibetan &amp; Crystal Singing Bowls</span>
-            </h4>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Crafted by generational Himalayan artisans and tuned specifically to pure Solfeggio 432Hz, 528Hz, and 639Hz 
-              heart frequencies with deep harmonic resonance and sustained overtones.
-            </p>
-          </div>
-
-          <div className="p-5 sm:p-6 rounded-2xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-400/30 transition-all space-y-2.5">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-emerald-300 text-lg">
-              🌿
-            </div>
-            <h4 className="text-sm sm:text-base font-semibold text-slate-100 flex items-center gap-2">
-              <span>Sacred Temple Incense &amp; Organic Smudge Bundles</span>
-            </h4>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Ethically wildcrafted Palo Santo, pure white sage, and natural aromatic resins free of synthetic binders, 
-              preservatives, or artificial fragrances for deep energetic space clearing.
-            </p>
-          </div>
-
-          <div className="p-5 sm:p-6 rounded-2xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-400/30 transition-all space-y-2.5">
-            <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-300 text-lg">
-              🎧
-            </div>
-            <h4 className="text-sm sm:text-base font-semibold text-slate-100 flex items-center gap-2">
-              <span>Audiophile Headphones &amp; 432Hz Soundstage DACs</span>
-            </h4>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Acoustically transparent open-back headphones and low-jitter digital-to-analog converters chosen for pristine 
-              micro-detail reproduction in binaural beats and subtle frequency medicine.
-            </p>
-          </div>
-
-          <div className="p-5 sm:p-6 rounded-2xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-400/30 transition-all space-y-2.5">
-            <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center text-indigo-300 text-lg">
-              🕯️
-            </div>
-            <h4 className="text-sm sm:text-base font-semibold text-slate-100 flex items-center gap-2">
-              <span>Mindful Sanctuary Altars, Zafu Cushions &amp; Chimes</span>
-            </h4>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Organic buckwheat meditation cushions, precision tuned elemental Koshi wind chimes, and handcrafted sacred 
-              geometry focal pieces to complete your home sanctuary space.
-            </p>
-          </div>
-        </div>
-
-        {/* Our Sanctuary Pledges & Guarantees */}
-        <div className="relative z-10 pt-4 border-t border-slate-800/80">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-            <div className="p-3 rounded-xl bg-slate-950/40 border border-slate-800/60 space-y-1">
-              <ShieldCheck className="w-5 h-5 text-amber-400 mx-auto" />
-              <div className="text-[11px] font-bold text-slate-200">100% 432Hz Verified</div>
-              <div className="text-[10px] text-slate-400">Tested harmonic coherence</div>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-950/40 border border-slate-800/60 space-y-1">
-              <Heart className="w-5 h-5 text-rose-400 mx-auto" />
-              <div className="text-[11px] font-bold text-slate-200">Ethical &amp; Pure</div>
-              <div className="text-[10px] text-slate-400">Zero synthetic fillers</div>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-950/40 border border-slate-800/60 space-y-1">
-              <Award className="w-5 h-5 text-emerald-400 mx-auto" />
-              <div className="text-[11px] font-bold text-slate-200">Artisan Fair Trade</div>
-              <div className="text-[10px] text-slate-400">Direct creator support</div>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-950/40 border border-slate-800/60 space-y-1">
-              <Sparkles className="w-5 h-5 text-sky-400 mx-auto" />
-              <div className="text-[11px] font-bold text-slate-200">Sanctuary Guarantee</div>
-              <div className="text-[10px] text-slate-400">Tested for deep peace</div>
-            </div>
-          </div>
-        </div>
-
-        {/* Empty Catalog Notice on Shop Page */}
-        {catalogProducts.length === 0 && (
-          <div className="relative z-10 text-center p-5 rounded-2xl bg-slate-950/60 border border-slate-800/80">
-            <p className="text-sm font-medium text-slate-200">
-              Products are coming soon.
-            </p>
-          </div>
-        )}
-
-        {/* Launch Invitation Circle Card */}
-        <div className="relative z-10 max-w-xl mx-auto p-5 sm:p-6 rounded-2xl bg-gradient-to-r from-amber-500/10 via-slate-950 to-amber-500/10 border border-amber-400/40 text-center space-y-3.5 shadow-xl">
-          <div className="w-11 h-11 rounded-2xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center mx-auto text-amber-300">
-            <BellRing className="w-5 h-5 text-amber-300 animate-pulse" />
-          </div>
-
-          <div className="space-y-1">
-            <h4 className="text-base sm:text-lg font-bold text-slate-100">
-              Be the First to Step Inside
-            </h4>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Leave your email to receive an intimate invitation and launch-day gift when the Aura Shop opens its sanctuary doors.
-            </p>
-          </div>
-
-          {isSubscribed ? (
-            <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-xs flex items-center justify-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>{subscribeMessage || 'You are on our priority sanctuary launch circle! We will notify you upon launch.'}</span>
+      {isShopLive ? (
+        /* ========================================================================= */
+        /* 2A. LIVE SHOP CATALOG VIEW (WHEN shopLive === true)                      */
+        /* ========================================================================= */
+        <section className="space-y-6" aria-label="Aura Shop Catalog">
+          {activeLiveProducts.length === 0 ? (
+            <div className="rounded-3xl bg-slate-900/80 border border-slate-800 p-10 text-center space-y-2 shadow-xl">
+              <p className="text-base font-medium text-slate-200">
+                Products are coming soon.
+              </p>
             </div>
           ) : (
-            <form onSubmit={handleNotifySubmit} className="flex flex-col sm:flex-row items-center gap-2 max-w-md mx-auto">
-              <input
-                type="email"
-                required
-                placeholder="Enter your email for the launch invitation..."
-                value={notifyEmail}
-                onChange={(e) => setNotifyEmail(e.target.value)}
-                className="w-full sm:flex-1 px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-400 transition-colors"
-              />
-              <button
-                type="submit"
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-md active:scale-95 cursor-pointer shrink-0"
-              >
-                <span>Notify Me</span>
-                <Send className="w-3.5 h-3.5" />
-              </button>
-            </form>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {activeLiveProducts.map((product) => {
+                const mainImgUrl = sanitizeHttpsImageUrl(
+                  product.productImage?.url ||
+                    product.imageUrl ||
+                    (product.imageUrl === undefined ? product.photos?.[0] : '')
+                );
+                const mainImgAlt = product.productImage?.alt?.trim() || product.name;
+                const mainImgCredit = product.productImage?.credit?.trim();
+                const safeOutboundUrl = sanitizeExternalUrl(product.affiliateUrl, '#');
+                const hasOutbound = safeOutboundUrl !== '#';
+
+                return (
+                  <article
+                    key={product.id}
+                    className="rounded-2xl bg-slate-900/90 border border-slate-800 hover:border-amber-500/40 overflow-hidden shadow-lg flex flex-col justify-between transition-colors"
+                  >
+                    <div
+                      onClick={() => setSelectedProduct(product)}
+                      className="cursor-pointer flex-1 flex flex-col"
+                    >
+                      {mainImgUrl && (
+                        <figure className="bg-slate-950/90 border-b border-slate-800/80 p-4 flex flex-col items-center justify-center">
+                          <img
+                            src={mainImgUrl}
+                            alt={mainImgAlt}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="w-auto max-w-full max-h-56 h-auto object-contain rounded-lg"
+                          />
+                          {mainImgCredit && (
+                            <figcaption className="text-[11px] text-slate-400 mt-2 text-center">
+                              {mainImgCredit}
+                            </figcaption>
+                          )}
+                        </figure>
+                      )}
+
+                      <div className="p-5 space-y-2.5 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-300/90">
+                            {product.affiliatePartner || product.brand}
+                          </div>
+                          {product.price && (
+                            <span className="text-sm font-mono font-bold text-amber-300 shrink-0">
+                              {product.price}
+                            </span>
+                          )}
+                        </div>
+
+                        <h3 className="text-base font-bold text-slate-100 leading-snug">
+                          {product.name}
+                        </h3>
+
+                        {(product.shortDescription || product.description) && (
+                          <p className="text-xs text-slate-300 leading-relaxed line-clamp-3">
+                            {product.shortDescription || product.description}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="px-5 pb-5 pt-2 flex items-center gap-2 border-t border-slate-800/60">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedProduct(product)}
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        View Details
+                      </button>
+                      {hasOutbound && (
+                        <a
+                          href={safeOutboundUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => affiliateStorage.recordClick(product.id)}
+                          className="ml-auto px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 transition-colors shadow-sm"
+                        >
+                          <span>View at Partner</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
           )}
 
-          <p className="text-[11px] text-slate-400">
-            🕊️ Sacred privacy promise: zero spam, only one warm notification when we launch.
-          </p>
+          {/* Product Page / Detail View Modal */}
+          {selectedProduct && (() => {
+            const detailImgUrl = sanitizeHttpsImageUrl(
+              selectedProduct.productImage?.url ||
+                selectedProduct.imageUrl ||
+                (selectedProduct.imageUrl === undefined ? selectedProduct.photos?.[0] : '')
+            );
+            const detailImgAlt = selectedProduct.productImage?.alt?.trim() || selectedProduct.name;
+            const detailImgCredit = selectedProduct.productImage?.credit?.trim();
+            const safeDetailUrl = sanitizeExternalUrl(selectedProduct.affiliateUrl, '#');
+            const hasDetailLink = safeDetailUrl !== '#';
+
+            return (
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={selectedProduct.name}
+                className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) setSelectedProduct(null);
+                }}
+              >
+                <div className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-3xl bg-slate-900 border border-slate-700/80 shadow-2xl p-6 space-y-5 text-slate-100">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                        {selectedProduct.affiliatePartner || selectedProduct.brand}
+                      </div>
+                      <h3 className="text-xl sm:text-2xl font-bold text-white">
+                        {selectedProduct.name}
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProduct(null)}
+                      aria-label="Close product view"
+                      className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {detailImgUrl && (
+                    <figure className="rounded-2xl bg-slate-950 border border-slate-800 p-4 flex flex-col items-center">
+                      <img
+                        src={detailImgUrl}
+                        alt={detailImgAlt}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="w-auto max-w-full max-h-80 h-auto object-contain rounded-xl"
+                      />
+                      {detailImgCredit && (
+                        <figcaption className="text-[11px] text-slate-400 mt-2 text-center">
+                          {detailImgCredit}
+                        </figcaption>
+                      )}
+                    </figure>
+                  )}
+
+                  <div className="flex items-center gap-4 flex-wrap text-sm">
+                    {selectedProduct.price && (
+                      <span className="font-mono font-bold text-lg text-amber-300">
+                        {selectedProduct.price}
+                      </span>
+                    )}
+                    {selectedProduct.rating > 0 && (
+                      <span className="inline-flex items-center gap-1 text-xs text-slate-300">
+                        <Star className="w-3.5 h-3.5 text-amber-400 fill-current" />
+                        <span>{selectedProduct.rating}</span>
+                        {selectedProduct.reviewCount > 0 && (
+                          <span className="text-slate-400">({selectedProduct.reviewCount})</span>
+                        )}
+                      </span>
+                    )}
+                    {selectedProduct.harmonicSupported && (
+                      <span className="text-xs text-emerald-300 font-medium">
+                        {selectedProduct.harmonicSupported}
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-sm text-slate-300 leading-relaxed whitespace-pre-line">
+                    {selectedProduct.longDescription || selectedProduct.description}
+                  </p>
+
+                  {selectedProduct.whyForSanctuary && (
+                    <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-1">
+                      <div className="text-xs font-semibold text-amber-300">
+                        Why We Curated This
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        {selectedProduct.whyForSanctuary}
+                      </p>
+                    </div>
+                  )}
+
+                  {Array.isArray(selectedProduct.pros) && selectedProduct.pros.length > 0 && (
+                    <ul className="space-y-1.5 text-xs text-slate-300">
+                      {selectedProduct.pros.map((pro, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                          <span>{pro}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {hasDetailLink && (
+                    <div className="pt-2 flex justify-end">
+                      <a
+                        href={safeDetailUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => affiliateStorage.recordClick(selectedProduct.id)}
+                        className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs inline-flex items-center gap-2 transition-colors shadow-lg"
+                      >
+                        <span>Visit Partner Store</span>
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </section>
+      ) : (
+        /* ========================================================================= */
+        /* 2B. LAUNCHING SOON PROMISE SECTION (WHEN shopLive === false)             */
+        /* ========================================================================= */
+        <div className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-slate-900/90 to-amber-950/30 border border-amber-500/30 rounded-3xl p-6 sm:p-8 md:p-10 shadow-2xl space-y-8">
+          {/* Ambient background aura glow */}
+          <div className="absolute -top-24 -left-24 w-80 h-80 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
+          <div className="absolute -bottom-24 -right-24 w-80 h-80 bg-rose-500/10 rounded-full blur-3xl pointer-events-none" />
+
+          {/* Header Statement */}
+          <div className="relative z-10 text-center max-w-2xl mx-auto space-y-3">
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-400/10 border border-amber-400/40 text-amber-300 text-xs font-bold uppercase tracking-widest shadow-sm">
+              <Sparkle className="w-3.5 h-3.5 text-amber-400 animate-spin" style={{ animationDuration: '6s' }} />
+              <span>Our Sacred Promise to Visitors</span>
+            </div>
+
+            <h3 className="text-2xl sm:text-3xl md:text-4xl font-light text-slate-100 tracking-tight">
+              We Are Launching <strong className="font-bold text-amber-400">Very Soon</strong>
+            </h3>
+
+            <p className="text-xs sm:text-sm md:text-base text-slate-300 leading-relaxed font-normal">
+              We are hand-crafting and meticulously curating our sanctuary storefront. We promise to bring you certified 
+              432Hz harmonic acoustic gear, authentic Himalayan singing bowls, pure organic temple incense, and audiophile 
+              sound meditation equipment — all tuned to elevate your daily practice.
+            </p>
+          </div>
+
+          {/* Feature Preview Cards */}
+          <div className="relative z-10 grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
+            <div className="p-5 sm:p-6 rounded-2xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-400/30 transition-all space-y-2.5">
+              <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300 text-lg">
+                🥣
+              </div>
+              <h4 className="text-sm sm:text-base font-semibold text-slate-100 flex items-center gap-2">
+                <span>Hand-Hammered Tibetan &amp; Crystal Singing Bowls</span>
+              </h4>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Crafted by generational Himalayan artisans and tuned specifically to pure Solfeggio 432Hz, 528Hz, and 639Hz 
+                heart frequencies with deep harmonic resonance and sustained overtones.
+              </p>
+            </div>
+
+            <div className="p-5 sm:p-6 rounded-2xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-400/30 transition-all space-y-2.5">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-emerald-300 text-lg">
+                🌿
+              </div>
+              <h4 className="text-sm sm:text-base font-semibold text-slate-100 flex items-center gap-2">
+                <span>Sacred Temple Incense &amp; Organic Smudge Bundles</span>
+              </h4>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Ethically wildcrafted Palo Santo, pure white sage, and natural aromatic resins free of synthetic binders, 
+                preservatives, or artificial fragrances for deep energetic space clearing.
+              </p>
+            </div>
+
+            <div className="p-5 sm:p-6 rounded-2xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-400/30 transition-all space-y-2.5">
+              <div className="w-10 h-10 rounded-xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-300 text-lg">
+                🎧
+              </div>
+              <h4 className="text-sm sm:text-base font-semibold text-slate-100 flex items-center gap-2">
+                <span>Audiophile Headphones &amp; 432Hz Soundstage DACs</span>
+              </h4>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Acoustically transparent open-back headphones and low-jitter digital-to-analog converters chosen for pristine 
+                micro-detail reproduction in binaural beats and subtle frequency medicine.
+              </p>
+            </div>
+
+            <div className="p-5 sm:p-6 rounded-2xl bg-slate-950/60 border border-slate-800/80 hover:border-amber-400/30 transition-all space-y-2.5">
+              <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center text-indigo-300 text-lg">
+                🕯️
+              </div>
+              <h4 className="text-sm sm:text-base font-semibold text-slate-100 flex items-center gap-2">
+                <span>Mindful Sanctuary Altars, Zafu Cushions &amp; Chimes</span>
+              </h4>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Organic buckwheat meditation cushions, precision tuned elemental Koshi wind chimes, and handcrafted sacred 
+                geometry focal pieces to complete your home sanctuary space.
+              </p>
+            </div>
+          </div>
+
+          {/* Our Sanctuary Pledges & Guarantees */}
+          <div className="relative z-10 pt-4 border-t border-slate-800/80">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+              <div className="p-3 rounded-xl bg-slate-950/40 border border-slate-800/60 space-y-1">
+                <ShieldCheck className="w-5 h-5 text-amber-400 mx-auto" />
+                <div className="text-[11px] font-bold text-slate-200">100% 432Hz Verified</div>
+                <div className="text-[10px] text-slate-400">Tested harmonic coherence</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-950/40 border border-slate-800/60 space-y-1">
+                <Heart className="w-5 h-5 text-rose-400 mx-auto" />
+                <div className="text-[11px] font-bold text-slate-200">Ethical &amp; Pure</div>
+                <div className="text-[10px] text-slate-400">Zero synthetic fillers</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-950/40 border border-slate-800/60 space-y-1">
+                <Award className="w-5 h-5 text-emerald-400 mx-auto" />
+                <div className="text-[11px] font-bold text-slate-200">Artisan Fair Trade</div>
+                <div className="text-[10px] text-slate-400">Direct creator support</div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-950/40 border border-slate-800/60 space-y-1">
+                <Sparkles className="w-5 h-5 text-sky-400 mx-auto" />
+                <div className="text-[11px] font-bold text-slate-200">Sanctuary Guarantee</div>
+                <div className="text-[10px] text-slate-400">Tested for deep peace</div>
+              </div>
+            </div>
+          </div>
+
+          {/* Launch Invitation Circle Card */}
+          <div className="relative z-10 max-w-xl mx-auto p-5 sm:p-6 rounded-2xl bg-gradient-to-r from-amber-500/10 via-slate-950 to-amber-500/10 border border-amber-400/40 text-center space-y-3.5 shadow-xl">
+            <div className="w-11 h-11 rounded-2xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center mx-auto text-amber-300">
+              <BellRing className="w-5 h-5 text-amber-300 animate-pulse" />
+            </div>
+
+            <div className="space-y-1">
+              <h4 className="text-base sm:text-lg font-bold text-slate-100">
+                Be the First to Step Inside
+              </h4>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Leave your email to receive an intimate invitation and launch-day gift when the Aura Shop opens its sanctuary doors.
+              </p>
+            </div>
+
+            {isSubscribed ? (
+              <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-xs flex items-center justify-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>{subscribeMessage || 'You are on our priority sanctuary launch circle! We will notify you upon launch.'}</span>
+              </div>
+            ) : (
+              <form onSubmit={handleNotifySubmit} className="flex flex-col sm:flex-row items-center gap-2 max-w-md mx-auto">
+                <input
+                  type="email"
+                  required
+                  placeholder="Enter your email for the launch invitation..."
+                  value={notifyEmail}
+                  onChange={(e) => setNotifyEmail(e.target.value)}
+                  className="w-full sm:flex-1 px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-700/80 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-amber-400 transition-colors"
+                />
+                <button
+                  type="submit"
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-md active:scale-95 cursor-pointer shrink-0"
+                >
+                  <span>Notify Me</span>
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            )}
+
+            <p className="text-[11px] text-slate-400">
+              🕊️ Sacred privacy promise: zero spam, only one warm notification when we launch.
+            </p>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Shop Add / Fetch Affiliate Product Modal (Lazy-loaded for Admin & Shop Editor Team Staff) */}
       {canEditShop && isAddModalOpen && (

@@ -92,6 +92,11 @@ export interface SiteContentConfig {
   dailyAffirmation: string;
   contactEmail: string;
 
+  // Shop Live Visibility Setting (false = Launching Soon, true = Live Shop)
+  shopLive: boolean;
+  shopLiveChangedAt?: string | null;
+  shopLiveChangedBy?: string | null;
+
   // Metadata
   updatedAt: string;
   lastUpdatedBy: string;
@@ -163,6 +168,9 @@ export const DEFAULT_SITE_CONTENT: SiteContentConfig = {
   dailyAffirmation:
     'In every 432Hz ambient soundscape lies an invitation to peaceful stillness, mindful presence, and harmonious calm.',
   contactEmail: 'contact@aura432hz.com',
+  shopLive: false,
+  shopLiveChangedAt: null,
+  shopLiveChangedBy: null,
   updatedAt: new Date().toISOString(),
   lastUpdatedBy: 'sanctuary-admin',
 };
@@ -348,6 +356,11 @@ export function getLocalSiteContent(): SiteContentConfig {
     const merged: SiteContentConfig = {
       ...DEFAULT_SITE_CONTENT,
       ...combined,
+      shopLive: combined?.shopLive === true,
+      shopLiveChangedAt:
+        typeof combined?.shopLiveChangedAt === 'string' ? combined.shopLiveChangedAt : null,
+      shopLiveChangedBy:
+        typeof combined?.shopLiveChangedBy === 'string' ? combined.shopLiveChangedBy : null,
       social: normalized.social,
       socialVisibility: normalized.socialVisibility,
       flags: {
@@ -430,6 +443,11 @@ export async function fetchSiteContent(): Promise<SiteContentConfig> {
     const merged: SiteContentConfig = {
       ...DEFAULT_SITE_CONTENT,
       ...remote,
+      shopLive: remote.shopLive === true,
+      shopLiveChangedAt:
+        typeof remote.shopLiveChangedAt === 'string' ? remote.shopLiveChangedAt : null,
+      shopLiveChangedBy:
+        typeof remote.shopLiveChangedBy === 'string' ? remote.shopLiveChangedBy : null,
       social: normalized.social,
       socialVisibility: normalized.socialVisibility,
       flags: {
@@ -448,14 +466,21 @@ export async function fetchSiteContent(): Promise<SiteContentConfig> {
             : DEFAULT_SITE_CONTENT.announcementEnabled,
       updatedAt: remote.updatedAt || new Date().toISOString(),
     };
+    let prevSerialized: string | null = null;
+    try {
+      prevSerialized = localStorage.getItem(SITE_CONTENT_STORAGE_KEY);
+    } catch {}
+    const nextSerialized = JSON.stringify(merged);
     if (typeof window !== 'undefined') {
       (window as any).__AURA_INITIAL_SITE_CONTENT__ = merged;
     }
-    try {
-      localStorage.setItem(SITE_CONTENT_STORAGE_KEY, JSON.stringify(merged));
-    } catch {}
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent(SITE_CONTENT_EVENT, { detail: merged }));
+    if (prevSerialized !== nextSerialized) {
+      try {
+        localStorage.setItem(SITE_CONTENT_STORAGE_KEY, nextSerialized);
+      } catch {}
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(SITE_CONTENT_EVENT, { detail: merged }));
+      }
     }
     return merged;
   }
@@ -646,6 +671,110 @@ export async function resetSiteContent(adminEmail: string): Promise<SiteContentC
   return updateSiteContent(DEFAULT_SITE_CONTENT, adminEmail);
 }
 
+// Shared ref-counted poller so visitors receive remote settings changes (e.g. shopLive) within seconds
+let activeHookSubscribers = 0;
+let pollIntervalId: ReturnType<typeof setInterval> | null = null;
+let visibilityHandlerAttached = false;
+
+const handleVisibilityRefresh = () => {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    void fetchSiteContent();
+  }
+};
+
+function startSharedSiteContentPolling() {
+  if (typeof window === 'undefined') return;
+  if (pollIntervalId === null) {
+    pollIntervalId = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        void fetchSiteContent();
+      }
+    }, 4000);
+  }
+  if (!visibilityHandlerAttached && typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
+    visibilityHandlerAttached = true;
+  }
+}
+
+function stopSharedSiteContentPolling() {
+  if (pollIntervalId !== null) {
+    clearInterval(pollIntervalId);
+    pollIntervalId = null;
+  }
+  if (visibilityHandlerAttached && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityRefresh);
+    visibilityHandlerAttached = false;
+  }
+}
+
+/**
+ * Owner-only switch to toggle public Shop visibility (OFF = Launching Soon, ON = Real Shop).
+ * Server strictly rejects anyone who is not the Sanctuary Owner.
+ */
+export async function setShopLiveStatus(enabled: boolean): Promise<SiteContentConfig> {
+  const activeSession = getActiveAdminSession();
+  const isOwner = Boolean(
+    activeSession && activeSession.role === 'admin' && isAuthorizedAdminEmail(activeSession.email)
+  );
+  if (!isOwner || !activeSession) {
+    throw new Error('Forbidden: Only the Sanctuary Owner can change the Shop visibility.');
+  }
+
+  const res = await fetch('/api/shop/live', {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAdminAuthHeaders(),
+    },
+    body: JSON.stringify({ shopLive: Boolean(enabled) }),
+  });
+
+  let data: any = null;
+  try {
+    data = await res.json();
+  } catch {}
+
+  if (!res.ok || !data?.success || !data?.content) {
+    throw new Error(data?.error || `Failed to update Shop visibility (HTTP ${res.status}).`);
+  }
+
+  const current = getLocalSiteContent();
+  const serverContent = data.content as Partial<SiteContentConfig>;
+  const merged: SiteContentConfig = {
+    ...current,
+    ...serverContent,
+    shopLive: serverContent.shopLive === true,
+    shopLiveChangedAt:
+      typeof serverContent.shopLiveChangedAt === 'string' ? serverContent.shopLiveChangedAt : null,
+    shopLiveChangedBy:
+      typeof serverContent.shopLiveChangedBy === 'string' ? serverContent.shopLiveChangedBy : null,
+    updatedAt: serverContent.updatedAt || new Date().toISOString(),
+    lastUpdatedBy: serverContent.lastUpdatedBy || activeSession.email,
+  };
+
+  if (typeof window !== 'undefined') {
+    (window as any).__AURA_INITIAL_SITE_CONTENT__ = merged;
+  }
+  try {
+    localStorage.setItem(SITE_CONTENT_STORAGE_KEY, JSON.stringify(merged));
+  } catch {}
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SITE_CONTENT_EVENT, { detail: merged }));
+  }
+
+  // Best-effort sync to Firestore system_settings/site_content so both remote stores match timestamps
+  try {
+    const { saveFirestoreSiteContent } = await import('./adminFirestoreContent');
+    await saveFirestoreSiteContent(merged);
+  } catch (e) {
+    console.debug('Firestore shopLive sync notice:', e);
+  }
+
+  return merged;
+}
+
 /**
  * React Hook for consuming live SiteContent anywhere in the application
  */
@@ -653,7 +782,10 @@ export function useSiteContent() {
   const [content, setContent] = useState<SiteContentConfig>(() => getLocalSiteContent());
 
   useEffect(() => {
-    // Initial fetch from Firestore
+    activeHookSubscribers += 1;
+    startSharedSiteContentPolling();
+
+    // Initial fetch from Server & Firestore
     fetchSiteContent().then((latest) => {
       setContent(latest);
     });
@@ -678,6 +810,10 @@ export function useSiteContent() {
     return () => {
       window.removeEventListener(SITE_CONTENT_EVENT, handleUpdate);
       window.removeEventListener('storage', handleStorage);
+      activeHookSubscribers = Math.max(0, activeHookSubscribers - 1);
+      if (activeHookSubscribers === 0) {
+        stopSharedSiteContentPolling();
+      }
     };
   }, []);
 

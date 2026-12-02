@@ -1826,7 +1826,7 @@ export default function App() {
                 title="Tap to reveal navigation tabs"
                 aria-label="Reveal navigation tabs bar"
               >
-                <span className="capitalize">{activeTab === 'player' ? 'Sanctuary' : activeTab === 'musical' ? 'Harp' : activeTab === 'gear' ? 'Aura Shop (Soon)' : activeTab}</span>
+                <span className="capitalize">{activeTab === 'player' ? 'Sanctuary' : activeTab === 'musical' ? 'Harp' : activeTab === 'gear' ? (siteContent.shopLive ? 'Aura Shop' : 'Aura Shop (Soon)') : activeTab}</span>
                 <ChevronDown className="w-3 h-3 text-aurora-teal" />
               </button>
             )}
@@ -1933,13 +1933,19 @@ export default function App() {
                     ? 'bg-amber-500/25 text-amber-100 border-amber-400/60 shadow-sm shadow-amber-500/20'
                     : 'bg-slate-900/80 text-slate-100 border-slate-700/80 hover:bg-slate-850 hover:text-white hover:border-slate-600'
                 }`}
-                title="Aura Shop: Sacred Sound Gear, Singing Bowls & Audio Tools (Launching Soon)"
+                title={
+                  siteContent.shopLive
+                    ? 'Aura Shop: Sacred Sound Gear, Singing Bowls & Audio Tools'
+                    : 'Aura Shop: Sacred Sound Gear, Singing Bowls & Audio Tools (Launching Soon)'
+                }
               >
                 <Flame className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400 group-hover:scale-125 group-hover:scale-y-130 transition-transform duration-200 shrink-0" />
                 <span className="whitespace-nowrap font-bold text-slate-100 group-hover:text-amber-200">Aura Shop</span>
-                <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[8px] sm:text-[9px] font-black uppercase tracking-wider leading-none shadow-sm shadow-amber-400/40 shrink-0">
-                  Soon
-                </span>
+                {!siteContent.shopLive && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[8px] sm:text-[9px] font-black uppercase tracking-wider leading-none shadow-sm shadow-amber-400/40 shrink-0">
+                    Soon
+                  </span>
+                )}
               </a>
 
               {/* 6. Community */}
@@ -2022,30 +2028,32 @@ export default function App() {
         </nav>
       </header>
 
-      {/* Prominent Aura Shop Announcement Bar - Clear place visible to everyone with zero text hidden */}
-      <div className="w-full bg-gradient-to-r from-amber-500/15 via-slate-900 to-amber-500/15 border-b border-amber-500/30 px-3 py-1.5 sm:py-2 shadow-inner">
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 sm:gap-4 flex-wrap">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] sm:text-xs uppercase tracking-wider shadow-sm shrink-0">
-              Soon
-            </span>
-            <div className="flex items-center gap-1.5 text-xs sm:text-sm flex-wrap">
-              <span className="font-extrabold text-amber-300 whitespace-nowrap">Aura Shop:</span>
-              <span className="text-slate-200 font-medium">
-                Sacred 432Hz Sound Gear, Himalayan Singing Bowls &amp; Temple Incense Launching Soon
+      {/* Prominent Aura Shop Announcement Bar (hidden once Shop is switched ON) */}
+      {!siteContent.shopLive && (
+        <div className="w-full bg-gradient-to-r from-amber-500/15 via-slate-900 to-amber-500/15 border-b border-amber-500/30 px-3 py-1.5 sm:py-2 shadow-inner">
+          <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 sm:gap-4 flex-wrap">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] sm:text-xs uppercase tracking-wider shadow-sm shrink-0">
+                Soon
               </span>
+              <div className="flex items-center gap-1.5 text-xs sm:text-sm flex-wrap">
+                <span className="font-extrabold text-amber-300 whitespace-nowrap">Aura Shop:</span>
+                <span className="text-slate-200 font-medium">
+                  Sacred 432Hz Sound Gear, Himalayan Singing Bowls &amp; Temple Incense Launching Soon
+                </span>
+              </div>
             </div>
+            <a
+              href={getCanonicalTabPath('gear')}
+              onClick={(e) => handleRouteLinkClick(e, 'gear')}
+              className="px-3 py-1 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 text-amber-300 border border-amber-400/50 hover:border-amber-300 text-xs font-bold transition-all flex items-center gap-1 active:scale-95 cursor-pointer ml-auto shrink-0 shadow-sm"
+            >
+              <span>{activeTab === 'gear' ? 'You are here' : 'Explore Preview'}</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </a>
           </div>
-          <a
-            href={getCanonicalTabPath('gear')}
-            onClick={(e) => handleRouteLinkClick(e, 'gear')}
-            className="px-3 py-1 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 text-amber-300 border border-amber-400/50 hover:border-amber-300 text-xs font-bold transition-all flex items-center gap-1 active:scale-95 cursor-pointer ml-auto shrink-0 shadow-sm"
-          >
-            <span>{activeTab === 'gear' ? 'You are here' : 'Explore Preview'}</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </a>
         </div>
-      </div>
+      )}
 
       {/* Main Layout Area with Right AdSense Gutter (Optimized for Left-to-Right users) */}
       <div className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-4 pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))] py-3 md:py-6 flex justify-center items-start gap-4 lg:gap-8 pb-28 sm:pb-32">
@@ -3535,9 +3543,11 @@ export default function App() {
                     className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-300 hover:text-amber-200 transition-colors duration-150 cursor-pointer flex items-center gap-1.5"
                   >
                     <span>Aura Shop</span>
-                    <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40 uppercase font-bold">
-                      Soon
-                    </span>
+                    {!siteContent.shopLive && (
+                      <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40 uppercase font-bold">
+                        Soon
+                      </span>
+                    )}
                   </a>
                 </li>
                 <li>

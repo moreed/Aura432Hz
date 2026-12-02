@@ -33,6 +33,8 @@ import {
   X,
   Plus,
   Trash2,
+  ShoppingBag,
+  Power,
 } from 'lucide-react';
 import {
   downloadCSV,
@@ -96,6 +98,8 @@ import { ContentFetcherSection } from './ContentFetcherSection';
 import { UnderConstructionEditor } from './UnderConstructionEditor';
 import { DeploymentHub } from './DeploymentHub';
 import { GoogleAnalyticsPanel } from './GoogleAnalyticsPanel';
+import { ConfirmDialog } from './ConfirmDialog';
+import { useSiteContent, setShopLiveStatus } from '../services/siteContent';
 import {
   GA4_MEASUREMENT_ID,
   Ga4Config,
@@ -191,6 +195,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
 
   // Notification state
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+
+  // Owner-only Shop visibility (OFF = Launching Soon, ON = Real Shop)
+  const siteContent = useSiteContent();
+  const [confirmShopLiveTarget, setConfirmShopLiveTarget] = useState<boolean | null>(null);
+  const [shopLiveBusy, setShopLiveBusy] = useState<boolean>(false);
+  const [shopLiveError, setShopLiveError] = useState<string | null>(null);
 
   const isAuthorizedAdmin = Boolean(
     adminSession && adminSession.role === 'admin' && isAuthorizedAdminEmail(adminSession.email)
@@ -1403,6 +1413,118 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ currentUser, onR
       {/* TAB 1: OVERVIEW */}
       {activeSubTab === 'overview' && canViewTab('overview') && (
         <div className="space-y-6">
+          {/* Owner-Only Shop ON/OFF Visibility Switch */}
+          {isAuthorizedAdmin && (
+            <div className="p-5 rounded-2xl bg-slate-950/75 border border-slate-800 shadow-lg space-y-3">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <div
+                      className={`p-2 rounded-xl border ${
+                        siteContent.shopLive
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                      }`}
+                    >
+                      <ShoppingBag className="w-4 h-4" />
+                    </div>
+                    <h3 className="text-sm font-bold text-slate-100">
+                      Shop: OFF / ON (visible to visitors)
+                    </h3>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold border ${
+                        siteContent.shopLive
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                          : 'bg-slate-800 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {siteContent.shopLive ? 'ON' : 'OFF'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300">
+                    OFF = visitors see the Launching Soon page. ON = visitors see the shop with its products.
+                  </p>
+                  <p className="text-[11px] text-slate-400 font-mono">
+                    {siteContent.shopLiveChangedAt
+                      ? `Last changed: ${new Date(siteContent.shopLiveChangedAt).toLocaleString()} by ${siteContent.shopLiveChangedBy || 'Owner'}`
+                      : 'Last changed: Not changed yet (default OFF)'}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(siteContent.shopLive)}
+                    aria-label="Shop: OFF / ON (visible to visitors)"
+                    disabled={shopLiveBusy}
+                    onClick={() => {
+                      setShopLiveError(null);
+                      setConfirmShopLiveTarget(!siteContent.shopLive);
+                    }}
+                    className={`px-4 py-2.5 rounded-xl font-bold text-xs inline-flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50 ${
+                      siteContent.shopLive
+                        ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                    }`}
+                  >
+                    <Power className="w-4 h-4" />
+                    <span>{siteContent.shopLive ? 'Shop is ON · Turn OFF' : 'Shop is OFF · Turn ON'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {shopLiveError && (
+                <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{shopLiveError}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {isAuthorizedAdmin && (
+            <ConfirmDialog
+              isOpen={confirmShopLiveTarget !== null}
+              title={
+                confirmShopLiveTarget
+                  ? 'Turn the shop ON for all visitors?'
+                  : 'Turn the shop OFF?'
+              }
+              message={
+                confirmShopLiveTarget
+                  ? 'Visitors will immediately see the live Aura Shop with approved products instead of the Launching Soon page.'
+                  : 'Visitors will return to seeing the Launching Soon page instead of the live product catalog.'
+              }
+              confirmLabel={confirmShopLiveTarget ? 'Turn Shop ON' : 'Turn Shop OFF'}
+              variant={confirmShopLiveTarget ? 'primary' : 'danger'}
+              loading={shopLiveBusy}
+              onCancel={() => {
+                if (!shopLiveBusy) setConfirmShopLiveTarget(null);
+              }}
+              onConfirm={async () => {
+                if (confirmShopLiveTarget === null) return;
+                setShopLiveBusy(true);
+                setShopLiveError(null);
+                try {
+                  const next = await setShopLiveStatus(confirmShopLiveTarget);
+                  setConfirmShopLiveTarget(null);
+                  setActionSuccess(
+                    next.shopLive
+                      ? 'Shop is now ON for all visitors.'
+                      : 'Shop is now OFF (Launching Soon view).'
+                  );
+                  setTimeout(() => setActionSuccess(null), 4000);
+                } catch (err: any) {
+                  setShopLiveError(err?.message || 'Failed to update Shop visibility.');
+                  setConfirmShopLiveTarget(null);
+                } finally {
+                  setShopLiveBusy(false);
+                }
+              }}
+            />
+          )}
+
           {/* Pending Team Approvals & Email Alerts Strip */}
           {pendingApprovals.length > 0 && (
             <div className="p-5 rounded-2xl bg-amber-950/25 border border-amber-500/40 flex flex-col md:flex-row md:items-center justify-between gap-4">
