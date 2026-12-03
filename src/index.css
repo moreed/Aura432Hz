@@ -2174,6 +2174,23 @@ select:focus-visible {
   background-color: #334155 !important;
 }
 
-
-
-
+@media (max-width: 639px) {
+  .theme-light #sanctuary-newsletter > div {
+    background-color: rgba(15, 23, 42, 0.6) !important;
+    border-color: rgba(30, 41, 59, 0.8) !important;
+  }
+  .theme-light #sanctuary-newsletter #sanctuary-newsletter-heading {
+    color: #f1f5f9 !important;
+  }
+  .theme-light #sanctuary-newsletter > div > div > p {
+    color: #cbd5e1 !important;
+  }
+  .theme-light #zcampaignOptinForm input[type="text"] {
+    background-color: #020617 !important;
+    border-color: #334155 !important;
+    color: #f1f5f9 !important;
+  }
+  .theme-light #zcampaignOptinForm input[type="text"]::placeholder {
+    color: #64748b !important;
+  }
+}

@@ -65,7 +65,7 @@ export const SignupForm: React.FC = () => {
   return (
     <div
       {...({ name: 'signupFormContainer' } as Record<string, string>)}
-      className="w-full max-w-[420px] mx-auto font-sans"
+      className="w-full max-w-none sm:max-w-[420px] mx-auto font-sans"
     >
       <input type="hidden" id="signupTmplName" defaultValue="quick_form_23" />
       <input type="hidden" defaultValue="0" id="recapThemeOptin" />
@@ -92,7 +92,7 @@ export const SignupForm: React.FC = () => {
                 target="zc_hidden_target"
                 noValidate
                 onSubmit={handleSubmit}
-                className="w-full max-w-[420px] mx-auto space-y-2.5"
+                className="w-full max-w-none sm:max-w-[420px] mx-auto space-y-2.5"
               >
                 <div
                   id="errorMsgDiv"
@@ -115,7 +115,7 @@ export const SignupForm: React.FC = () => {
                         setErrorMessage(null);
                       }
                     }}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400 transition-colors"
+                    className="w-full min-h-[44px] sm:min-h-0 px-4 py-2.5 sm:px-3.5 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400 transition-colors appearance-none"
                   />
                 </div>
                 <div className="w-full">
@@ -126,7 +126,7 @@ export const SignupForm: React.FC = () => {
                     name="LASTNAME"
                     id="EMBED_FORM_NAME_LABEL"
                     aria-label="Name"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400 transition-colors"
+                    className="w-full min-h-[44px] sm:min-h-0 px-4 py-2.5 sm:px-3.5 rounded-xl bg-slate-950 border border-slate-700 text-base sm:text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400 transition-colors appearance-none"
                   />
                 </div>
                 <div className="w-full">
@@ -136,7 +136,7 @@ export const SignupForm: React.FC = () => {
                     id="zcWebOptin"
                     disabled={isSubmitting}
                     value={isSubmitting ? 'Sending...' : 'Join Now'}
-                    className="w-full px-5 py-2.5 rounded-xl bg-gradient-to-r from-sky-400 to-indigo-500 hover:from-sky-300 hover:to-indigo-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-bold text-xs shadow-md shadow-sky-500/20 transition-all cursor-pointer active:scale-95"
+                    className="w-full min-h-[44px] sm:min-h-0 px-5 py-2.5 rounded-xl bg-gradient-to-r from-sky-400 to-indigo-500 hover:from-sky-300 hover:to-indigo-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-bold text-sm sm:text-xs shadow-md shadow-sky-500/20 transition-all cursor-pointer active:scale-95 appearance-none"
                   />
                 </div>
                 <input type="hidden" id="fieldBorder" defaultValue="" />

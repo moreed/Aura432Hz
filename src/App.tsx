@@ -723,8 +723,10 @@ export default function App() {
     const el = document.getElementById('sanctuary-newsletter');
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    } else {
-      window.open('https://zc.vg/8GAVp', '_blank', 'noopener,noreferrer');
+      const emailInput = document.getElementById('EMBED_FORM_EMAIL_LABEL') as HTMLInputElement | null;
+      if (emailInput) {
+        emailInput.focus({ preventScroll: true });
+      }
     }
   };
 
@@ -3395,17 +3397,6 @@ export default function App() {
           </div>
 
           <SignupForm />
-
-          <p className="text-[11px] text-slate-400">
-            <a
-              href="https://zc.vg/8GAVp"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline decoration-slate-600 hover:text-slate-200 hover:decoration-slate-400 transition-colors"
-            >
-              Having trouble? Open the signup form
-            </a>
-          </p>
         </div>
       </section>
 
