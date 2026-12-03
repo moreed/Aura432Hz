@@ -379,15 +379,6 @@ function isAuthorizedAdminRequest(req: express.Request): boolean {
   return verifyAdminMutationAuth(req).ok;
 }
 
-function escapeHtmlForEmail(input: unknown): string {
-  return String(input ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 async function isAuthorizedAdminOrTeamRequest(
   req: express.Request,
   requiredPermissions: string[]
@@ -601,7 +592,7 @@ app.get('/api/uploads/article-image/:filename', (req, res) => {
   return res.sendFile(targetPath);
 });
 
-// Team Staging Submission -> Admin Email Notification Endpoint
+// Team Staging Submission -> Admin Studio Inbox Notification Endpoint
 app.post('/api/admin/notify-approval', async (req, res) => {
   const authResult = await isAuthorizedAdminOrTeamRequest(req, ['manage_shop', 'manage_blog']);
   if (!authResult.ok) {
@@ -611,108 +602,13 @@ app.post('/api/admin/notify-approval', async (req, res) => {
     });
   }
 
-  const body = req.body && typeof req.body === 'object' ? req.body : {};
-  const destination = body.destination === 'blog' ? 'blog' : 'shop';
-  const actionType = body.actionType === 'update' ? 'update' : 'create';
-  const title = String(body.title || 'Untitled Submission').trim().slice(0, 200);
-  const sourceUrl = String(body.sourceUrl || '').trim().slice(0, 1024);
-  const editorialNotes = String(body.editorialNotes || '').trim().slice(0, 1000);
-  const submittedByName = String(body.submittedByName || 'Team Editor').trim().slice(0, 120);
-  const submittedByEmail = String(authResult.email || body.submittedByEmail || 'team@aura432hz.com')
-    .trim()
-    .slice(0, 254);
-  const draftId = String(body.draftId || '').trim().slice(0, 128);
-
-  const adminRecipient = 'moreed.raouf@gmail.com';
-  const resendApiKey = (process.env.RESEND_API_KEY || '').trim();
-  const fromAddress =
-    (process.env.ADMIN_NOTIFY_FROM || '').trim() ||
-    'Aura 432Hz Sanctuary <notifications@aura432hz.com>';
-  const itemLabel = destination === 'shop' ? 'Shop Affiliate Product' : 'Science & Blog Article';
-  const actionLabel = actionType === 'update' ? 'Edit Proposal' : 'New Submission';
-  const subject = `[Aura 432Hz Approval Needed] ${actionLabel}: ${title}`;
-
-  const safeTitle = escapeHtmlForEmail(title);
-  const safeSubmitter = escapeHtmlForEmail(`${submittedByName} (${submittedByEmail})`);
-  const safeNotes = escapeHtmlForEmail(editorialNotes || 'No additional notes provided.');
-  const safeSourceUrl = escapeHtmlForEmail(sourceUrl || 'Manual studio submission');
-  const safeDraftId = escapeHtmlForEmail(draftId);
-
-  const html = `
-    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#081321;color:#e2e8f0;padding:24px;">
-      <div style="max-width:600px;margin:0 auto;background:#0f172a;border:1px solid #1e293b;border-radius:16px;padding:24px;">
-        <p style="font-size:12px;color:#38bdf8;margin:0 0 8px;">Aura 432Hz Studio · Staging Approval Queue</p>
-        <h2 style="margin:0 0 12px;color:#f8fafc;font-size:20px;">${escapeHtmlForEmail(actionLabel)} Awaiting Review</h2>
-        <p style="margin:0 0 16px;color:#cbd5e1;font-size:14px;">A team contributor submitted a <strong>${escapeHtmlForEmail(itemLabel)}</strong> into the Staging Draft Queue for your approval before publishing live.</p>
-        <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:20px;">
-          <tr><td style="padding:6px 0;color:#94a3b8;width:130px;">Title</td><td style="padding:6px 0;color:#f8fafc;font-weight:600;">${safeTitle}</td></tr>
-          <tr><td style="padding:6px 0;color:#94a3b8;">Category</td><td style="padding:6px 0;color:#e2e8f0;">${escapeHtmlForEmail(itemLabel)} (${escapeHtmlForEmail(actionLabel)})</td></tr>
-          <tr><td style="padding:6px 0;color:#94a3b8;">Submitted By</td><td style="padding:6px 0;color:#e2e8f0;">${safeSubmitter}</td></tr>
-          <tr><td style="padding:6px 0;color:#94a3b8;">Source URL</td><td style="padding:6px 0;color:#7dd3fc;">${safeSourceUrl}</td></tr>
-          <tr><td style="padding:6px 0;color:#94a3b8;">Notes</td><td style="padding:6px 0;color:#cbd5e1;">${safeNotes}</td></tr>
-          <tr><td style="padding:6px 0;color:#94a3b8;">Draft ID</td><td style="padding:6px 0;color:#94a3b8;font-family:monospace;">${safeDraftId}</td></tr>
-        </table>
-        <a href="https://aura432hz.com/#/Aura-admin" style="display:inline-block;background:#38bdf8;color:#081321;font-weight:700;text-decoration:none;padding:10px 18px;border-radius:10px;font-size:13px;">Review &amp; Approve in Admin Studio</a>
-      </div>
-    </div>
-  `.trim();
-
-  const text = `Aura 432Hz Staging Approval Needed\n\nType: ${itemLabel} (${actionLabel})\nTitle: ${title}\nSubmitted By: ${submittedByName} (${submittedByEmail})\nSource URL: ${sourceUrl || 'Manual studio submission'}\nNotes: ${editorialNotes || 'None'}\nDraft ID: ${draftId}\n\nReview in Admin Studio: https://aura432hz.com/#/Aura-admin`;
-
-  if (!resendApiKey) {
-    return res.json({
-      success: true,
-      emailSent: false,
-      queued: true,
-      provider: 'firestore_inbox',
-      message: 'Approval notification logged to Admin Studio inbox (set RESEND_API_KEY secret for external email delivery).',
-    });
-  }
-
-  try {
-    const mailRes = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${resendApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: fromAddress,
-        to: [adminRecipient],
-        subject,
-        html,
-        text,
-      }),
-    });
-
-    if (!mailRes.ok) {
-      const errBody = await mailRes.text().catch(() => '');
-      console.warn('[ApprovalNotify] Resend dispatch failed:', mailRes.status, errBody.slice(0, 200));
-      return res.json({
-        success: true,
-        emailSent: false,
-        queued: true,
-        provider: 'firestore_inbox',
-        error: `Email provider returned HTTP ${mailRes.status}`,
-      });
-    }
-
-    return res.json({
-      success: true,
-      emailSent: true,
-      queued: true,
-      provider: 'resend',
-    });
-  } catch (err: any) {
-    console.warn('[ApprovalNotify] Email dispatch error:', err?.message || err);
-    return res.json({
-      success: true,
-      emailSent: false,
-      queued: true,
-      provider: 'firestore_inbox',
-      error: 'Email provider unreachable; recorded in Admin Studio inbox.',
-    });
-  }
+  return res.json({
+    success: true,
+    emailSent: false,
+    queued: true,
+    provider: 'firestore_inbox',
+    message: 'Approval notification logged to Admin Studio inbox.',
+  });
 });
 
 // Daily Internet Research & Auto-Fetch Engine Endpoints
