@@ -1,92 +1,66 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 const ZOHO_FORM_ID = 'sf3z9eb86187ae9048f2946a704ca835e185719cf9caabe85b4374bedb4dfb3836ca';
-const ZOHO_OPTIN_SCRIPT_URL = 'https://ma.zoho.com/js/optin.min.js';
-const ZOHO_OPTIN_SCRIPT_ID = 'zoho-optin-script';
-const ZOHO_SUBMIT_CALLBACK_KEY =
-  'runOnFormSubmit_sf3z9eb86187ae9048f2946a704ca835e185719cf9caabe85b4374bedb4dfb3836ca';
-
-declare global {
-  interface Window {
-    setupSF?: (
-      formId: string,
-      trackCode?: string,
-      previewMode?: boolean,
-      theme?: string,
-      immediate?: boolean,
-      arg6?: string
-    ) => void;
-    closeSuccessPopup?: (prefix?: string) => void;
-    zcSFImpressions?: (event: Event) => void;
-    [key: string]: unknown;
-  }
-}
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const SignupForm: React.FC = () => {
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const hasPendingSubmitRef = useRef(false);
+  const isSubmittingRef = useRef(false);
+  const submitTimeoutRef = useRef<number | null>(null);
+
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successVisible, setSuccessVisible] = useState(false);
+
   useEffect(() => {
-    if (typeof window[ZOHO_SUBMIT_CALLBACK_KEY] !== 'function') {
-      window[ZOHO_SUBMIT_CALLBACK_KEY] = function () {};
-    }
-
-    const callSetupSF = () => {
-      if (
-        typeof window.zcSFImpressions === 'function' &&
-        (!document.getElementById('zcOrgIx') ||
-          !document.getElementById('zcActIx') ||
-          !document.getElementById('zcCustIx'))
-      ) {
-        const originalImpressions = window.zcSFImpressions;
-        window.zcSFImpressions = function guardedZcSFImpressions(this: unknown, event: Event) {
-          if (
-            !document.getElementById('zcOrgIx') ||
-            !document.getElementById('zcActIx') ||
-            !document.getElementById('zcCustIx')
-          ) {
-            return;
-          }
-          return originalImpressions.call(this, event);
-        };
-      }
-
-      if (typeof window.setupSF === 'function') {
-        window.setupSF(ZOHO_FORM_ID, 'ZCFORMVIEW', false, 'light', false, 'undefined');
-      }
-    };
-
-    const runWhenReady = () => {
-      if (document.readyState === 'complete') {
-        callSetupSF();
-      } else {
-        window.addEventListener('load', callSetupSF, { once: true });
-      }
-    };
-
-    const existingScript = document.getElementById(ZOHO_OPTIN_SCRIPT_ID) as HTMLScriptElement | null;
-    if (existingScript) {
-      if (typeof window.setupSF === 'function') {
-        runWhenReady();
-      } else {
-        existingScript.addEventListener('load', runWhenReady);
-      }
-      return () => {
-        existingScript.removeEventListener('load', runWhenReady);
-        window.removeEventListener('load', callSetupSF);
-      };
-    }
-
-    const script = document.createElement('script');
-    script.id = ZOHO_OPTIN_SCRIPT_ID;
-    script.type = 'text/javascript';
-    script.async = true;
-    script.src = ZOHO_OPTIN_SCRIPT_URL;
-    script.addEventListener('load', runWhenReady);
-    document.body.appendChild(script);
-
     return () => {
-      script.removeEventListener('load', runWhenReady);
-      window.removeEventListener('load', callSetupSF);
+      if (submitTimeoutRef.current !== null) {
+        clearTimeout(submitTimeoutRef.current);
+      }
     };
   }, []);
+
+  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    if (isSubmittingRef.current) {
+      event.preventDefault();
+      return;
+    }
+
+    const emailValue = (emailInputRef.current?.value ?? '').trim();
+    if (!emailValue || !EMAIL_PATTERN.test(emailValue)) {
+      event.preventDefault();
+      setErrorMessage('Please enter a valid email.');
+      setSuccessVisible(false);
+      return;
+    }
+
+    setErrorMessage(null);
+    setSuccessVisible(false);
+    hasPendingSubmitRef.current = true;
+    isSubmittingRef.current = true;
+    submitTimeoutRef.current = window.setTimeout(() => {
+      setIsSubmitting(true);
+    }, 0);
+  };
+
+  const handleIframeLoad = () => {
+    if (!hasPendingSubmitRef.current) {
+      return;
+    }
+
+    hasPendingSubmitRef.current = false;
+    isSubmittingRef.current = false;
+    if (submitTimeoutRef.current !== null) {
+      clearTimeout(submitTimeoutRef.current);
+      submitTimeoutRef.current = null;
+    }
+    setIsSubmitting(false);
+    if (emailInputRef.current) {
+      emailInputRef.current.value = '';
+    }
+    setSuccessVisible(true);
+  };
 
   return (
     <div
@@ -115,7 +89,9 @@ export const SignupForm: React.FC = () => {
                 method="POST"
                 id="zcampaignOptinForm"
                 action="https://zgnp-zngp.maillist-manage.com/weboptin.zc"
-                target="_zcSignup"
+                target="zc_hidden_target"
+                noValidate
+                onSubmit={handleSubmit}
                 className="w-full max-w-[420px] mx-auto space-y-2.5"
               >
                 <div
@@ -127,12 +103,18 @@ export const SignupForm: React.FC = () => {
                 </div>
                 <div className="w-full">
                   <input
+                    ref={emailInputRef}
                     type="text"
                     placeholder="Email"
                     {...({ changeitem: 'SIGNUP_FORM_FIELD' } as Record<string, string>)}
                     name="CONTACT_EMAIL"
                     id="EMBED_FORM_EMAIL_LABEL"
                     aria-label="Email"
+                    onChange={() => {
+                      if (errorMessage) {
+                        setErrorMessage(null);
+                      }
+                    }}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400 transition-colors"
                   />
                 </div>
@@ -149,10 +131,11 @@ export const SignupForm: React.FC = () => {
                 </div>
                 <div className="w-full">
                   <input
-                    type="button"
+                    type="submit"
                     name="SIGNUP_SUBMIT_BUTTON"
                     id="zcWebOptin"
-                    defaultValue="Join Now"
+                    disabled={isSubmitting}
+                    value={isSubmitting ? 'Sending...' : 'Join Now'}
                     className="w-full px-5 py-2.5 rounded-xl bg-gradient-to-r from-sky-400 to-indigo-500 hover:from-sky-300 hover:to-indigo-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-bold text-xs shadow-md shadow-sky-500/20 transition-all cursor-pointer active:scale-95"
                   />
                 </div>
@@ -188,22 +171,31 @@ export const SignupForm: React.FC = () => {
                   1,false,1,Last Name,2
                 </span>
               </form>
+              <iframe
+                name="zc_hidden_target"
+                title="Newsletter signup submission target"
+                style={{ display: 'none' }}
+                aria-hidden="true"
+                tabIndex={-1}
+                onLoad={handleIframeLoad}
+              />
+              {errorMessage && (
+                <p role="alert" className="mt-2.5 text-xs text-red-400 text-center">
+                  {errorMessage}
+                </p>
+              )}
+              {successVisible && (
+                <p
+                  aria-live="polite"
+                  className="mt-3 rounded-xl bg-emerald-950/40 border border-emerald-500/40 px-3.5 py-2.5 text-xs text-emerald-300 leading-relaxed text-center"
+                >
+                  Thank you for joining Aura 432Hz. Please check your inbox and confirm your subscription to complete signup. We promise to send only calm, meaningful updates and never spam.
+                </p>
+              )}
             </div>
           </div>
         </div>
         <input type="hidden" id="signupFormType" defaultValue="QuickForm_Vertical" />
-        <div id="zcOptinOverLay" onContextMenu={(e) => e.preventDefault()} />
-        <div id="zcOptinSuccessPopup">
-          <span
-            onClick={() => window.closeSuccessPopup?.()}
-            id="closeSuccess"
-            role="button"
-            aria-label="Close signup confirmation"
-          >
-            &times;
-          </span>
-          <div id="zcOptinSuccessPanel" />
-        </div>
       </div>
     </div>
   );
