@@ -2071,5 +2071,109 @@ select:focus-visible {
   }
 }
 
+/* Zoho Campaigns SignupForm dark theme & inline style overrides */
+#zcampaignOptinForm #errorMsgDiv {
+  background: transparent !important;
+  background-color: transparent !important;
+  border: 0 !important;
+  padding: 0 !important;
+  margin: 0 0 0.5rem 0 !important;
+  color: #fca5a5 !important;
+  font-size: 0.75rem !important;
+  line-height: 1rem !important;
+  font-family: inherit !important;
+  box-shadow: none !important;
+}
+
+#zcampaignOptinForm input.zcerrortxt,
+#zcampaignOptinForm input[style*="242, 100, 77"],
+#zcampaignOptinForm input[style*="#f2644d"] {
+  border-color: #f87171 !important;
+  background-color: #020617 !important;
+  color: #f1f5f9 !important;
+}
+
+#Zc_SignupSuccess,
+#zcOptinSuccessPopup {
+  background-color: #0f172a !important;
+  border: 1px solid #334155 !important;
+  border-radius: 1rem !important;
+  color: #f1f5f9 !important;
+  font-family: inherit !important;
+  box-shadow: 0 25px 50px -12px rgba(2, 6, 23, 0.75) !important;
+}
+
+#Zc_SignupSuccess {
+  padding: 0.75rem 1rem !important;
+  margin: 0 auto 0.75rem auto !important;
+  width: 100% !important;
+  max-width: 420px !important;
+  position: static !important;
+}
+
+#Zc_SignupSuccess #signupSuccessMsg,
+#zcOptinSuccessPopup h1,
+#zcOptinSuccessPopup h2,
+#zcOptinSuccessPopup h3,
+#zcOptinSuccessPopup strong,
+#zcOptinSuccessPopup a {
+  color: #38bdf8 !important;
+  font-family: inherit !important;
+}
+
+#zcOptinSuccessPopup #zcOptinSuccessPanel {
+  color: #e2e8f0 !important;
+  font-family: inherit !important;
+}
+
+#zcOptinSuccessPopup {
+  display: none;
+  position: fixed !important;
+  top: 50% !important;
+  left: 50% !important;
+  transform: translate(-50%, -50%) !important;
+  width: calc(100% - 2rem) !important;
+  max-width: 420px !important;
+  height: auto !important;
+  padding: 1.5rem !important;
+  z-index: 95 !important;
+  text-align: center !important;
+}
+
+#zcOptinOverLay {
+  display: none;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  background-color: rgba(2, 6, 23, 0.8) !important;
+  opacity: 1 !important;
+  z-index: 90 !important;
+}
+
+#zcOptinSuccessPopup #closeSuccess {
+  position: absolute !important;
+  top: 0.75rem !important;
+  right: 0.75rem !important;
+  width: 1.75rem !important;
+  height: 1.75rem !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  color: #cbd5e1 !important;
+  background-color: #1e293b !important;
+  border: 1px solid #334155 !important;
+  border-radius: 0.5rem !important;
+  cursor: pointer !important;
+  font-size: 1rem !important;
+  line-height: 1 !important;
+}
+
+#zcOptinSuccessPopup #closeSuccess:hover {
+  color: #f8fafc !important;
+  background-color: #334155 !important;
+}
+
+
 
 

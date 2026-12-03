@@ -100,6 +100,7 @@ const OfflineExportModal = React.lazy(() => import('./components/OfflineExportMo
 const NatureMixer = React.lazy(() => import('./components/NatureMixer').then((m) => ({ default: m.NatureMixer })));
 const UnderConstructionPage = React.lazy(() => import('./components/UnderConstructionPage').then((m) => ({ default: m.UnderConstructionPage })));
 const FloatingAdminMaintenanceBar = React.lazy(() => import('./components/FloatingAdminMaintenanceBar').then((m) => ({ default: m.FloatingAdminMaintenanceBar })));
+import { SignupForm } from './components/SignupForm';
 import {
   AdminSession,
   autoUnlockAdminFromFirebaseUser,
@@ -3393,18 +3394,7 @@ export default function App() {
             </p>
           </div>
 
-          <div className="w-full max-w-[480px] mx-auto overflow-hidden rounded-xl">
-            <iframe
-              frameBorder="0"
-              id="iframewin"
-              title="Newsletter signup"
-              width="100%"
-              height="100%"
-              scrolling="no"
-              src="https://zgnp-zngp.maillist-manage.com/ua/Optin?od=11287ecdba568b&zx=1383316b6&lD=1182f809eb83fd083&sD=1182f809eb83fd089"
-              className="w-full h-[420px] sm:h-[380px] border-0 block overflow-hidden bg-transparent"
-            />
-          </div>
+          <SignupForm />
 
           <p className="text-[11px] text-slate-400">
             <a
