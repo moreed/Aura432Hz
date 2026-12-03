@@ -521,7 +521,10 @@ await test('Worker enforces Google-Auth-only /api/admin/auth/* (status hides ema
       }),
       envGoogle
     );
-    assert.equal(afterLogoutRes.status, 401);
+    assert.equal(afterLogoutRes.status, 200);
+    const afterLogoutJson = await afterLogoutRes.json();
+    assert.equal(afterLogoutJson.authenticated, false);
+    assert.equal(afterLogoutJson.user, null);
   });
 });
 
@@ -1154,7 +1157,10 @@ await test('Auth Repair (Edge Worker): Google Auth HttpOnly Secure cookie sessio
     }),
     envCookie
   );
-  assert.equal(postLogoutSess.status, 401, 'Revoked cookie token must return 401 after logout');
+  assert.equal(postLogoutSess.status, 200, 'Revoked cookie token must return 200 with authenticated: false');
+  const postLogoutJson = await postLogoutSess.json();
+  assert.equal(postLogoutJson.authenticated, false);
+  assert.equal(postLogoutJson.user, null);
   });
 });
 

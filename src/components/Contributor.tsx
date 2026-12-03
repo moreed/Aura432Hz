@@ -32,6 +32,7 @@ interface ContributorProps {
   reviewer?: ReviewerProfile;
   variant?: 'compact' | 'full' | 'profile';
   status?: 'published' | 'placeholder' | 'under_review';
+  isResearchSummary?: boolean;
   onEdit?: () => void;
   className?: string;
 }
@@ -44,10 +45,14 @@ export const Contributor: React.FC<ContributorProps> = ({
   reviewer,
   variant = 'compact',
   status = 'published',
+  isResearchSummary = false,
   className = '',
 }) => {
   const safeAuthorImageUrl = sanitizeArticleImageUrl(authorImage?.url);
-  const legacyAvatarUrl = !safeAuthorImageUrl && author.avatar ? sanitizeArticleImageUrl(author.avatar) : '';
+  const legacyAvatarUrl =
+    !isResearchSummary && !safeAuthorImageUrl && author.avatar
+      ? sanitizeArticleImageUrl(author.avatar)
+      : '';
   const getStatusBadge = () => {
     switch (status) {
       case 'placeholder':
@@ -66,6 +71,20 @@ export const Contributor: React.FC<ContributorProps> = ({
         );
       case 'published':
       default:
+        if (isResearchSummary) {
+          return (
+            <span
+              className={`inline-flex items-center gap-1 font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 leading-tight text-left shrink-0 ${
+                variant === 'compact'
+                  ? 'text-[9px] max-w-[155px] sm:max-w-[175px]'
+                  : 'text-[9.5px] sm:text-[10px]'
+              }`}
+            >
+              <ShieldCheck className="w-3 h-3 text-emerald-400 shrink-0" />
+              <span>Summary of peer-reviewed study</span>
+            </span>
+          );
+        }
         return (
           <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
             <ShieldCheck className="w-3 h-3 text-emerald-400" />

@@ -283,7 +283,12 @@ app.get('/api/admin/auth/session', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const verified = verifyAdminRequestSession(req.headers.authorization, req.headers.cookie);
   if (!verified) {
-    return res.status(401).json({ success: false, authenticated: false });
+    return res.status(200).json({
+      success: true,
+      authenticated: false,
+      user: null,
+      session: null,
+    });
   }
   // Never expose raw HttpOnly cookie token back into client JS
   const safeSession =
@@ -297,7 +302,15 @@ app.get('/api/admin/auth/session', (req, res) => {
           token: '',
           cookieAuthenticated: true,
         };
-  return res.json({ success: true, authenticated: true, session: safeSession });
+  return res.json({
+    success: true,
+    authenticated: true,
+    user: {
+      email: safeSession.email,
+      role: safeSession.role,
+    },
+    session: safeSession,
+  });
 });
 
 app.post('/api/admin/auth/logout', (req, res) => {

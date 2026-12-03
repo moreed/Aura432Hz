@@ -384,9 +384,11 @@ export async function restoreAdminSessionFromServer(): Promise<AdminSession | nu
       });
       if (!res.ok) return null;
       const data = (await res.json()) as Record<string, any>;
+      if (data?.authenticated !== true || !data?.session) {
+        return null;
+      }
       if (
         data?.success &&
-        data?.authenticated &&
         data?.session?.email &&
         data?.session?.role === 'admin' &&
         isAuthorizedAdminEmail(data.session.email)

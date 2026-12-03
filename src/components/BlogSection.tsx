@@ -41,6 +41,25 @@ interface BlogSectionProps {
   onOpenStagingQueue?: () => void;
 }
 
+export function isFetchedResearchArticle(post: EditorialArticle): boolean {
+  if (!post || post.status === 'placeholder') return false;
+  if (
+    post.id === 'verdi-1884-diapason-normale' ||
+    post.id === 'renold-2000-listener-acoustic-research' ||
+    post.id === 'oster-1973-binaural-beats-brain' ||
+    post.id.startsWith('placeholder-') ||
+    post.id.startsWith('placeholder_')
+  ) {
+    return false;
+  }
+  return (
+    post.id.startsWith('art_') ||
+    post.id.startsWith('research-') ||
+    post.id.startsWith('res_') ||
+    Boolean(post.autoFetchedAt)
+  );
+}
+
 export const BlogSection: React.FC<BlogSectionProps> = ({
   onSelectPreset,
   isAdmin = false,
@@ -473,6 +492,7 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                     lastUpdated={post.lastUpdated}
                     publishedDate={post.publishedDate}
                     status={post.status}
+                    isResearchSummary={isFetchedResearchArticle(post)}
                     variant="compact"
                   />
                 </div>
@@ -650,6 +670,7 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
                   publishedDate={readingPost.publishedDate}
                   reviewer={readingPost.reviewer}
                   status={readingPost.status}
+                  isResearchSummary={isFetchedResearchArticle(readingPost)}
                   variant="full"
                 />
 

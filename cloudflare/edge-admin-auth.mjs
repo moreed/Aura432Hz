@@ -858,7 +858,11 @@ export async function handleEdgeAdminAuth(request, url, env, jsonResponse, corsH
     }
     const verified = await verifyEdgeAdminRequestSession(request, env, { url });
     if (!verified?.session) {
-      return jsonResponse({ success: false, authenticated: false }, 401, corsHeaders);
+      return jsonResponse(
+        { success: true, authenticated: false, user: null, session: null },
+        200,
+        corsHeaders
+      );
     }
     // Never leak raw HttpOnly cookie token back into client JS
     const safeSession =
@@ -882,6 +886,10 @@ export async function handleEdgeAdminAuth(request, url, env, jsonResponse, corsH
       {
         success: true,
         authenticated: true,
+        user: {
+          email: safeSession.email,
+          role: safeSession.role,
+        },
         session: safeSession,
       },
       200,
