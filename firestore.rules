@@ -424,12 +424,11 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Newsletter & Construction Waitlist Subscribers: public create only,
-    // admin-only directory read/update/delete (prevents email harvesting).
+    // Newsletter Subscribers: admin-only read and write (signups via Zoho).
+    // Construction Waitlist Subscribers: public create only, admin-only read/update/delete.
     // -------------------------------------------------------------------------
     match /newsletter_subscribers/{subscriberId} {
-      allow create: if isValidNewsletterSubscriber();
-      allow read, update, delete: if isAdmin();
+      allow read, write: if isAdmin();
     }
 
     match /construction_subscribers/{subscriberId} {

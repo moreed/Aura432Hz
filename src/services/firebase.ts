@@ -1800,32 +1800,4 @@ export function subscribeToChatMessages(
   }
 }
 
-// ==========================================
-// Newsletter Subscription System
-// ==========================================
-export async function subscribeToNewsletter(email: string, name?: string): Promise<{ success: boolean; id?: string }> {
-  const subscriber = {
-    email: email.trim().toLowerCase(),
-    name: name?.trim() || '',
-    status: 'subscribed',
-    subscribedAt: new Date().toISOString(),
-    source: 'sanctuary_footer',
-  };
 
-  try {
-    const colRef = collection(db, 'newsletter_subscribers');
-    const docRef = await addDoc(colRef, subscriber);
-    return { success: true, id: docRef.id };
-  } catch (err: any) {
-    console.warn('Notice saving newsletter subscriber to Firestore:', err?.message || err);
-    try {
-      const LOCAL_KEY = 'aura_offline_newsletter_subscribers';
-      const existing = JSON.parse(localStorage.getItem(LOCAL_KEY) || '[]');
-      existing.unshift({ ...subscriber, id: `local_${Date.now()}` });
-      localStorage.setItem(LOCAL_KEY, JSON.stringify(existing));
-      return { success: true };
-    } catch {
-      return { success: false };
-    }
-  }
-}

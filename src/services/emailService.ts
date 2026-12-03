@@ -13,7 +13,6 @@ import {
   query,
   orderBy,
   limit,
-  updateDoc,
 } from 'firebase/firestore';
 import { db, UserProfile } from './firebase';
 
@@ -85,166 +84,11 @@ export interface MonthlyNewsletter {
   createdAt: string;
 }
 
-// Initial Curated Sanctuary Monthly Newsletters
-export const INITIAL_MONTHLY_NEWSLETTERS: MonthlyNewsletter[] = [
-  {
-    id: 'newsletter_2026_10',
-    editionTitle: 'October 2026 Sanctuary Bulletin',
-    editionMonth: 'October',
-    year: 2026,
-    subject: '🍂 Aura 432Hz October Digest: Autumn Stillness, Dreamy Visualizer & Deep Delta Slumber',
-    headline: 'Harmonic Stillness for the Autumn Transition',
-    introMessage:
-      'As days grow shorter and evening temperatures cool, our circadian rhythms invite deeper contemplation and parasympathetic recovery. This month, we have added new offline WAV downloads, dreamscape cymatics, and restorative nature soundscapes to anchor your practice.',
-    newUpdates: [
-      {
-        title: 'New "Dreamy" Visualizer Mode',
-        description:
-          'Switch instantly to celestial bioluminescent stardust and nebula waves tuned in harmonic sync with 432Hz sine waves.',
-        tag: 'Feature',
-      },
-      {
-        title: 'Studio Uncompressed WAV Offline Downloads',
-        description:
-          'Registered members can now export uncompressed 16-bit 44.1kHz WAV master audio for airplanes, retreats, and bedtime playback.',
-        tag: 'Audio',
-      },
-      {
-        title: 'Instant Ergonomic Navigation',
-        description:
-          'Every tab, soundscape preset switch, and spiritual guide now begins seamlessly from the top of your viewport.',
-        tag: 'UX',
-      },
-    ],
-    featuredPresets: [
-      {
-        id: 'delta_rain_sanctuary',
-        name: 'Deep Delta Rainfall (432Hz)',
-        freq: 432,
-        description: 'Drift into restorative REM cycles with heavy canopy rain, gentle stream & distant rumble.',
-      },
-      {
-        id: 'cellular_harmony_528',
-        name: '528Hz Cellular Transformation & DNA Repair',
-        freq: 528,
-        description: 'The miracle frequency of life with Tibetan singing bowl tones, French Koshi chimes & morning songbirds.',
-      },
-      {
-        id: 'midnight_slumber',
-        name: 'Midnight Slumber (432Hz)',
-        freq: 432,
-        description: 'Deep sleep Delta 3.5Hz with summer crickets, warm crackling campfire & velvet brown noise.',
-      },
-    ],
-    featuredProducts: [
-      {
-        id: 'quartz-crystal-singing-bowl-432hz',
-        name: '8-Inch Pure Quartz 432Hz Heart Chakra Singing Bowl',
-        price: '$129.00',
-        link: 'https://www.amazon.com/s?k=432hz+crystal+singing+bowl+8+inch+f+note&tag=aura432-20',
-        image: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop&q=80',
-      },
-      {
-        id: 'himalayan-pink-salt-lamp',
-        name: 'Natural Himalayan Rock Salt Negative-Ion Glow Lamp',
-        price: '$34.99',
-        link: 'https://www.amazon.com/s?k=himalayan+pink+salt+lamp+natural+carved+dimmer&tag=aura432-20',
-        image: 'https://images.unsplash.com/photo-1507473885765-e6ed057f782c?w=800&auto=format&fit=crop&q=80',
-      },
-      {
-        id: 'bodhi-organic-hemp-buckwheat-zafu-cushion',
-        name: 'Organic Hemp & Buckwheat Ergonomic Meditation Zafu',
-        price: '$68.00',
-        link: 'https://www.amazon.com/s?k=organic+buckwheat+zafu+meditation+cushion+hemp+cotton&tag=aura432-20',
-        image: 'https://images.unsplash.com/photo-1545205597-3d9d02c29597?w=800&auto=format&fit=crop&q=80',
-      },
-    ],
-    featuredArticles: [
-      {
-        id: 'science-of-432hz',
-        title: 'The Science of 432Hz vs 440Hz: What Modern Neuroscience and Biophysics Actually Say',
-        category: 'Acoustic Science',
-        summary:
-          'Explore double-blind EEG trials, autonomic nervous system modulation, and liquid Chladni cymatics revealing the physiological effects of 432Hz.',
-      },
-      {
-        id: 'solfeggio-frequencies-vagal-tone',
-        title: 'How Ancient Solfeggio Frequencies Modulate Vagal Tone & Heart Rate Coherence',
-        category: 'Vagus Nerve & Rest',
-        summary:
-          'Why specific acoustic ratios activate acetylcholine release, calm the sympathetic fight-or-flight axis, and accelerate parasympathetic recovery.',
-      },
-    ],
-    status: 'published',
-    publishedAt: '2026-10-01T08:00:00.000Z',
-    sentAt: '2026-10-01T08:30:00.000Z',
-    recipientCount: 1420,
-    createdAt: '2026-10-01T07:45:00.000Z',
-  },
-  {
-    id: 'newsletter_2026_09',
-    editionTitle: 'September 2026 Sanctuary Bulletin',
-    editionMonth: 'September',
-    year: 2026,
-    subject: '🌿 Aura 432Hz September Digest: Grounding, 396Hz Root Cleansing & Mindful Breath',
-    headline: 'Centering Mind & Breath Amidst Daily Velocity',
-    introMessage:
-      'We welcome all new practitioners who joined our peaceful sound retreat this past month. Here are the most beloved blends, frequency research, and altar essentials.',
-    newUpdates: [
-      {
-        title: '32 Curated Solfeggio Soundscapes',
-        description: 'New dedicated tabs for Sleep, Meditation, Wild Nature, Flow & Focus, and Healing.',
-        tag: 'Presets',
-      },
-      {
-        title: 'Interactive 4-7-8 Breathwork Pacer',
-        description: 'Real-time expanding diaphragmatic mandala visual guidance with acoustic cues.',
-        tag: 'Breathwork',
-      },
-    ],
-    featuredPresets: [
-      {
-        id: 'sleep_396_release',
-        name: '396Hz Subconscious Night Cleanse',
-        freq: 396,
-        description: '396Hz root frequency dissolving worry and heavy emotional baggage by the campfire.',
-      },
-      {
-        id: 'koshi_wind_harmony',
-        name: 'Koshi Wind Harmony',
-        freq: 432,
-        description: 'Acoustic French bamboo wind chimes paired with gentle forest canopy breeze.',
-      },
-    ],
-    featuredProducts: [
-      {
-        id: 'koshi-aria-chime',
-        name: 'Authentic French Koshi Aria Wind Chime',
-        price: '$58.00',
-        link: 'https://www.amazon.com/s?k=koshi+chime+aria+original+french+bamboo&tag=aura432-20',
-        image: 'https://images.unsplash.com/photo-1518241353330-0f7941c2d9b5?w=800&auto=format&fit=crop&q=80',
-      },
-    ],
-    featuredArticles: [
-      {
-        id: 'binaural-beats-brainwaves',
-        title: 'The Neurological Mechanism of Binaural Beats & Frequency Following Response (FFR)',
-        category: 'Neuroscience',
-        summary:
-          'How superior olivary nuclei process subtle frequency differences to naturally guide cortical EEG waves from Beta down to Theta and Delta.',
-      },
-    ],
-    status: 'sent',
-    publishedAt: '2026-09-01T08:00:00.000Z',
-    sentAt: '2026-09-01T08:30:00.000Z',
-    recipientCount: 1180,
-    createdAt: '2026-09-01T07:45:00.000Z',
-  },
-];
+// Newsletter management has migrated to Zoho Campaigns (no hardcoded sample editions or fake subscriber counts)
+export const INITIAL_MONTHLY_NEWSLETTERS: MonthlyNewsletter[] = [];
 
 // Offline Local Storage Keys
 const LOCAL_WELCOME_EMAILS_KEY = 'aura_offline_welcome_emails';
-const LOCAL_SUBSCRIBERS_KEY = 'aura_offline_newsletter_subscribers';
 const LOCAL_NEWSLETTERS_KEY = 'aura_offline_monthly_newsletters';
 
 /**
@@ -268,7 +112,7 @@ WHAT YOU UNLOCK AS A MEMBER:
 ✓ Unlimited custom soundscape mixing (layer rain, wind, singing bowls, crackling campfire & brown noise)
 ✓ Save & sync your personalized presets seamlessly across your phone, tablet & desktop
 ✓ Studio uncompressed 16-bit 44.1kHz offline WAV audio downloads for flights, remote retreats & bedtime playback
-✓ Free monthly sanctuary newsletter with acoustic updates, frequency science, and mindful guides
+✓ You can sign up for our monthly newsletter at the bottom of any page
 
 RECOMMENDED FIRST STEPS:
 1. Listen at a comfortable, gentle volume — procedural acoustic frequencies are most effective at low-to-moderate sound levels.
@@ -311,7 +155,7 @@ https://aura432hz.com
       <div class="benefit-item"><span class="check">✓</span> <span><strong>Custom Mix Builder:</strong> Blend rain, crackling fire, ocean tides, cello resonance & singing bowls.</span></div>
       <div class="benefit-item"><span class="check">✓</span> <span><strong>Cross-Device Cloud Sync:</strong> Access your favorite acoustic presets on phone, tablet & computer.</span></div>
       <div class="benefit-item"><span class="check">✓</span> <span><strong>Studio WAV Audio Exports:</strong> Download 16-bit offline audio files for zero-screen bedtime and flight playback.</span></div>
-      <div class="benefit-item"><span class="check">✓</span> <span><strong>Monthly Sanctuary Bulletin:</strong> Complimentary curated editions with new presets, science articles & holistic guidance.</span></div>
+      <div class="benefit-item"><span class="check">✓</span> <span><strong>Monthly Newsletter:</strong> You can sign up for our monthly newsletter at the bottom of any page.</span></div>
     </div>
 
     <p style="font-size: 13px; color: #94a3b8;">
@@ -360,13 +204,6 @@ https://aura432hz.com
     console.debug('Local storage error:', e);
   }
 
-  // 3. Automatically add to monthly newsletter subscribers
-  try {
-    await subscribeToNewsletter(user.email, userName, 'registration');
-  } catch (subErr) {
-    console.debug('Auto-subscribe notice:', subErr);
-  }
-
   return record;
 }
 
@@ -401,90 +238,7 @@ export async function fetchWelcomeEmails(): Promise<WelcomeEmailRecord[]> {
 }
 
 /**
- * Subscribe an email to the Monthly Sanctuary Newsletter
- */
-export async function subscribeToNewsletter(
-  email: string,
-  name?: string,
-  source: 'registration' | 'footer' | 'modal' | 'shop' = 'footer'
-): Promise<{ success: boolean; message: string; subscriber?: NewsletterSubscriber }> {
-  if (!email || !email.includes('@')) {
-    return { success: false, message: 'Please enter a valid email address.' };
-  }
-
-  const cleanEmail = email.trim().toLowerCase();
-  const subId = `sub_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`;
-  const now = new Date().toISOString();
-
-  const subscriber: NewsletterSubscriber = {
-    id: subId,
-    email: cleanEmail,
-    name: name || cleanEmail.split('@')[0],
-    status: 'subscribed',
-    subscribedAt: now,
-    source,
-  };
-
-  try {
-    const subRef = doc(db, 'newsletter_subscribers', subId);
-    await setDoc(subRef, subscriber, { merge: true });
-  } catch (err) {
-    console.debug('Notice saving subscriber to Firestore:', err);
-  }
-
-  // Local storage fallback
-  try {
-    const existing: NewsletterSubscriber[] = JSON.parse(
-      localStorage.getItem(LOCAL_SUBSCRIBERS_KEY) || '[]'
-    );
-    const idx = existing.findIndex((s) => s.email === cleanEmail);
-    if (idx >= 0) {
-      existing[idx] = subscriber;
-    } else {
-      existing.unshift(subscriber);
-    }
-    localStorage.setItem(LOCAL_SUBSCRIBERS_KEY, JSON.stringify(existing));
-  } catch (e) {
-    console.debug('Local storage error:', e);
-  }
-
-  return {
-    success: true,
-    message: 'Thank you for subscribing to the Aura 432Hz Monthly Newsletter! 🌿',
-    subscriber,
-  };
-}
-
-/**
- * Unsubscribe an email from the Monthly Newsletter
- */
-export async function unsubscribeFromNewsletter(email: string): Promise<boolean> {
-  const cleanEmail = email.trim().toLowerCase();
-  const subId = `sub_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`;
-
-  try {
-    const subRef = doc(db, 'newsletter_subscribers', subId);
-    await updateDoc(subRef, { status: 'unsubscribed' });
-  } catch (err) {
-    console.debug('Firestore unsub notice:', err);
-  }
-
-  try {
-    const existing: NewsletterSubscriber[] = JSON.parse(
-      localStorage.getItem(LOCAL_SUBSCRIBERS_KEY) || '[]'
-    );
-    const found = existing.find((s) => s.email === cleanEmail);
-    if (found) {
-      found.status = 'unsubscribed';
-      localStorage.setItem(LOCAL_SUBSCRIBERS_KEY, JSON.stringify(existing));
-    }
-  } catch (e) {}
-
-  return true;
-}
-
-/**
- * Fetch all newsletter subscribers (Admin access)
+ * Fetch legacy newsletter subscribers (Admin read-only inspection; new signups are managed in Zoho Campaigns)
  */
 export async function fetchNewsletterSubscribers(): Promise<NewsletterSubscriber[]> {
   try {
@@ -505,22 +259,7 @@ export async function fetchNewsletterSubscribers(): Promise<NewsletterSubscriber
     console.warn('Notice fetching subscribers:', err);
   }
 
-  try {
-    const local = JSON.parse(localStorage.getItem(LOCAL_SUBSCRIBERS_KEY) || '[]');
-    if (local.length > 0) return local;
-  } catch {}
-
-  // Seed standard demo subscribers
-  return [
-    {
-      id: 'sub_sanctuary_admin',
-      email: 'newsletter@aura432hz.com',
-      name: 'Sanctuary Admin',
-      status: 'subscribed',
-      subscribedAt: new Date().toISOString(),
-      source: 'registration',
-    },
-  ];
+  return [];
 }
 
 /**

@@ -150,7 +150,7 @@ export const NewsletterAdminSection: React.FC<NewsletterAdminSectionProps> = ({
             </h3>
           </div>
           <p className="text-xs text-slate-400 mt-1 max-w-xl leading-relaxed">
-            Automated onboarding emails trigger automatically for all newly registered users. Curate, preview, and broadcast the monthly bulletin packed with new updates, presets, products, and articles.
+            Newsletter is managed in Zoho Campaigns. Automated onboarding welcome emails continue to trigger for all newly registered members without auto-subscribing accounts.
           </p>
         </div>
 
@@ -267,7 +267,12 @@ export const NewsletterAdminSection: React.FC<NewsletterAdminSectionProps> = ({
           </div>
 
           <div className="space-y-3">
-            {newsletters.map((nl) => (
+            {newsletters.length === 0 ? (
+              <div className="p-5 rounded-2xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300 text-center">
+                Newsletter is managed in Zoho Campaigns. New signups and monthly editions are handled directly in Zoho.
+              </div>
+            ) : (
+              newsletters.map((nl) => (
               <div
                 key={nl.id}
                 className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-3"
@@ -330,7 +335,7 @@ export const NewsletterAdminSection: React.FC<NewsletterAdminSectionProps> = ({
                   </div>
                 </div>
               </div>
-            ))}
+            )))}
           </div>
         </div>
       )}
@@ -447,27 +452,35 @@ export const NewsletterAdminSection: React.FC<NewsletterAdminSectionProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
-                {subscribers.map((sub) => (
-                  <tr key={sub.id} className="hover:bg-slate-900/40 transition-colors">
-                    <td className="p-3 font-mono text-slate-100">{sub.email}</td>
-                    <td className="p-3 text-slate-300">{sub.name || '—'}</td>
-                    <td className="p-3">
-                      <span
-                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
-                          sub.status === 'subscribed'
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                            : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                        }`}
-                      >
-                        {sub.status}
-                      </span>
-                    </td>
-                    <td className="p-3 font-mono text-[11px] text-slate-400 capitalize">{sub.source}</td>
-                    <td className="p-3 text-slate-400 font-mono text-[11px]">
-                      {new Date(sub.subscribedAt).toLocaleDateString()}
+                {subscribers.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="p-5 text-center text-xs text-slate-400">
+                      Newsletter is managed in Zoho Campaigns. No legacy subscriber entries are queued here.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  subscribers.map((sub) => (
+                    <tr key={sub.id} className="hover:bg-slate-900/40 transition-colors">
+                      <td className="p-3 font-mono text-slate-100">{sub.email}</td>
+                      <td className="p-3 text-slate-300">{sub.name || '—'}</td>
+                      <td className="p-3">
+                        <span
+                          className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
+                            sub.status === 'subscribed'
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                              : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                          }`}
+                        >
+                          {sub.status}
+                        </span>
+                      </td>
+                      <td className="p-3 font-mono text-[11px] text-slate-400 capitalize">{sub.source}</td>
+                      <td className="p-3 text-slate-400 font-mono text-[11px]">
+                        {new Date(sub.subscribedAt).toLocaleDateString()}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

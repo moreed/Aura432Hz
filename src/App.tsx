@@ -92,7 +92,6 @@ const FrequencySafetyModal = React.lazy(() => import('./components/FrequencySafe
 const TrustAndLegalModal = React.lazy(() => import('./components/TrustAndLegalModal').then((m) => ({ default: m.TrustAndLegalModal })));
 const SessionSummaryModal = React.lazy(() => import('./components/SessionSummaryModal').then((m) => ({ default: m.SessionSummaryModal })));
 const HowItWorksModal = React.lazy(() => import('./components/HowItWorksModal').then((m) => ({ default: m.HowItWorksModal })));
-const MonthlyNewsletterModal = React.lazy(() => import('./components/MonthlyNewsletterModal').then((m) => ({ default: m.MonthlyNewsletterModal })));
 const WelcomeLetterModal = React.lazy(() => import('./components/WelcomeLetterModal').then((m) => ({ default: m.WelcomeLetterModal })));
 const CookieSettingsModal = React.lazy(() => import('./components/CookieSettingsModal').then((m) => ({ default: m.CookieSettingsModal })));
 const SanctuarySearchModal = React.lazy(() => import('./components/SanctuarySearchModal').then((m) => ({ default: m.SanctuarySearchModal })));
@@ -716,9 +715,17 @@ export default function App() {
   // Compact View Mode is standard for minimal footprint and friendly ergonomics
   const isCompactView = true;
 
-  // Monthly Newsletter and Welcome Letter Modals
-  const [isNewsletterModalOpen, setIsNewsletterModalOpen] = useState<boolean>(false);
+  // Welcome Letter Modal & Zoho Newsletter scroll target
   const [isWelcomeLetterModalOpen, setIsWelcomeLetterModalOpen] = useState<boolean>(false);
+
+  const handleScrollToNewsletter = () => {
+    const el = document.getElementById('sanctuary-newsletter');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else {
+      window.open('https://zc.vg/8GAVp', '_blank', 'noopener,noreferrer');
+    }
+  };
 
   const openLegalModal = (tab: LegalTabType) => {
     setLegalInitialTab(tab);
@@ -1684,8 +1691,8 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        setIsNewsletterModalOpen(true);
                         setIsToolsDropdownOpen(false);
+                        handleScrollToNewsletter();
                       }}
                       className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-purple-300 hover:bg-purple-950/40 rounded-xl transition-colors text-left cursor-pointer group"
                     >
@@ -3222,19 +3229,6 @@ export default function App() {
           />
         )}
 
-        {/* Monthly Sanctuary Bulletin Modal */}
-        {isNewsletterModalOpen && (
-          <MonthlyNewsletterModal
-            isOpen={isNewsletterModalOpen}
-            onClose={() => setIsNewsletterModalOpen(false)}
-            onApplyPreset={(preset) => {
-              handleApplyPreset(preset, false);
-            }}
-            onOpenArticle={() => setActiveTab('blog')}
-            onOpenShop={() => setActiveTab('gear')}
-          />
-        )}
-
         {/* Member Welcome Letter Modal */}
         {isWelcomeLetterModalOpen && (
           <WelcomeLetterModal
@@ -3380,6 +3374,51 @@ export default function App() {
         </div>
       )}
 
+      {/* Monthly Newsletter Signup (Shared across all routes directly above footer) */}
+      <section
+        id="sanctuary-newsletter"
+        aria-labelledby="sanctuary-newsletter-heading"
+        className="w-full max-w-3xl mx-auto px-4 mb-6"
+      >
+        <div className="rounded-2xl bg-slate-900/60 border border-slate-800/80 backdrop-blur-md px-4 py-5 sm:px-6 sm:py-6 text-center space-y-3 shadow-sm">
+          <div className="space-y-1">
+            <h2
+              id="sanctuary-newsletter-heading"
+              className="text-base sm:text-lg font-bold text-slate-100 tracking-tight"
+            >
+              Get the Aura 432Hz monthly letter
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-300 max-w-xl mx-auto">
+              One email a month with new soundscapes and mindful listening tips. Unsubscribe anytime.
+            </p>
+          </div>
+
+          <div className="w-full max-w-[480px] mx-auto overflow-hidden rounded-xl">
+            <iframe
+              frameBorder="0"
+              id="iframewin"
+              title="Newsletter signup"
+              width="100%"
+              height="100%"
+              scrolling="no"
+              src="https://zgnp-zngp.maillist-manage.com/ua/Optin?od=11287ecdba568b&zx=1383316b6&lD=1182f809eb83fd083&sD=1182f809eb83fd089"
+              className="w-full h-[420px] sm:h-[380px] border-0 block overflow-hidden bg-transparent"
+            />
+          </div>
+
+          <p className="text-[11px] text-slate-400">
+            <a
+              href="https://zc.vg/8GAVp"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline decoration-slate-600 hover:text-slate-200 hover:decoration-slate-400 transition-colors"
+            >
+              Having trouble? Open the signup form
+            </a>
+          </p>
+        </div>
+      </section>
+
       {/* Minimized, Focused & Attractive Sanctuary Footer (Zero-Scroll Responsive Grid) */}
       <footer className={`border-t border-slate-800/80 bg-slate-950/80 backdrop-blur-md overflow-hidden cv-auto-footer ${shouldShowBottomPlayer ? 'mb-20 sm:mb-24' : ''}`}>
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-7 space-y-5">
@@ -3517,7 +3556,7 @@ export default function App() {
                 <li>
                   <button
                     type="button"
-                    onClick={() => setIsNewsletterModalOpen(true)}
+                    onClick={handleScrollToNewsletter}
                     className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-purple-300 hover:text-purple-200 transition-colors duration-150 cursor-pointer flex items-center gap-1.5"
                   >
                     <Mail className="w-3.5 h-3.5 text-purple-400 shrink-0" />
@@ -3570,7 +3609,7 @@ export default function App() {
                 <li>
                   <button
                     type="button"
-                    onClick={() => setIsNewsletterModalOpen(true)}
+                    onClick={handleScrollToNewsletter}
                     className="w-full text-left py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-300 hover:text-white transition-colors duration-150 cursor-pointer flex items-center"
                   >
                     Subscriber Perks

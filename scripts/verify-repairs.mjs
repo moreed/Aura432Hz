@@ -638,7 +638,12 @@ await test('Workstream A: Floating bottom audio player bar is strictly preserved
   assert.ok(appSrc.includes('min-h-[calc(100dvh-140px)]'), '<main> must reserve viewport height');
   assert.ok(appSrc.includes('{isLoginModalOpen &&'), 'LoginModal must be conditionally mounted when open');
   assert.ok(appSrc.includes('{isAdminLoginModalOpen &&'), 'AdminLoginModal must be conditionally mounted when open');
-  assert.ok(appSrc.includes('{isNewsletterModalOpen &&'), 'MonthlyNewsletterModal must be conditionally mounted when open');
+  assert.ok(
+    appSrc.includes('id="sanctuary-newsletter"') &&
+      appSrc.includes('https://zgnp-zngp.maillist-manage.com/ua/Optin?od=11287ecdba568b&zx=1383316b6&lD=1182f809eb83fd083&sD=1182f809eb83fd089') &&
+      !appSrc.includes('MonthlyNewsletterModal'),
+    'Shared Zoho newsletter block must replace MonthlyNewsletterModal'
+  );
 });
 
 await test('Workstream B: Worker serves /api/site-content (GET 200, HEAD 200, 304 ETag, 403 unauth, 501 no KV, KV read/write, 413 oversized)', async () => {
@@ -953,7 +958,11 @@ await test('Workstream E (Code & Rules Audit): Email Link, no client admin self-
   assert.ok(!/allow\s+read:\s*if\s+true/.test(getRuleBlock('commission_earnings')), 'commission_earnings must be admin-only');
   assert.ok(!/allow\s+read:\s*if\s+true/.test(getRuleBlock('operating_expenses')), 'operating_expenses must be admin-only');
   assert.ok(!/allow\s+read:\s*if\s+true/.test(getRuleBlock('contact_messages')), 'contact_messages must be admin-only read');
-  assert.ok(!/allow\s+read:\s*if\s+true/.test(getRuleBlock('newsletter_subscribers')), 'newsletter_subscribers must be admin-only read');
+  assert.ok(
+    !/allow\s+read:\s*if\s+true/.test(getRuleBlock('newsletter_subscribers')) &&
+      !/allow\s+(?:create|write):\s*if\s+(?:true|isValidNewsletterSubscriber\(\))/.test(getRuleBlock('newsletter_subscribers')),
+    'newsletter_subscribers must be admin-only read with no public write'
+  );
 });
 
 await test('Live Express server: /api/site-content 200 GET & 403 unauth POST, Google-only admin status/login 403, /api/admin/auth/security 401 unauth, forged firebase-login 401', async () => {
