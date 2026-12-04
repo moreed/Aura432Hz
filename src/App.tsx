@@ -2064,7 +2064,7 @@ export default function App() {
       )}
 
       {/* Main Layout Area with Right AdSense Gutter (Optimized for Left-to-Right users) */}
-      <div className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-4 pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))] py-3 md:py-6 flex justify-center items-start gap-4 lg:gap-8 pb-28 sm:pb-32">
+      <div className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-4 pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))] py-3 md:py-6 flex justify-center items-start gap-4 lg:gap-8 pb-4">
         {/* Central Sanctuary Content */}
         <main className={`flex-1 max-w-5xl w-full min-w-0 min-h-[calc(100dvh-140px)] ${isCompactView ? 'space-y-4' : 'space-y-6'}`}>
           <h1 className="sr-only">Aura 432Hz — Harmonic Resonance &amp; Ambient Meditation Sanctuary</h1>
@@ -3361,6 +3361,12 @@ export default function App() {
 
       {/* Daily Sacred Affirmation */}
       {(siteContent.flags ? siteContent.flags.dailyAffirmation !== false : true) && siteContent.dailyAffirmation && (
+        <>
+          <h2 className="w-full max-w-3xl mx-auto px-4 mt-6 mb-2 flex items-center justify-center gap-3 text-xs font-semibold uppercase tracking-widest text-sky-400 text-center">
+            <span className="h-px flex-1 bg-gradient-to-r from-transparent to-slate-700/80" aria-hidden="true" />
+            <span className="shrink-0">A Moment of Calm</span>
+            <span className="h-px flex-1 bg-gradient-to-r from-slate-700/80 to-transparent" aria-hidden="true" />
+          </h2>
         <div className="max-w-3xl mx-auto px-4 py-2.5 mb-2 rounded-2xl bg-indigo-950/20 border border-indigo-900/40 text-center text-xs text-indigo-200/90 italic flex items-center justify-center gap-2 shadow-sm">
           <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0 not-italic" />
           <span>"{siteContent.dailyAffirmation}"</span>
@@ -3375,6 +3381,7 @@ export default function App() {
             </button>
           )}
         </div>
+        </>
       )}
 
       {/* Monthly Newsletter Signup (Shared across all routes directly above footer) */}
@@ -3685,6 +3692,7 @@ export default function App() {
           </div>
         </div>
       </footer>
+      <div className="h-28 sm:h-32" aria-hidden="true" />
 
       {/* Floating Cookie Consent Banner (Appears floating at end of web page with Accept, Decline, and Settings) */}
       <CookieConsentBanner
