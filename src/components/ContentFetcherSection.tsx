@@ -39,6 +39,8 @@ import { FullArticleTextField } from './FullArticleTextField';
 import { ArticleImageSlotField } from './ArticleImageSlotField';
 import { ProductImageSlotField } from './ProductImageSlotField';
 
+const ABSTRACT_MAX_CHARS = 8000;
+
 const CATEGORY_PAGE_WARNING =
   'This looks like a category page. Paste a specific product link.';
 
@@ -366,6 +368,13 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
 
   const pendingDraftsCount = scopedDrafts.filter((d) => d.status === 'pending_review').length;
 
+  const fetchedAbstractLength = extractedArticle?.summary?.length || 0;
+  const isFetchedAbstractTooLong = fetchedAbstractLength > ABSTRACT_MAX_CHARS;
+  const editingAbstractLength =
+    editingDraft?.destination === 'blog' ? editingDraft.articleData?.summary?.length || 0 : 0;
+  const isEditingAbstractTooLong =
+    editingDraft?.destination === 'blog' && editingAbstractLength > ABSTRACT_MAX_CHARS;
+
   // Auto-generate short description from main description
   const handleAutoGenerateShort = (targetProduct: FetchedProductData) => {
     const mainDesc = targetProduct.description || '';
@@ -627,6 +636,9 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
       setUrl('');
       setActiveTab('queue');
     } else if (destination === 'blog' && extractedArticle) {
+      if ((extractedArticle.summary?.length || 0) > ABSTRACT_MAX_CHARS) {
+        return;
+      }
       if (!isFullAdmin) {
         setIsSubmittingDraft(true);
         try {
@@ -681,6 +693,9 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
       setExtractedProduct(null);
       setUrl('');
     } else if (destination === 'blog' && extractedArticle) {
+      if ((extractedArticle.summary?.length || 0) > ABSTRACT_MAX_CHARS) {
+        return;
+      }
       const draft = stagingStorage.addStagedDraft({
         destination: 'blog',
         sourceUrl: extractedArticle.url,
@@ -1667,8 +1682,34 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                       })
                     }
                     placeholder="Not found on page"
-                    className="w-full text-xs text-slate-300 bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
+                    className={`w-full text-xs text-slate-300 bg-slate-950/80 border rounded-xl p-2.5 placeholder:text-slate-600 focus:outline-none ${
+                      isFetchedAbstractTooLong
+                        ? 'border-rose-500/70 focus:border-rose-400'
+                        : 'border-slate-800 focus:border-sky-400'
+                    }`}
                   />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {isFetchedAbstractTooLong ? (
+                      <p className="text-[11px] text-rose-400 flex items-center gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Abstract is too long ({fetchedAbstractLength.toLocaleString('en-US')} /{' '}
+                          {ABSTRACT_MAX_CHARS.toLocaleString('en-US')} characters). Shorten it to{' '}
+                          {ABSTRACT_MAX_CHARS.toLocaleString('en-US')} characters or fewer before submitting.
+                        </span>
+                      </p>
+                    ) : (
+                      <span />
+                    )}
+                    <span
+                      className={`text-[11px] font-mono tabular-nums ${
+                        isFetchedAbstractTooLong ? 'text-rose-400 font-semibold' : 'text-slate-400'
+                      }`}
+                    >
+                      {fetchedAbstractLength.toLocaleString('en-US')} /{' '}
+                      {ABSTRACT_MAX_CHARS.toLocaleString('en-US')}
+                    </span>
+                  </div>
                 </div>
 
                 {/* 7. Full article text (optional) */}
@@ -1719,9 +1760,9 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                 <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
-                    disabled={isSubmittingDraft}
+                    disabled={isSubmittingDraft || isFetchedAbstractTooLong}
                     onClick={handleStageDraft}
-                    className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-500 hover:from-indigo-400 hover:to-purple-400 disabled:opacity-50 text-white font-semibold text-xs flex items-center gap-2 shadow-md cursor-pointer transition-all whitespace-nowrap"
+                    className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-500 hover:from-indigo-400 hover:to-purple-400 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs flex items-center gap-2 shadow-md cursor-pointer transition-all whitespace-nowrap"
                   >
                     {isFullAdmin ? <Layers className="w-4 h-4" /> : <Send className="w-4 h-4" />}
                     <span>
@@ -1736,8 +1777,9 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                   {isFullAdmin && (
                     <button
                       type="button"
+                      disabled={isFetchedAbstractTooLong}
                       onClick={handleDirectPublish}
-                      className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs flex items-center gap-2 shadow-sm cursor-pointer transition-all whitespace-nowrap"
+                      className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs flex items-center gap-2 shadow-sm cursor-pointer transition-all whitespace-nowrap"
                     >
                       <Sparkles className="w-4 h-4" />
                       <span>1-Click Direct Publish to Blog</span>
@@ -2598,8 +2640,8 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                     />
                   </div>
 
-                  <div>
-                    <label className="text-[11px] font-semibold text-slate-400 block mb-1">
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-semibold text-slate-400 block">
                       Abstract / Summary:
                     </label>
                     <textarea
@@ -2607,17 +2649,56 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                       value={editingDraft.articleData.summary || ''}
                       onChange={(e) => {
                         if (editingDraft.articleData) {
+                          const nextSummary = e.target.value;
+                          const existingContent = editingDraft.articleData.content;
+                          const shouldSyncAbstractContent =
+                            !existingContent ||
+                            existingContent.length === 0 ||
+                            (existingContent.length === 1 && existingContent[0]?.heading === 'Abstract');
                           setEditingDraft({
                             ...editingDraft,
                             articleData: {
                               ...editingDraft.articleData,
-                              summary: e.target.value,
+                              summary: nextSummary,
+                              ...(shouldSyncAbstractContent
+                                ? {
+                                    content: nextSummary.trim()
+                                      ? [{ heading: 'Abstract', body: [nextSummary] }]
+                                      : [],
+                                  }
+                                : {}),
                             },
                           });
                         }
                       }}
-                      className="w-full text-xs text-slate-200 bg-slate-950 border border-slate-700 rounded-xl p-2.5 focus:border-sky-400 focus:outline-none"
+                      className={`w-full text-xs text-slate-200 bg-slate-950 border rounded-xl p-2.5 focus:outline-none ${
+                        isEditingAbstractTooLong
+                          ? 'border-rose-500/70 focus:border-rose-400'
+                          : 'border-slate-700 focus:border-sky-400'
+                      }`}
                     />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {isEditingAbstractTooLong ? (
+                        <p className="text-[11px] text-rose-400 flex items-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Abstract is too long ({editingAbstractLength.toLocaleString('en-US')} /{' '}
+                            {ABSTRACT_MAX_CHARS.toLocaleString('en-US')} characters). Shorten it to{' '}
+                            {ABSTRACT_MAX_CHARS.toLocaleString('en-US')} characters or fewer before saving or resubmitting.
+                          </span>
+                        </p>
+                      ) : (
+                        <span />
+                      )}
+                      <span
+                        className={`text-[11px] font-mono tabular-nums ${
+                          isEditingAbstractTooLong ? 'text-rose-400 font-semibold' : 'text-slate-400'
+                        }`}
+                      >
+                        {editingAbstractLength.toLocaleString('en-US')} /{' '}
+                        {ABSTRACT_MAX_CHARS.toLocaleString('en-US')}
+                      </span>
+                    </div>
                   </div>
 
                   <FullArticleTextField
@@ -2695,17 +2776,17 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                   <>
                     <button
                       type="button"
+                      disabled={isEditingAbstractTooLong}
                       onClick={() => {
-                        if (editingDraft) {
-                          stagingStorage.updateStagedDraft(editingDraft.id, {
-                            productData: editingDraft.productData,
-                            articleData: editingDraft.articleData,
-                          });
-                          showToast('Draft changes saved successfully.');
-                          setEditingDraft(null);
-                        }
+                        if (!editingDraft || isEditingAbstractTooLong) return;
+                        stagingStorage.updateStagedDraft(editingDraft.id, {
+                          productData: editingDraft.productData,
+                          articleData: editingDraft.articleData,
+                        });
+                        showToast('Draft changes saved successfully.');
+                        setEditingDraft(null);
                       }}
-                      className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors whitespace-nowrap"
+                      className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors whitespace-nowrap"
                     >
                       <Check className="w-3.5 h-3.5" />
                       <span>Save Changes</span>
@@ -2713,17 +2794,17 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
 
                     <button
                       type="button"
+                      disabled={isEditingAbstractTooLong}
                       onClick={() => {
-                        if (editingDraft) {
-                          stagingStorage.updateStagedDraft(editingDraft.id, {
-                            productData: editingDraft.productData,
-                            articleData: editingDraft.articleData,
-                          });
-                          handleApproveDraft(editingDraft.id);
-                          setEditingDraft(null);
-                        }
+                        if (!editingDraft || isEditingAbstractTooLong) return;
+                        stagingStorage.updateStagedDraft(editingDraft.id, {
+                          productData: editingDraft.productData,
+                          articleData: editingDraft.articleData,
+                        });
+                        handleApproveDraft(editingDraft.id);
+                        setEditingDraft(null);
                       }}
-                      className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all whitespace-nowrap"
+                      className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all whitespace-nowrap"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       <span>Save &amp; Approve Live</span>
@@ -2732,9 +2813,9 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                 ) : (
                   <button
                     type="button"
-                    disabled={isSubmittingDraft}
+                    disabled={isSubmittingDraft || isEditingAbstractTooLong}
                     onClick={async () => {
-                      if (!editingDraft) return;
+                      if (!editingDraft || isEditingAbstractTooLong) return;
                       setIsSubmittingDraft(true);
                       try {
                         const res = await stagingStorage.resubmitDraftForApproval(editingDraft.id, {
@@ -2751,7 +2832,7 @@ export const ContentFetcherSection: React.FC<ContentFetcherSectionProps> = ({
                         setIsSubmittingDraft(false);
                       }
                     }}
-                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 disabled:opacity-50 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all whitespace-nowrap"
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-sky-500 hover:from-emerald-400 hover:to-sky-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all whitespace-nowrap"
                   >
                     <Send className="w-3.5 h-3.5" />
                     <span>{isSubmittingDraft ? 'Resubmitting...' : 'Save & Resubmit for Approval'}</span>

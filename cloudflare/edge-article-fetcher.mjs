@@ -694,8 +694,7 @@ function extractArticleAbstract(html, articleLd) {
     const cleaned = decodeHtmlEntities(raw)
       .replace(/^abstract\s*:?\s*/i, '')
       .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 2500);
+      .trim();
     if (cleaned && !isBoilerplateAbstract(cleaned)) {
       return cleaned;
     }
@@ -994,7 +993,7 @@ function parsePubMedEfetchXml(xml, targetUrl) {
       abstractParts.push(text);
     }
   }
-  let summary = abstractParts.join('\n\n').trim().slice(0, 4000);
+  let summary = abstractParts.join('\n\n').trim();
   if (summary && isBoilerplateAbstract(summary)) {
     summary = '';
   }
@@ -1169,8 +1168,7 @@ async function fetchPmcViaEuropePmc(pmcid, targetUrl) {
         .replace(/^abstract\s*:?\s*/i, '')
         .replace(/[ \t]+/g, ' ')
         .replace(/\n\s*\n+/g, '\n\n')
-        .trim()
-        .slice(0, 4000);
+        .trim();
       if (cleanedAbs && !isBoilerplateAbstract(cleanedAbs)) {
         summary = cleanedAbs;
       }

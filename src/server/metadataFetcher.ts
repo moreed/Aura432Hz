@@ -2616,8 +2616,7 @@ function extractArticleAbstract(html: string, articleLd: any): string {
     const cleaned = decodeHtmlEntities(raw)
       .replace(/^abstract\s*:?\s*/i, '')
       .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 2500);
+      .trim();
     if (cleaned && !isBoilerplateAbstract(cleaned)) {
       return cleaned;
     }
@@ -2878,7 +2877,7 @@ function parsePubMedEfetchXml(xml: string, targetUrl: string): FetchedArticleDat
       abstractParts.push(text);
     }
   }
-  let summary = abstractParts.join('\n\n').trim().slice(0, 4000);
+  let summary = abstractParts.join('\n\n').trim();
   if (summary && isBoilerplateAbstract(summary)) {
     summary = '';
   }
@@ -3066,8 +3065,7 @@ async function fetchPmcViaEuropePmc(pmcid: string, targetUrl: string): Promise<F
         .replace(/^abstract\s*:?\s*/i, '')
         .replace(/[ \t]+/g, ' ')
         .replace(/\n\s*\n+/g, '\n\n')
-        .trim()
-        .slice(0, 4000);
+        .trim();
       if (cleanedAbs && !isBoilerplateAbstract(cleanedAbs)) {
         summary = cleanedAbs;
       }
