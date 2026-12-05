@@ -11,8 +11,7 @@ interface FlatLogoProps {
 
 /**
  * Official Aura 432Hz Brand Logo Component
- * Uses the exact, official circular medallion asset provided by the user (/icon-512.png).
- * Displays with authentic fidelity, crisp high-DPI rendering, and balanced responsive typography.
+ * Uses the exact, official logo image attached by the user without modification.
  */
 export const FlatLogo: React.FC<FlatLogoProps> = ({
   className = '',
@@ -46,27 +45,18 @@ export const FlatLogo: React.FC<FlatLogoProps> = ({
             aria-hidden="true"
           />
         )}
-        <picture className="w-full h-full flex items-center justify-center">
-          <source
-            type="image/webp"
-            srcSet="/icon-64.webp 64w, /icon-96.webp 96w, /icon-128.webp 128w, /icon-192.webp 192w"
-            sizes={`${size}px`}
-          />
-          <img
-            src="/icon-96.webp"
-            srcSet="/icon-64.webp 64w, /icon-96.webp 96w, /icon-128.webp 128w, /icon-192.webp 192w"
-            sizes={`${size}px`}
-            alt="Aura 432Hz Official Logo"
-            width={size}
-            height={size}
-            className={`w-full h-full object-contain rounded-full select-none transition-transform duration-300 ${
-              activePlaying ? 'scale-105 drop-shadow-[0_0_10px_rgba(56,189,248,0.45)]' : 'hover:scale-105'
-            }`}
-            loading="eager"
-            decoding="async"
-            fetchPriority="high"
-          />
-        </picture>
+        <img
+          src="/assets/aistudio/IMG-20261002-WA0003_85230ce7.jpg"
+          alt="Aura 432Hz Official Logo"
+          width={size}
+          height={size}
+          className={`w-full h-full object-contain rounded-full select-none transition-transform duration-300 ${
+            activePlaying ? 'scale-105 drop-shadow-[0_0_10px_rgba(56,189,248,0.45)]' : 'hover:scale-105'
+          }`}
+          loading="eager"
+          decoding="async"
+          fetchPriority="high"
+        />
       </div>
 
       {/* Companion branding typography for visual brand presence */}
