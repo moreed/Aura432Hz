@@ -5831,6 +5831,8 @@ class AudioEngine {
       musicalMode?: boolean;
       musicalVolume?: number;
       musicalModeStyle?: MusicalModeStyle;
+      fadeInSeconds?: number;
+      fadeOutSeconds?: number;
     }
   ): Promise<{ blob: Blob; format: 'wav' | 'mp3'; mimeType: string; extension: string }> {
     const sampleRate = 44100;
@@ -5877,19 +5879,26 @@ class AudioEngine {
       0.1,
       Math.min(1.0, options?.masterVol ?? (this.masterVol > 0 ? this.masterVol : 0.6))
     );
-    if (safeDuration >= 4) {
+    if (options?.fadeInSeconds !== undefined || options?.fadeOutSeconds !== undefined) {
+      const fadeIn = Math.max(0, Math.min(safeDuration * 0.45, options?.fadeInSeconds ?? 0.5));
+      const fadeOut = Math.max(0, Math.min(safeDuration * 0.45, options?.fadeOutSeconds ?? 1.5));
+      master.gain.setValueAtTime(0, 0);
+      master.gain.linearRampToValueAtTime(exportVol, fadeIn);
+      master.gain.setValueAtTime(exportVol, Math.max(fadeIn, safeDuration - fadeOut));
+      master.gain.linearRampToValueAtTime(0, safeDuration);
+    } else if (safeDuration >= 4) {
       const fadeIn = Math.min(0.8, safeDuration * 0.1);
       const fadeOut = Math.min(1.2, safeDuration * 0.12);
-      master.gain.setValueAtTime(0.0001, 0);
+      master.gain.setValueAtTime(0, 0);
       master.gain.linearRampToValueAtTime(exportVol, fadeIn);
       master.gain.setValueAtTime(exportVol, safeDuration - fadeOut);
-      master.gain.linearRampToValueAtTime(0.0001, safeDuration);
+      master.gain.linearRampToValueAtTime(0, safeDuration);
     } else {
       const microFade = Math.min(0.015, safeDuration * 0.15);
-      master.gain.setValueAtTime(0.0001, 0);
+      master.gain.setValueAtTime(0, 0);
       master.gain.linearRampToValueAtTime(exportVol, microFade);
       master.gain.setValueAtTime(exportVol, Math.max(microFade, safeDuration - microFade));
-      master.gain.linearRampToValueAtTime(0.0001, safeDuration);
+      master.gain.linearRampToValueAtTime(0, safeDuration);
     }
 
     // Studio-Grade Dynamics Compressor & Ceiling Peak Limiter in Offline Render

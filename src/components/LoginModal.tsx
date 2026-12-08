@@ -18,17 +18,14 @@ import {
   UserProfile,
   signInWithGoogleOneClick,
   signInAsGuestOneClick,
-  signInAsRegisteredMember,
   sendEmailSignInLink,
   completeEmailLinkSignIn,
   logOut,
 } from '../services/firebase';
 import {
-  getLocalUserWavQuota,
+  getInitialUserWavQuota,
   fetchUserWavQuota,
-  LIFETIME_MAX_MINUTES,
-  LIFETIME_MAX_TRACKS,
-  GUEST_MAX_MINUTES,
+  MAX_FREE_DOWNLOADS,
   isGuestUser,
   UserWavQuota,
 } from '../services/quotaService';
@@ -105,13 +102,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
   }, [isOpen]);
 
-  // Sync quota for logged in user or guest
+  // Sync server download quota for signed-in user
   useEffect(() => {
     if (currentUser?.uid && !isGuestUser(currentUser)) {
-      setUserQuota(getLocalUserWavQuota(currentUser.uid));
-      fetchUserWavQuota(currentUser.uid).then((q) => setUserQuota(q));
+      fetchUserWavQuota()
+        .then((q) => setUserQuota(q))
+        .catch(() => setUserQuota(getInitialUserWavQuota(true, currentUser.uid)));
     } else {
-      setUserQuota(getLocalUserWavQuota('guest'));
+      setUserQuota(getInitialUserWavQuota(false));
     }
   }, [currentUser]);
 
@@ -171,39 +169,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         (err?.message && err.message.includes('auth/argument-error'))
       ) {
         setError(
-          'Authentication session parameters could not be initialized. Please refresh the page or use Instant Sanctuary Member below.'
+          'Authentication session parameters could not be initialized. Please refresh the page or try Email Account sign-in.'
         );
       } else {
-        setError(err?.message || 'Google Sign-In failed. Please try email login or guest mode.');
+        setError(err?.message || 'Google Sign-In failed. Please try email login or guest listening.');
       }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleRegisteredLogin = async (customEmail?: string, customName?: string) => {
-    const normalizedEmail = typeof customEmail === 'string' ? customEmail.trim() : undefined;
-    const normalizedName = typeof customName === 'string' ? customName.trim() : undefined;
-
-    if (customEmail !== undefined) {
-      if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
-        setError('Please enter a valid email address to continue.');
-        return;
-      }
-    }
-
-    setLoading(true);
-    setError(null);
-    try {
-      const user = await signInAsRegisteredMember(normalizedEmail, normalizedName);
-      onUserChange(user);
-      onClose();
-      if (user.totalVisits <= 1 && onOpenWelcomeLetter) {
-        onOpenWelcomeLetter();
-      }
-    } catch (err: any) {
-      console.error('Registered login error:', err);
-      setError(err?.message || 'Failed to establish registered member session.');
     } finally {
       setLoading(false);
     }
@@ -308,8 +278,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               </h3>
               <p className="text-xs text-slate-400">
                 {currentUser
-                  ? 'Active session & permissions'
-                  : 'Free listening requires no login. Create a member account to claim 50m of offline WAV exports.'}
+                  ? 'Active session & download allowance'
+                  : 'Listening requires no login. Sign in to claim 5 free 60-second tone downloads.'}
               </p>
             </div>
           </div>
@@ -351,16 +321,19 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 Fix in Firebase Console: <strong>Authentication → Settings → Authorized domains → Add domain</strong>.
               </p>
 
-              {/* Seamless Instant Alternative */}
               <div className="pt-1.5 space-y-2 border-t border-amber-500/20">
                 <button
                   type="button"
-                  onClick={() => handleRegisteredLogin()}
+                  onClick={() => {
+                    setUnauthorizedDomain(null);
+                    setError(null);
+                    setActiveTab('email');
+                  }}
                   disabled={loading}
                   className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-sky-600 hover:from-emerald-500 hover:to-sky-500 text-white font-medium text-xs flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Instant 1-Click Access (Unlock 50m WAV Quota)</span>
+                  <Mail className="w-3.5 h-3.5 text-amber-200" />
+                  <span>Sign in with Email Link instead</span>
                 </button>
               </div>
             </div>
@@ -404,26 +377,19 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 </div>
               </div>
 
-              {/* Offline WAV Quota Status */}
-              {currentUser.role === 'admin' ? (
-                <div className="p-3 bg-purple-950/40 border border-purple-500/40 rounded-2xl flex items-center gap-2.5 text-xs text-purple-200">
-                  <ShieldCheck className="w-5 h-5 text-purple-400 shrink-0" />
-                  <span>
-                    <strong>Sanctuary Admin:</strong> Unlimited studio offline WAV export quota active.
-                  </span>
-                </div>
-              ) : !isGuestUser(currentUser) && userQuota ? (
+              {/* Free Download Allowance Status */}
+              {!isGuestUser(currentUser) && userQuota ? (
                 <div className="p-3.5 bg-slate-950/70 border border-slate-800 rounded-2xl space-y-2 text-xs">
                   <div className="flex items-center justify-between text-slate-300">
                     <span className="font-semibold flex items-center gap-1.5 text-slate-200">
                       <Clock className="w-3.5 h-3.5 text-sky-400" />
-                      <span>Lifetime Offline WAV Meter:</span>
+                      <span>Free Download Allowance:</span>
                     </span>
                     <span className="font-mono font-bold">
-                      <span className={userQuota.remainingMinutes > 15 ? 'text-emerald-400' : 'text-amber-400'}>
-                        {userQuota.remainingMinutes.toFixed(1)}
+                      <span className={userQuota.remainingTracks > 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                        {userQuota.remainingTracks} of {MAX_FREE_DOWNLOADS}
                       </span>
-                      <span className="text-slate-400 font-normal"> / {LIFETIME_MAX_MINUTES} mins left</span>
+                      <span className="text-slate-400 font-normal"> free downloads left</span>
                     </span>
                   </div>
 
@@ -431,16 +397,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     <div
                       className="h-full bg-gradient-to-r from-emerald-500 to-sky-400 transition-all duration-300"
                       style={{
-                        width: `${Math.max(4, (userQuota.remainingMinutes / LIFETIME_MAX_MINUTES) * 100)}%`,
+                        width: `${Math.max(4, (userQuota.remainingTracks / MAX_FREE_DOWNLOADS) * 100)}%`,
                       }}
                     />
                   </div>
 
                   <div className="flex items-center justify-between text-[11px] text-slate-400 pt-0.5">
-                    <span>
-                      Tracks: <strong className="text-sky-300 font-mono">{userQuota.remainingTracks} of {LIFETIME_MAX_TRACKS} remaining</strong>
-                    </span>
-                    <span>Max 9.5m / track</span>
+                    <span>60.0s clip per tone (0.5s in / 1.5s out)</span>
+                    <span>Lifetime allowance</span>
                   </div>
                 </div>
               ) : isGuestUser(currentUser) ? (
@@ -448,22 +412,19 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   <div className="flex items-center justify-between">
                     <span className="font-semibold flex items-center gap-1.5 text-slate-200">
                       <Sparkles className="w-3.5 h-3.5 text-aurora-teal" />
-                      <span>Guest Session (10m Free Trial):</span>
-                    </span>
-                    <span className="font-mono font-bold text-aurora-teal">
-                      {userQuota ? `${userQuota.remainingMinutes.toFixed(1)} / ${GUEST_MAX_MINUTES}m left` : '10m Trial'}
+                      <span>Guest Session (Listen Only)</span>
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    You have <strong className="text-white">{userQuota ? userQuota.remainingTracks : 2} free offline tracks</strong> available in guest mode. Upgrade to a registered member account anytime for 50 minutes &amp; 5 tracks!
+                    Sign in with Google or an email link to unlock 5 free lifetime 60-second tone downloads.
                   </p>
                   <button
                     type="button"
-                    onClick={() => handleRegisteredLogin()}
+                    onClick={() => handleGoogleLogin()}
                     className="w-full py-2 px-3 rounded-xl bg-aurora-teal/20 hover:bg-aurora-teal/30 text-aurora-teal text-xs font-semibold border border-aurora-teal/40 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                   >
-                    <Sparkles className="w-3.5 h-3.5 text-aurora-teal" />
-                    <span>Upgrade to Free Member (Unlock 50m Pool)</span>
+                    <UserCheck className="w-3.5 h-3.5 text-aurora-teal" />
+                    <span>Sign In with Google to Unlock Downloads</span>
                   </button>
                 </div>
               ) : null}
@@ -555,31 +516,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     <span>Continue with Google (1-Click)</span>
                   </button>
 
-                  {/* 2. Instant Registered Member (Free Account with Quota Enabled) */}
-                  <div className="border border-slate-800 bg-slate-950/60 rounded-2xl p-3.5 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-                        <Sparkles className="w-3.5 h-3.5 text-sky-400" />
-                        <span>Instant Sanctuary Member</span>
-                      </div>
-                      <span className="text-[10px] text-emerald-400 font-mono font-medium">50m WAV Quota</span>
-                    </div>
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Instant 1-click member profile. Unlock 50m of offline downloads without needing a password.
-                    </p>
+                  {/* 2. Passwordless Email Account Sign-In */}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('email')}
+                    disabled={loading}
+                    className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-sky-500/20 to-indigo-500/20 hover:from-sky-500/30 hover:to-indigo-500/30 text-sky-200 border border-sky-400/40 text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Mail className="w-4 h-4 text-sky-400" />
+                    <span>Continue with Email Link</span>
+                  </button>
 
-                    <button
-                      type="button"
-                      onClick={() => handleRegisteredLogin()}
-                      disabled={loading}
-                      className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-sky-500/20 to-indigo-500/20 hover:from-sky-500/30 hover:to-indigo-500/30 text-sky-200 border border-sky-400/40 text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <UserCheck className="w-3.5 h-3.5 text-sky-400" />
-                      <span>Create / Resume 1-Click Member</span>
-                    </button>
-                  </div>
-
-                  {/* 3. Instant Fast Guest Login */}
+                  {/* 3. Guest Listening (No Downloads) */}
                   <button
                     type="button"
                     onClick={() => handleGuestLogin()}
@@ -587,7 +535,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     className="w-full py-2.5 px-4 rounded-2xl bg-slate-800/80 hover:bg-slate-750 text-slate-300 font-medium text-xs border border-slate-700/80 transition-all flex items-center justify-center gap-2 active:scale-98 cursor-pointer"
                   >
                     <Zap className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Instant Guest Listening (10m Free Offline Trial)</span>
+                    <span>Continue as Guest (Listen Only)</span>
                   </button>
                 </>
               ) : (
@@ -688,7 +636,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               )}
 
               <p className="text-[11px] text-slate-400 text-center pt-1 pb-1">
-                Data syncs with Firebase Firestore. Registered members receive 50 minutes of lifetime offline WAV exports.
+                Signed-in accounts receive 5 free lifetime 60-second tone downloads saved on the server.
               </p>
             </div>
           )}

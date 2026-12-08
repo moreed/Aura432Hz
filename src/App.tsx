@@ -122,6 +122,15 @@ import {
   type UserProfile,
 } from './services/sessionAuth';
 import {
+  UserWavQuota,
+  MAX_FREE_DOWNLOADS,
+  DOWNLOAD_DEPLETED_MESSAGE,
+  EMPTY_SIGNED_OUT_QUOTA,
+  buildCanonicalTrackId,
+  isGuestUser,
+  fetchUserWavQuota,
+} from './services/quotaService';
+import {
   hasEffectivePermission,
   canAccessTeamStudio,
   type StudioSubTab,
@@ -638,8 +647,9 @@ export default function App() {
   const [timerTotalSeconds, setTimerTotalSeconds] = useState<number | null>(null);
   const timerIntervalRef = useRef<number | null>(null);
 
-  // Offline Export Modal State
+  // Offline Export Modal & Server-Tracked Lifetime Download Quota
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
+  const [downloadQuota, setDownloadQuota] = useState<UserWavQuota>(EMPTY_SIGNED_OUT_QUOTA);
 
   // Social Share Modal State
   const [isShareModalOpen, setIsShareModalOpen] = useState<boolean>(false);
@@ -779,6 +789,42 @@ export default function App() {
       unsubscribe();
     };
   }, []);
+
+  const isSignedInForDownloads = Boolean(currentUser && !isGuestUser(currentUser));
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isSignedInForDownloads) {
+      setDownloadQuota(EMPTY_SIGNED_OUT_QUOTA);
+    } else {
+      fetchUserWavQuota()
+        .then((q) => {
+          if (!cancelled) setDownloadQuota(q);
+        })
+        .catch(() => {});
+    }
+
+    const handleQuotaEvent = (e: Event) => {
+      try {
+        const customEvent = e as CustomEvent<UserWavQuota>;
+        if (customEvent.detail && typeof customEvent.detail === 'object') {
+          setDownloadQuota(customEvent.detail);
+        }
+      } catch {}
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('aura-wav-quota-changed', handleQuotaEvent);
+      return () => {
+        cancelled = true;
+        window.removeEventListener('aura-wav-quota-changed', handleQuotaEvent);
+      };
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isSignedInForDownloads, currentUser?.uid]);
 
   // Automatically unlock Studio server session when the authorized admin Gmail is already signed in
   useEffect(() => {
@@ -1095,6 +1141,32 @@ export default function App() {
   const handleOpenLoginModal = useCallback(() => {
     setIsLoginModalOpen(true);
   }, []);
+
+  const currentTrackDownloadId = useMemo(
+    () =>
+      buildCanonicalTrackId({
+        baseFreq,
+        brainwaveMode,
+        isMusicalMode,
+        activeNatureSounds: natureSounds,
+      }),
+    [baseFreq, brainwaveMode, isMusicalMode, natureSounds]
+  );
+
+  const remainingFreeDownloads = isSignedInForDownloads
+    ? Math.max(0, Math.min(MAX_FREE_DOWNLOADS, downloadQuota.remainingTracks))
+    : MAX_FREE_DOWNLOADS;
+  const isDownloadsDepleted = isSignedInForDownloads && remainingFreeDownloads <= 0;
+  const isCurrentTrackAlreadyUnlocked =
+    isSignedInForDownloads && downloadQuota.downloadedTrackIds.includes(currentTrackDownloadId);
+
+  const handleOpenDownload = useCallback(() => {
+    if (!isSignedInForDownloads) {
+      setIsLoginModalOpen(true);
+      return;
+    }
+    setIsExportModalOpen(true);
+  }, [isSignedInForDownloads]);
 
   // Update Nature Sound
   const handleNatureSoundChange = (id: string, enabled: boolean, volume: number) => {
@@ -1423,7 +1495,7 @@ export default function App() {
                   isMusicalMode={isMusicalMode}
                   musicalVolume={musicalVolume}
                   currentUser={currentUser}
-                  isLoggedIn={Boolean(currentUser) || isAdmin}
+                  isLoggedIn={isSignedInForDownloads}
                   isAdmin={isAdmin}
                   isBuiltInPresetActive={isBuiltInPresetActive}
                   activePresetName={activePresetName}
@@ -1630,16 +1702,21 @@ export default function App() {
                   >
                     <button
                       type="button"
+                      disabled={isDownloadsDepleted}
                       onClick={() => {
-                        setIsExportModalOpen(true);
                         setIsToolsDropdownOpen(false);
+                        handleOpenDownload();
                       }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-200 hover:bg-slate-800 rounded-xl transition-colors text-left group"
+                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed rounded-xl transition-colors text-left group"
                     >
                       <Download className="w-4 h-4 text-emerald-400 shrink-0 group-hover:scale-120 transition-transform duration-200" />
                       <div>
                         <div className="font-medium">Export Offline Audio</div>
-                        <div className="text-[10px] text-slate-400">Download studio uncompressed WAV</div>
+                        <div className="text-[10px] text-slate-400">
+                          {isDownloadsDepleted
+                            ? 'All 5 free downloads used'
+                            : `${remainingFreeDownloads} of ${MAX_FREE_DOWNLOADS} free 60s clips left`}
+                        </div>
                       </div>
                     </button>
 
@@ -2185,9 +2262,16 @@ export default function App() {
                 {/* Export WAV Quick-Action Button */}
                 <button
                   type="button"
-                  onClick={() => setIsExportModalOpen(true)}
-                  className="min-h-[38px] px-3 sm:px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 hover:text-emerald-200 text-xs font-semibold transition-all shadow-sm active:scale-95 inline-flex items-center justify-center gap-1.5 cursor-pointer group whitespace-nowrap"
-                  title="Export offline 16-bit 44.1kHz studio WAV audio for active soundscape"
+                  onClick={handleOpenDownload}
+                  disabled={isDownloadsDepleted}
+                  className="min-h-[38px] px-3 sm:px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-emerald-500/15 disabled:active:scale-100 border border-emerald-500/40 text-emerald-300 hover:text-emerald-200 text-xs font-semibold transition-all shadow-sm active:scale-95 inline-flex items-center justify-center gap-1.5 cursor-pointer group whitespace-nowrap"
+                  title={
+                    isDownloadsDepleted
+                      ? DOWNLOAD_DEPLETED_MESSAGE
+                      : isSignedInForDownloads
+                      ? 'Download 60-second studio WAV clip for active soundscape'
+                      : 'Sign in to download 60-second studio WAV clip'
+                  }
                   aria-label="Export WAV audio"
                 >
                   <Download className="w-3.5 h-3.5 text-emerald-400 group-hover:scale-115 transition-transform duration-200" />
@@ -2689,6 +2773,45 @@ export default function App() {
               </div>
             </div>
 
+            {/* Download Allowance Status Under Player */}
+            <div className="flex flex-col items-center justify-center gap-1 text-center px-2" data-testid="player-download-quota-line">
+              <p className="text-xs text-slate-400">
+                {remainingFreeDownloads} of {MAX_FREE_DOWNLOADS} free downloads left
+                {!isSignedInForDownloads && (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      onClick={() => setIsLoginModalOpen(true)}
+                      className="text-sky-400 hover:text-sky-300 underline cursor-pointer font-medium"
+                    >
+                      Sign in to download
+                    </button>
+                  </>
+                )}
+                {isCurrentTrackAlreadyUnlocked && (
+                  <span className="text-emerald-400 ml-2">&bull; Unlocked (free re-download)</span>
+                )}
+              </p>
+              {isDownloadsDepleted && (
+                <p className="text-xs text-amber-300 font-medium" role="status">
+                  {DOWNLOAD_DEPLETED_MESSAGE}
+                  {isCurrentTrackAlreadyUnlocked && (
+                    <>
+                      {' '}
+                      <button
+                        type="button"
+                        onClick={() => setIsExportModalOpen(true)}
+                        className="text-emerald-300 hover:text-emerald-200 underline cursor-pointer font-semibold ml-1"
+                      >
+                        Re-download unlocked 60s clip
+                      </button>
+                    </>
+                  )}
+                </p>
+              )}
+            </div>
+
             {/* Featured Soundscapes & Nature Layers Bar */}
             <div className="bg-slate-900/60 border border-slate-800/80 rounded-3xl p-5 shadow-xl space-y-3.5 cv-auto-section">
               <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -3176,7 +3299,7 @@ export default function App() {
                 isMusicalMode={isMusicalMode}
                 musicalVolume={musicalVolume}
                 currentUser={currentUser}
-                isLoggedIn={Boolean(currentUser) || isAdmin}
+                isLoggedIn={isSignedInForDownloads}
                 isAdmin={isAdmin}
                 isBuiltInPresetActive={isBuiltInPresetActive}
                 activePresetName={activePresetName}
@@ -3353,7 +3476,7 @@ export default function App() {
           onResumeFromFade={handleResumeFromFade}
           isMusicalMode={isMusicalMode}
           onToggleMusicalMode={handleToggleMusicalMode}
-          onOpenExportAudio={() => setIsExportModalOpen(true)}
+          onOpenExportAudio={handleOpenDownload}
           brainwavePulseDuration={brainwavePulseDuration}
           animateEntrance={activeTab === 'player'}
         />

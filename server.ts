@@ -1103,6 +1103,359 @@ app.post('/api/site-content/toggle-construction', (req, res) => {
     return res.status(500).json({ error: err?.message || 'Failed to toggle mode' });
   }
 });
+// ---------------------------------------------------------------------------
+// Server-Side Audio Download Policy & Lifetime Quota (5 distinct tracks / user)
+// ---------------------------------------------------------------------------
+const DOWNLOAD_QUOTA_LIMIT = 5;
+const DOWNLOAD_CLIP_SECONDS = 60;
+const DOWNLOAD_QUOTAS_FILE = path.resolve(DATA_DIR, 'download_quotas.json');
+const VALID_TRACK_ID_RE = /^[a-zA-Z0-9._:|,-]{1,200}$/;
+
+const FIREBASE_CLIENT_CFG = (() => {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+      return {
+        projectId: typeof parsed?.projectId === 'string' ? parsed.projectId.trim() : '',
+        databaseId:
+          (typeof parsed?.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()) ||
+          'ai-studio-aura432hzhealing-85fbf363-4de8-4570-b8b7-2edc94e71319',
+      };
+    }
+  } catch {}
+  return {
+    projectId: '',
+    databaseId: 'ai-studio-aura432hzhealing-85fbf363-4de8-4570-b8b7-2edc94e71319',
+  };
+})();
+
+interface DownloadQuotaReceipt {
+  id: string;
+  trackId: string;
+  timestamp: string;
+  durationSeconds: number;
+  freqHz: number;
+  brainwaveMode: string;
+  presetName?: string;
+  fileName: string;
+  format: 'wav' | 'mp3';
+}
+
+interface PersistedUserDownloadQuota {
+  uid: string;
+  downloadedTrackIds: string[];
+  receipts: DownloadQuotaReceipt[];
+  updatedAt: string;
+}
+
+let downloadQuotaQueue: Promise<unknown> = Promise.resolve();
+function serializeDownloadQuotaOp<T>(fn: () => Promise<T>): Promise<T> {
+  const next = downloadQuotaQueue.then(fn, fn);
+  downloadQuotaQueue = next.catch(() => {});
+  return next;
+}
+
+function readAllDownloadQuotas(): Record<string, PersistedUserDownloadQuota> {
+  const store: Record<string, PersistedUserDownloadQuota> = Object.create(null);
+  try {
+    if (!fs.existsSync(DOWNLOAD_QUOTAS_FILE)) return store;
+    const raw = JSON.parse(fs.readFileSync(DOWNLOAD_QUOTAS_FILE, 'utf-8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return store;
+    for (const [k, v] of Object.entries(raw)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(k) || !v || typeof v !== 'object') continue;
+      const rec = v as Partial<PersistedUserDownloadQuota>;
+      const trackIds = Array.isArray(rec.downloadedTrackIds)
+        ? Array.from(
+            new Set(
+              rec.downloadedTrackIds.filter(
+                (t): t is string => typeof t === 'string' && VALID_TRACK_ID_RE.test(t)
+              )
+            )
+          ).slice(0, DOWNLOAD_QUOTA_LIMIT)
+        : [];
+      const receipts = Array.isArray(rec.receipts) ? rec.receipts.slice(0, 25) : [];
+      store[k] = {
+        uid: k,
+        downloadedTrackIds: trackIds,
+        receipts: receipts as DownloadQuotaReceipt[],
+        updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : '',
+      };
+    }
+  } catch (err) {
+    console.error('[Downloads] Failed reading download_quotas.json:', err);
+  }
+  return store;
+}
+
+function writeAllDownloadQuotas(store: Record<string, PersistedUserDownloadQuota>): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const plain: Record<string, PersistedUserDownloadQuota> = {};
+  for (const key of Object.keys(store)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
+    plain[key] = store[key];
+  }
+  const tmpFile = `${DOWNLOAD_QUOTAS_FILE}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(plain, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  fs.renameSync(tmpFile, DOWNLOAD_QUOTAS_FILE);
+}
+
+async function readFirestoreUserDownloadState(
+  uid: string,
+  idToken: string
+): Promise<{ exists: boolean; tracksDownloaded: number; lastWavDownloadAt?: string }> {
+  if (!FIREBASE_CLIENT_CFG.projectId || !uid || !idToken) {
+    return { exists: false, tracksDownloaded: 0 };
+  }
+  try {
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_CLIENT_CFG.projectId
+    )}/databases/${encodeURIComponent(
+      FIREBASE_CLIENT_CFG.databaseId
+    )}/documents/users/${encodeURIComponent(uid)}`;
+    const res = await fetch(docUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${idToken}`, Accept: 'application/json' },
+    });
+    if (!res.ok) return { exists: false, tracksDownloaded: 0 };
+    const json = (await res.json()) as { fields?: Record<string, any> } | null;
+    const fields = json?.fields;
+    if (!fields || typeof fields !== 'object') return { exists: true, tracksDownloaded: 0 };
+    const rawCount =
+      fields.lifetimeWavTracksDownloaded?.integerValue ??
+      fields.lifetimeWavTracksDownloaded?.doubleValue ??
+      0;
+    const count = Math.max(0, Math.min(DOWNLOAD_QUOTA_LIMIT, Number(rawCount) || 0));
+    const lastAt =
+      typeof fields.lastWavDownloadAt?.stringValue === 'string'
+        ? fields.lastWavDownloadAt.stringValue
+        : undefined;
+    return { exists: true, tracksDownloaded: count, lastWavDownloadAt: lastAt };
+  } catch {
+    return { exists: false, tracksDownloaded: 0 };
+  }
+}
+
+async function writeFirestoreUserDownloadState(
+  uid: string,
+  idToken: string,
+  tracksDownloaded: number,
+  lastWavDownloadAt: string
+): Promise<void> {
+  if (!FIREBASE_CLIENT_CFG.projectId || !uid || !idToken) return;
+  try {
+    const mask = ['lifetimeWavTracksDownloaded', 'lastWavDownloadAt']
+      .map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`)
+      .join('&');
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_CLIENT_CFG.projectId
+    )}/databases/${encodeURIComponent(
+      FIREBASE_CLIENT_CFG.databaseId
+    )}/documents/users/${encodeURIComponent(uid)}?${mask}`;
+    await fetch(docUrl, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        fields: {
+          lifetimeWavTracksDownloaded: {
+            integerValue: String(Math.max(0, Math.min(DOWNLOAD_QUOTA_LIMIT, tracksDownloaded))),
+          },
+          lastWavDownloadAt: { stringValue: lastWavDownloadAt },
+        },
+      }),
+    });
+  } catch {}
+}
+
+function formatDownloadQuotaResponse(
+  uid: string,
+  record: PersistedUserDownloadQuota,
+  firestoreTracksDownloaded = 0,
+  firestoreLastAt?: string
+) {
+  const usedCount = Math.min(
+    DOWNLOAD_QUOTA_LIMIT,
+    Math.max(record.downloadedTrackIds.length, firestoreTracksDownloaded)
+  );
+  return {
+    userId: uid,
+    usedCount,
+    remainingTracks: Math.max(0, DOWNLOAD_QUOTA_LIMIT - usedCount),
+    maxTracks: DOWNLOAD_QUOTA_LIMIT,
+    downloadedTrackIds: record.downloadedTrackIds,
+    receipts: record.receipts,
+    lastDownloadedAt: record.updatedAt || firestoreLastAt || undefined,
+    isSignedIn: true,
+  };
+}
+
+async function authenticateDownloadRequest(
+  req: express.Request
+): Promise<{ ok: true; uid: string; idToken: string } | { ok: false; status: number; error: string }> {
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!idToken) {
+    return { ok: false, status: 401, error: 'Sign in required to download tracks.' };
+  }
+  const verified = await verifyFirebaseUserIdToken(idToken);
+  if (verified.valid === false) {
+    return { ok: false, status: 401, error: verified.error || 'Authentication failed.' };
+  }
+  const uid = verified.claims.uid;
+  if (!uid || FORBIDDEN_OBJECT_KEYS.has(uid)) {
+    return { ok: false, status: 401, error: 'Invalid user identity.' };
+  }
+  return { ok: true, uid, idToken };
+}
+
+// GET /api/downloads/quota: Returns server-authoritative lifetime download quota for the signed-in user
+app.get('/api/downloads/quota', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await authenticateDownloadRequest(req);
+  if (auth.ok === false) {
+    return res.status(auth.status).json({ success: false, error: auth.error });
+  }
+  const { uid, idToken } = auth;
+  try {
+    const [store, fbState] = await Promise.all([
+      Promise.resolve(readAllDownloadQuotas()),
+      readFirestoreUserDownloadState(uid, idToken),
+    ]);
+    const record: PersistedUserDownloadQuota = store[uid] || {
+      uid,
+      downloadedTrackIds: [],
+      receipts: [],
+      updatedAt: '',
+    };
+    return res.json({
+      success: true,
+      quota: formatDownloadQuotaResponse(uid, record, fbState.tracksDownloaded, fbState.lastWavDownloadAt),
+    });
+  } catch (err: any) {
+    console.error('[Downloads] Error reading quota:', err);
+    return res.status(500).json({ success: false, error: 'Unable to load download quota.' });
+  }
+});
+
+// POST /api/downloads/record: Atomically checks & records a distinct downloaded track (max 5 lifetime)
+app.post('/api/downloads/record', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await authenticateDownloadRequest(req);
+  if (auth.ok === false) {
+    return res.status(auth.status).json({ success: false, error: auth.error });
+  }
+  const { uid, idToken } = auth;
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+  const trackId = typeof body?.trackId === 'string' ? body.trackId.trim() : '';
+  if (!trackId || !VALID_TRACK_ID_RE.test(trackId)) {
+    return res.status(400).json({ success: false, error: 'Valid trackId is required.' });
+  }
+
+  try {
+    const result = await serializeDownloadQuotaOp(async () => {
+      const store = readAllDownloadQuotas();
+      const fbState = await readFirestoreUserDownloadState(uid, idToken);
+      const record: PersistedUserDownloadQuota = store[uid] || {
+        uid,
+        downloadedTrackIds: [],
+        receipts: [],
+        updatedAt: '',
+      };
+
+      // Distinct track deduplication: re-downloading an already unlocked track never consumes a slot
+      if (record.downloadedTrackIds.includes(trackId)) {
+        return {
+          status: 200,
+          payload: {
+            success: true,
+            alreadyUnlocked: true,
+            quota: formatDownloadQuotaResponse(uid, record, fbState.tracksDownloaded, fbState.lastWavDownloadAt),
+          },
+        };
+      }
+
+      const effectiveUsedCount = Math.max(record.downloadedTrackIds.length, fbState.tracksDownloaded);
+      if (effectiveUsedCount >= DOWNLOAD_QUOTA_LIMIT) {
+        return {
+          status: 403,
+          payload: {
+            success: false,
+            limitReached: true,
+            error: 'You have used your 5 free downloads. You can still listen to every tone here on the site.',
+            quota: formatDownloadQuotaResponse(uid, record, fbState.tracksDownloaded, fbState.lastWavDownloadAt),
+          },
+        };
+      }
+
+      const now = new Date().toISOString();
+      const format = body?.format === 'mp3' ? 'mp3' : 'wav';
+      const freqHz = typeof body?.freqHz === 'number' && Number.isFinite(body.freqHz) ? body.freqHz : 432;
+      const brainwaveMode =
+        typeof body?.brainwaveMode === 'string' && body.brainwaveMode.trim()
+          ? body.brainwaveMode.trim().slice(0, 64)
+          : 'Alpha Healing';
+      const presetName =
+        typeof body?.presetName === 'string' && body.presetName.trim()
+          ? body.presetName.trim().slice(0, 80)
+          : 'Sanctuary Mix';
+      const fileName =
+        typeof body?.fileName === 'string' && body.fileName.trim()
+          ? body.fileName.trim().slice(0, 120)
+          : `Aura432Hz-Session-60s.${format}`;
+
+      const receipt: DownloadQuotaReceipt = {
+        id: `rcpt_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+        trackId,
+        timestamp: now,
+        durationSeconds: DOWNLOAD_CLIP_SECONDS,
+        freqHz,
+        brainwaveMode,
+        presetName,
+        fileName,
+        format,
+      };
+
+      const updatedRecord: PersistedUserDownloadQuota = {
+        uid,
+        downloadedTrackIds: [...record.downloadedTrackIds, trackId],
+        receipts: [receipt, ...record.receipts].slice(0, 25),
+        updatedAt: now,
+      };
+
+      store[uid] = updatedRecord;
+      writeAllDownloadQuotas(store);
+
+      const nextUsedCount = Math.min(
+        DOWNLOAD_QUOTA_LIMIT,
+        Math.max(updatedRecord.downloadedTrackIds.length, fbState.tracksDownloaded + 1)
+      );
+      if (fbState.exists) {
+        await writeFirestoreUserDownloadState(uid, idToken, nextUsedCount, now);
+      }
+
+      return {
+        status: 200,
+        payload: {
+          success: true,
+          alreadyUnlocked: false,
+          quota: formatDownloadQuotaResponse(uid, updatedRecord, nextUsedCount, now),
+        },
+      };
+    });
+
+    return res.status(result.status).json(result.payload);
+  } catch (err: any) {
+    console.error('[Downloads] Error recording download:', err);
+    return res.status(500).json({ success: false, error: 'Unable to record track download.' });
+  }
+});
+
 async function startServer() {
   const distPath = path.resolve(__dirname, 'dist');
   const distIndexHtml = path.resolve(distPath, 'index.html');

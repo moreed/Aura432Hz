@@ -876,6 +876,292 @@ async function handleShopLive(request, env, url, corsHeaders) {
   );
 }
 
+const DOWNLOAD_QUOTA_LIMIT = 5;
+const DOWNLOAD_CLIP_SECONDS = 60;
+const DOWNLOAD_QUOTA_KV_PREFIX = 'download_quota:';
+const VALID_TRACK_ID_RE = /^[a-zA-Z0-9._:|,-]{1,200}$/;
+const edgeDownloadQuotaMemory = new Map();
+
+async function readFirestoreUserDownloadStateEdge(uid, idToken) {
+  if (!FIRESTORE_PROJECT_ID || !uid || !idToken) {
+    return { exists: false, tracksDownloaded: 0 };
+  }
+  try {
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIRESTORE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/users/${encodeURIComponent(uid)}`;
+    const res = await fetch(docUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${idToken}`, Accept: 'application/json' },
+    });
+    if (!res.ok) return { exists: false, tracksDownloaded: 0 };
+    const doc = await res.json();
+    const fields = doc?.fields;
+    if (!fields || typeof fields !== 'object') return { exists: true, tracksDownloaded: 0 };
+    const rawCount =
+      fields.lifetimeWavTracksDownloaded?.integerValue ??
+      fields.lifetimeWavTracksDownloaded?.doubleValue ??
+      0;
+    const tracksDownloaded = Math.max(0, Math.min(DOWNLOAD_QUOTA_LIMIT, Number(rawCount) || 0));
+    const lastWavDownloadAt =
+      typeof fields.lastWavDownloadAt?.stringValue === 'string'
+        ? fields.lastWavDownloadAt.stringValue
+        : undefined;
+    return { exists: true, tracksDownloaded, lastWavDownloadAt };
+  } catch {
+    return { exists: false, tracksDownloaded: 0 };
+  }
+}
+
+async function writeFirestoreUserDownloadStateEdge(uid, idToken, tracksDownloaded, lastWavDownloadAt) {
+  if (!FIRESTORE_PROJECT_ID || !uid || !idToken) return;
+  try {
+    const mask = ['lifetimeWavTracksDownloaded', 'lastWavDownloadAt']
+      .map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`)
+      .join('&');
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIRESTORE_PROJECT_ID
+    )}/databases/${encodeURIComponent(
+      FIRESTORE_DATABASE_ID
+    )}/documents/users/${encodeURIComponent(uid)}?${mask}`;
+    await fetch(docUrl, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        fields: {
+          lifetimeWavTracksDownloaded: {
+            integerValue: String(Math.max(0, Math.min(DOWNLOAD_QUOTA_LIMIT, tracksDownloaded))),
+          },
+          lastWavDownloadAt: { stringValue: String(lastWavDownloadAt || '') },
+        },
+      }),
+    });
+  } catch {}
+}
+
+async function readEdgeUserDownloadRecord(env, uid) {
+  const kv = env?.SITE_CONTENT_KV;
+  if (kv && typeof kv.get === 'function') {
+    try {
+      const stored = await kv.get(`${DOWNLOAD_QUOTA_KV_PREFIX}${uid}`, 'json');
+      if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+        const trackIds = Array.isArray(stored.downloadedTrackIds)
+          ? Array.from(
+              new Set(
+                stored.downloadedTrackIds.filter(
+                  (t) => typeof t === 'string' && VALID_TRACK_ID_RE.test(t)
+                )
+              )
+            ).slice(0, DOWNLOAD_QUOTA_LIMIT)
+          : [];
+        return {
+          uid,
+          downloadedTrackIds: trackIds,
+          receipts: Array.isArray(stored.receipts) ? stored.receipts.slice(0, 25) : [],
+          updatedAt: typeof stored.updatedAt === 'string' ? stored.updatedAt : '',
+        };
+      }
+    } catch {}
+  }
+  const cached = edgeDownloadQuotaMemory.get(uid);
+  if (cached) return cached;
+  return { uid, downloadedTrackIds: [], receipts: [], updatedAt: '' };
+}
+
+async function writeEdgeUserDownloadRecord(env, uid, record) {
+  edgeDownloadQuotaMemory.set(uid, record);
+  const kv = env?.SITE_CONTENT_KV;
+  if (kv && typeof kv.put === 'function') {
+    try {
+      await kv.put(`${DOWNLOAD_QUOTA_KV_PREFIX}${uid}`, JSON.stringify(record));
+    } catch {}
+  }
+}
+
+function formatEdgeDownloadQuota(uid, record, fbCount = 0, fbLastAt) {
+  const usedCount = Math.min(
+    DOWNLOAD_QUOTA_LIMIT,
+    Math.max(record.downloadedTrackIds.length, fbCount)
+  );
+  return {
+    userId: uid,
+    usedCount,
+    remainingTracks: Math.max(0, DOWNLOAD_QUOTA_LIMIT - usedCount),
+    maxTracks: DOWNLOAD_QUOTA_LIMIT,
+    downloadedTrackIds: record.downloadedTrackIds,
+    receipts: record.receipts,
+    lastDownloadedAt: record.updatedAt || fbLastAt || undefined,
+    isSignedIn: true,
+  };
+}
+
+async function authenticateEdgeDownloadRequest(request) {
+  const authHeader = request.headers.get('Authorization') || '';
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!idToken) {
+    return { ok: false, status: 401, error: 'Sign in required to download tracks.' };
+  }
+  const verified = await verifyFirebaseUserIdTokenEdge(idToken);
+  if (!verified.valid) {
+    return { ok: false, status: 401, error: verified.error || 'Authentication failed.' };
+  }
+  const uid = verified.claims.uid;
+  if (!uid || FORBIDDEN_OBJECT_KEYS.has(uid)) {
+    return { ok: false, status: 401, error: 'Invalid user identity.' };
+  }
+  return { ok: true, uid, idToken };
+}
+
+async function handleDownloadQuotaApi(request, pathname, env, corsHeaders) {
+  const method = request.method.toUpperCase();
+  if (method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: { ...corsHeaders, 'Cache-Control': 'no-store' },
+    });
+  }
+
+  if (pathname === '/api/downloads/quota') {
+    if (method !== 'GET') {
+      return jsonResponse({ success: false, error: 'Method Not Allowed. Use GET.' }, 405, {
+        ...corsHeaders,
+        Allow: 'GET, OPTIONS',
+      });
+    }
+    const auth = await authenticateEdgeDownloadRequest(request);
+    if (!auth.ok) {
+      return jsonResponse({ success: false, error: auth.error }, auth.status, corsHeaders);
+    }
+    const [record, fbState] = await Promise.all([
+      readEdgeUserDownloadRecord(env, auth.uid),
+      readFirestoreUserDownloadStateEdge(auth.uid, auth.idToken),
+    ]);
+    return jsonResponse(
+      {
+        success: true,
+        quota: formatEdgeDownloadQuota(auth.uid, record, fbState.tracksDownloaded, fbState.lastWavDownloadAt),
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  if (pathname === '/api/downloads/record') {
+    if (method !== 'POST') {
+      return jsonResponse({ success: false, error: 'Method Not Allowed. Use POST.' }, 405, {
+        ...corsHeaders,
+        Allow: 'POST, OPTIONS',
+      });
+    }
+    const auth = await authenticateEdgeDownloadRequest(request);
+    if (!auth.ok) {
+      return jsonResponse({ success: false, error: auth.error }, auth.status, corsHeaders);
+    }
+
+    let body = null;
+    try {
+      const raw = await request.text();
+      if (raw && raw.length <= 32 * 1024) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed;
+      }
+    } catch {
+      return jsonResponse({ success: false, error: 'Malformed JSON payload.' }, 400, corsHeaders);
+    }
+
+    const trackId = typeof body?.trackId === 'string' ? body.trackId.trim() : '';
+    if (!trackId || !VALID_TRACK_ID_RE.test(trackId)) {
+      return jsonResponse({ success: false, error: 'Valid trackId is required.' }, 400, corsHeaders);
+    }
+
+    const [record, fbState] = await Promise.all([
+      readEdgeUserDownloadRecord(env, auth.uid),
+      readFirestoreUserDownloadStateEdge(auth.uid, auth.idToken),
+    ]);
+
+    if (record.downloadedTrackIds.includes(trackId)) {
+      return jsonResponse(
+        {
+          success: true,
+          alreadyUnlocked: true,
+          quota: formatEdgeDownloadQuota(auth.uid, record, fbState.tracksDownloaded, fbState.lastWavDownloadAt),
+        },
+        200,
+        corsHeaders
+      );
+    }
+
+    const effectiveUsedCount = Math.max(record.downloadedTrackIds.length, fbState.tracksDownloaded);
+    if (effectiveUsedCount >= DOWNLOAD_QUOTA_LIMIT) {
+      return jsonResponse(
+        {
+          success: false,
+          limitReached: true,
+          error: 'You have used your 5 free downloads. You can still listen to every tone here on the site.',
+          quota: formatEdgeDownloadQuota(auth.uid, record, fbState.tracksDownloaded, fbState.lastWavDownloadAt),
+        },
+        403,
+        corsHeaders
+      );
+    }
+
+    const now = new Date().toISOString();
+    const format = body?.format === 'mp3' ? 'mp3' : 'wav';
+    const receipt = {
+      id: `rcpt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      trackId,
+      timestamp: now,
+      durationSeconds: DOWNLOAD_CLIP_SECONDS,
+      freqHz: typeof body?.freqHz === 'number' && Number.isFinite(body.freqHz) ? body.freqHz : 432,
+      brainwaveMode:
+        typeof body?.brainwaveMode === 'string' && body.brainwaveMode.trim()
+          ? body.brainwaveMode.trim().slice(0, 64)
+          : 'Alpha Healing',
+      presetName:
+        typeof body?.presetName === 'string' && body.presetName.trim()
+          ? body.presetName.trim().slice(0, 80)
+          : 'Sanctuary Mix',
+      fileName:
+        typeof body?.fileName === 'string' && body.fileName.trim()
+          ? body.fileName.trim().slice(0, 120)
+          : `Aura432Hz-Session-60s.${format}`,
+      format,
+    };
+
+    const updatedRecord = {
+      uid: auth.uid,
+      downloadedTrackIds: [...record.downloadedTrackIds, trackId],
+      receipts: [receipt, ...record.receipts].slice(0, 25),
+      updatedAt: now,
+    };
+    await writeEdgeUserDownloadRecord(env, auth.uid, updatedRecord);
+
+    const nextUsedCount = Math.min(
+      DOWNLOAD_QUOTA_LIMIT,
+      Math.max(updatedRecord.downloadedTrackIds.length, fbState.tracksDownloaded + 1)
+    );
+    if (fbState.exists) {
+      await writeFirestoreUserDownloadStateEdge(auth.uid, auth.idToken, nextUsedCount, now);
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        alreadyUnlocked: false,
+        quota: formatEdgeDownloadQuota(auth.uid, updatedRecord, nextUsedCount, now),
+      },
+      200,
+      corsHeaders
+    );
+  }
+
+  return null;
+}
+
 async function handleApiRequest(request, url, env) {
   const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/, '') : url.pathname;
   const method = request.method.toUpperCase();
@@ -956,6 +1242,11 @@ async function handleApiRequest(request, url, env) {
 
   if (pathname === '/api/shop/live') {
     return handleShopLive(request, env, url, corsHeaders);
+  }
+
+  if (pathname === '/api/downloads/quota' || pathname === '/api/downloads/record') {
+    const dlRes = await handleDownloadQuotaApi(request, pathname, env, corsHeaders);
+    if (dlRes) return dlRes;
   }
 
   if (pathname === '/api/usage-event') {
