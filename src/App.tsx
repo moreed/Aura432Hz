@@ -125,8 +125,11 @@ import {
   UserWavQuota,
   MAX_FREE_DOWNLOADS,
   DOWNLOAD_DEPLETED_MESSAGE,
+  DOWNLOAD_UNAVAILABLE_MESSAGE,
   EMPTY_SIGNED_OUT_QUOTA,
+  UNAVAILABLE_QUOTA,
   buildCanonicalTrackId,
+  getInitialUserWavQuota,
   isGuestUser,
   fetchUserWavQuota,
 } from './services/quotaService';
@@ -790,18 +793,42 @@ export default function App() {
     };
   }, []);
 
-  const isSignedInForDownloads = Boolean(currentUser && !isGuestUser(currentUser));
+  const isAdminSessionActive = Boolean(adminSession || currentUser?.role === 'admin');
+  const isSignedInForDownloads = Boolean(
+    isAdminSessionActive || (currentUser && !isGuestUser(currentUser))
+  );
 
   useEffect(() => {
     let cancelled = false;
     if (!isSignedInForDownloads) {
       setDownloadQuota(EMPTY_SIGNED_OUT_QUOTA);
     } else {
+      setDownloadQuota(
+        getInitialUserWavQuota(
+          true,
+          currentUser?.uid || (adminSession?.email ? `admin:${adminSession.email}` : ''),
+          isAdminSessionActive
+        )
+      );
       fetchUserWavQuota()
         .then((q) => {
           if (!cancelled) setDownloadQuota(q);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!cancelled) {
+            if (isAdminSessionActive) {
+              setDownloadQuota(
+                getInitialUserWavQuota(
+                  true,
+                  currentUser?.uid || (adminSession?.email ? `admin:${adminSession.email}` : ''),
+                  true
+                )
+              );
+            } else {
+              setDownloadQuota({ ...UNAVAILABLE_QUOTA, userId: currentUser?.uid || '' });
+            }
+          }
+        });
     }
 
     const handleQuotaEvent = (e: Event) => {
@@ -824,7 +851,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isSignedInForDownloads, currentUser?.uid]);
+  }, [isSignedInForDownloads, currentUser?.uid, adminSession?.email]);
 
   // Automatically unlock Studio server session when the authorized admin Gmail is already signed in
   useEffect(() => {
@@ -1153,20 +1180,58 @@ export default function App() {
     [baseFreq, brainwaveMode, isMusicalMode, natureSounds]
   );
 
+  const isAdminAccountForDownloads = Boolean(
+    currentUser?.role === 'admin' || adminSession || downloadQuota.isAdmin
+  );
+  const isQuotaLoading =
+    !isAdminAccountForDownloads && isSignedInForDownloads && downloadQuota.status === 'loading';
+  const isQuotaUnavailable =
+    !isAdminAccountForDownloads && isSignedInForDownloads && downloadQuota.status === 'unavailable';
   const remainingFreeDownloads = isSignedInForDownloads
-    ? Math.max(0, Math.min(MAX_FREE_DOWNLOADS, downloadQuota.remainingTracks))
+    ? downloadQuota.status === 'ready'
+      ? Math.max(0, Math.min(MAX_FREE_DOWNLOADS, downloadQuota.remainingTracks))
+      : 0
     : MAX_FREE_DOWNLOADS;
-  const isDownloadsDepleted = isSignedInForDownloads && remainingFreeDownloads <= 0;
+  const isDownloadsDepleted =
+    !isAdminAccountForDownloads &&
+    isSignedInForDownloads &&
+    downloadQuota.status === 'ready' &&
+    remainingFreeDownloads <= 0;
+  const isDownloadActionBlocked = isDownloadsDepleted || isQuotaUnavailable || isQuotaLoading;
   const isCurrentTrackAlreadyUnlocked =
-    isSignedInForDownloads && downloadQuota.downloadedTrackIds.includes(currentTrackDownloadId);
+    !isAdminAccountForDownloads &&
+    isSignedInForDownloads &&
+    downloadQuota.status === 'ready' &&
+    downloadQuota.downloadedTrackIds.includes(currentTrackDownloadId);
+
+  const handleRetryQuotaFetch = useCallback(() => {
+    if (!isSignedInForDownloads) return;
+    setDownloadQuota(
+      getInitialUserWavQuota(
+        true,
+        currentUser?.uid || (adminSession?.email ? `admin:${adminSession.email}` : ''),
+        isAdminAccountForDownloads
+      )
+    );
+    fetchUserWavQuota()
+      .then((q) => setDownloadQuota(q))
+      .catch(() => {
+        if (!isAdminAccountForDownloads) {
+          setDownloadQuota({ ...UNAVAILABLE_QUOTA, userId: currentUser?.uid || '' });
+        }
+      });
+  }, [isSignedInForDownloads, currentUser?.uid, adminSession?.email, isAdminAccountForDownloads]);
 
   const handleOpenDownload = useCallback(() => {
     if (!isSignedInForDownloads) {
       setIsLoginModalOpen(true);
       return;
     }
+    if (isQuotaUnavailable || isQuotaLoading) {
+      return;
+    }
     setIsExportModalOpen(true);
-  }, [isSignedInForDownloads]);
+  }, [isSignedInForDownloads, isQuotaUnavailable, isQuotaLoading]);
 
   // Update Nature Sound
   const handleNatureSoundChange = (id: string, enabled: boolean, volume: number) => {
@@ -1702,7 +1767,7 @@ export default function App() {
                   >
                     <button
                       type="button"
-                      disabled={isDownloadsDepleted}
+                      disabled={isDownloadActionBlocked}
                       onClick={() => {
                         setIsToolsDropdownOpen(false);
                         handleOpenDownload();
@@ -1712,11 +1777,17 @@ export default function App() {
                       <Download className="w-4 h-4 text-emerald-400 shrink-0 group-hover:scale-120 transition-transform duration-200" />
                       <div>
                         <div className="font-medium">Export Offline Audio</div>
-                        <div className="text-[10px] text-slate-400">
-                          {isDownloadsDepleted
-                            ? 'All 5 free downloads used'
-                            : `${remainingFreeDownloads} of ${MAX_FREE_DOWNLOADS} free 60s clips left`}
-                        </div>
+                        {!isAdminAccountForDownloads && (
+                          <div className="text-[10px] text-slate-400">
+                            {isQuotaUnavailable
+                              ? 'Download count unavailable'
+                              : isQuotaLoading
+                              ? 'Checking free downloads...'
+                              : isDownloadsDepleted
+                              ? 'All 5 free downloads used'
+                              : `${remainingFreeDownloads} of ${MAX_FREE_DOWNLOADS} free 60s clips left`}
+                          </div>
+                        )}
                       </div>
                     </button>
 
@@ -2263,10 +2334,14 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleOpenDownload}
-                  disabled={isDownloadsDepleted}
+                  disabled={isDownloadActionBlocked}
                   className="min-h-[38px] px-3 sm:px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-emerald-500/15 disabled:active:scale-100 border border-emerald-500/40 text-emerald-300 hover:text-emerald-200 text-xs font-semibold transition-all shadow-sm active:scale-95 inline-flex items-center justify-center gap-1.5 cursor-pointer group whitespace-nowrap"
                   title={
-                    isDownloadsDepleted
+                    isQuotaUnavailable
+                      ? DOWNLOAD_UNAVAILABLE_MESSAGE
+                      : isQuotaLoading
+                      ? 'Checking download allowance from server...'
+                      : isDownloadsDepleted
                       ? DOWNLOAD_DEPLETED_MESSAGE
                       : isSignedInForDownloads
                       ? 'Download 60-second studio WAV clip for active soundscape'
@@ -2773,44 +2848,65 @@ export default function App() {
               </div>
             </div>
 
-            {/* Download Allowance Status Under Player */}
-            <div className="flex flex-col items-center justify-center gap-1 text-center px-2" data-testid="player-download-quota-line">
-              <p className="text-xs text-slate-400">
-                {remainingFreeDownloads} of {MAX_FREE_DOWNLOADS} free downloads left
-                {!isSignedInForDownloads && (
-                  <>
-                    {' '}
+            {/* Download Allowance Status Under Player (hidden for admin accounts) */}
+            {!isAdminAccountForDownloads && (
+              <div className="flex flex-col items-center justify-center gap-1 text-center px-2" data-testid="player-download-quota-line">
+                {isQuotaLoading ? (
+                  <p className="text-xs text-slate-400">
+                    Checking free downloads left...
+                  </p>
+                ) : isQuotaUnavailable ? (
+                  <p className="text-xs text-rose-300 font-medium" role="status">
+                    {DOWNLOAD_UNAVAILABLE_MESSAGE}{' '}
                     <button
                       type="button"
-                      onClick={() => setIsLoginModalOpen(true)}
-                      className="text-sky-400 hover:text-sky-300 underline cursor-pointer font-medium"
+                      onClick={handleRetryQuotaFetch}
+                      className="text-sky-400 hover:text-sky-300 underline cursor-pointer font-semibold ml-1"
                     >
-                      Sign in to download
+                      Retry
                     </button>
+                  </p>
+                ) : (
+                  <>
+                    <p className="text-xs text-slate-400">
+                      {remainingFreeDownloads} of {MAX_FREE_DOWNLOADS} free downloads left
+                      {!isSignedInForDownloads && (
+                        <>
+                          {' '}
+                          <button
+                            type="button"
+                            onClick={() => setIsLoginModalOpen(true)}
+                            className="text-sky-400 hover:text-sky-300 underline cursor-pointer font-medium"
+                          >
+                            Sign in to download
+                          </button>
+                        </>
+                      )}
+                      {isCurrentTrackAlreadyUnlocked && (
+                        <span className="text-emerald-400 ml-2">&bull; Unlocked (free re-download)</span>
+                      )}
+                    </p>
+                    {isDownloadsDepleted && (
+                      <p className="text-xs text-amber-300 font-medium" role="status">
+                        {DOWNLOAD_DEPLETED_MESSAGE}
+                        {isCurrentTrackAlreadyUnlocked && (
+                          <>
+                            {' '}
+                            <button
+                              type="button"
+                              onClick={() => setIsExportModalOpen(true)}
+                              className="text-emerald-300 hover:text-emerald-200 underline cursor-pointer font-semibold ml-1"
+                            >
+                              Re-download unlocked 60s clip
+                            </button>
+                          </>
+                        )}
+                      </p>
+                    )}
                   </>
                 )}
-                {isCurrentTrackAlreadyUnlocked && (
-                  <span className="text-emerald-400 ml-2">&bull; Unlocked (free re-download)</span>
-                )}
-              </p>
-              {isDownloadsDepleted && (
-                <p className="text-xs text-amber-300 font-medium" role="status">
-                  {DOWNLOAD_DEPLETED_MESSAGE}
-                  {isCurrentTrackAlreadyUnlocked && (
-                    <>
-                      {' '}
-                      <button
-                        type="button"
-                        onClick={() => setIsExportModalOpen(true)}
-                        className="text-emerald-300 hover:text-emerald-200 underline cursor-pointer font-semibold ml-1"
-                      >
-                        Re-download unlocked 60s clip
-                      </button>
-                    </>
-                  )}
-                </p>
-              )}
-            </div>
+              </div>
+            )}
 
             {/* Featured Soundscapes & Nature Layers Bar */}
             <div className="bg-slate-900/60 border border-slate-800/80 rounded-3xl p-5 shadow-xl space-y-3.5 cv-auto-section">

@@ -101,11 +101,33 @@ service cloud.firestore {
         );
     }
 
+    function isValidTrackIdEntry(listVal, idx) {
+      return listVal.size() <= idx
+        || (
+             listVal[idx] is string
+             && listVal[idx].size() > 0
+             && listVal[idx].size() <= 200
+           );
+    }
+
+    function isValidDownloadedTrackIds(data) {
+      return !('downloadedTrackIds' in data)
+        || (
+             data.downloadedTrackIds is list
+             && data.downloadedTrackIds.size() <= 5
+             && isValidTrackIdEntry(data.downloadedTrackIds, 0)
+             && isValidTrackIdEntry(data.downloadedTrackIds, 1)
+             && isValidTrackIdEntry(data.downloadedTrackIds, 2)
+             && isValidTrackIdEntry(data.downloadedTrackIds, 3)
+             && isValidTrackIdEntry(data.downloadedTrackIds, 4)
+           );
+    }
+
     function isValidUserSelfCreate(userId) {
       return incoming().keys().hasOnly([
                'uid', 'email', 'displayName', 'photoURL', 'role', 'permissions', 'status',
                'totalVisits', 'totalDurationSeconds', 'createdAt', 'lastLoginAt',
-               'lifetimeWavTracksDownloaded', 'lifetimeWavMinutesDownloaded', 'lastWavDownloadAt'
+               'lifetimeWavTracksDownloaded', 'downloadedTrackIds', 'lifetimeWavMinutesDownloaded', 'lastWavDownloadAt'
              ])
           && incoming().uid == userId
           && (
@@ -125,7 +147,8 @@ service cloud.firestore {
           && isBoundedString(incoming().lastLoginAt, 10, 64)
           && isOptionalBoundedNumber(incoming(), 'totalVisits', 0, 1000000)
           && isOptionalBoundedNumber(incoming(), 'totalDurationSeconds', 0, 100000000)
-          && isOptionalBoundedNumber(incoming(), 'lifetimeWavTracksDownloaded', 0, 5)
+          && (!('lifetimeWavTracksDownloaded' in incoming()) || incoming().lifetimeWavTracksDownloaded == 0)
+          && (!('downloadedTrackIds' in incoming()) || (incoming().downloadedTrackIds is list && incoming().downloadedTrackIds.size() == 0))
           && isOptionalBoundedNumber(incoming(), 'lifetimeWavMinutesDownloaded', 0, 50)
           && isOptionalBoundedString(incoming(), 'lastWavDownloadAt', 64);
     }
@@ -134,7 +157,7 @@ service cloud.firestore {
       return incoming().keys().hasOnly([
                'uid', 'email', 'displayName', 'photoURL', 'role', 'permissions', 'status',
                'totalVisits', 'totalDurationSeconds', 'createdAt', 'lastLoginAt', 'updatedAt', 'isGuest',
-               'lifetimeWavTracksDownloaded', 'lifetimeWavMinutesDownloaded', 'lastWavDownloadAt'
+               'lifetimeWavTracksDownloaded', 'downloadedTrackIds', 'lifetimeWavMinutesDownloaded', 'lastWavDownloadAt'
              ])
           && incoming().uid == existing().uid
           && incoming().uid == userId
@@ -162,6 +185,26 @@ service cloud.firestore {
           && isOptionalBoundedNumber(incoming(), 'totalVisits', 0, 1000000)
           && isOptionalBoundedNumber(incoming(), 'totalDurationSeconds', 0, 100000000)
           && isOptionalBoundedNumber(incoming(), 'lifetimeWavTracksDownloaded', 0, 5)
+          && isValidDownloadedTrackIds(incoming())
+          && (
+               !('lifetimeWavTracksDownloaded' in existing())
+               || !(existing().lifetimeWavTracksDownloaded is number)
+               || (('lifetimeWavTracksDownloaded' in incoming()) && incoming().lifetimeWavTracksDownloaded >= existing().lifetimeWavTracksDownloaded)
+             )
+          && (
+               !('downloadedTrackIds' in existing())
+               || !(existing().downloadedTrackIds is list)
+               || (
+                    ('downloadedTrackIds' in incoming())
+                    && incoming().downloadedTrackIds.size() >= existing().downloadedTrackIds.size()
+                    && incoming().downloadedTrackIds.hasAll(existing().downloadedTrackIds)
+                  )
+             )
+          && (
+               !('downloadedTrackIds' in incoming())
+               || !('lifetimeWavTracksDownloaded' in incoming())
+               || incoming().lifetimeWavTracksDownloaded >= incoming().downloadedTrackIds.size()
+             )
           && isOptionalBoundedNumber(incoming(), 'lifetimeWavMinutesDownloaded', 0, 50)
           && isOptionalBoundedString(incoming(), 'lastWavDownloadAt', 64);
     }

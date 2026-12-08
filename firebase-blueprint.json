@@ -18,6 +18,7 @@
         "lastLoginAt": { "type": "string", "description": "ISO timestamp of last login" },
         "updatedAt": { "type": "string", "description": "ISO timestamp of last profile update" },
         "lifetimeWavTracksDownloaded": { "type": "number", "description": "Total lifetime WAV tracks exported (max 5)" },
+        "downloadedTrackIds": { "type": "array", "description": "Distinct canonical track IDs unlocked by this user (max 5)" },
         "lifetimeWavMinutesDownloaded": { "type": "number", "description": "Total lifetime WAV minutes exported (max 50)" },
         "lastWavDownloadAt": { "type": "string", "description": "ISO timestamp of last offline WAV export" }
       },

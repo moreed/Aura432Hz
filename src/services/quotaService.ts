@@ -1,3 +1,5 @@
+import { getActiveAdminSession, getAdminAuthHeaders } from './adminAuth';
+
 export const MAX_FREE_DOWNLOADS = 5;
 export const LIFETIME_MAX_TRACKS = MAX_FREE_DOWNLOADS;
 export const DOWNLOAD_CLIP_SECONDS = 60;
@@ -6,6 +8,47 @@ export const DOWNLOAD_FADE_OUT_SECONDS = 1.5;
 
 export const DOWNLOAD_DEPLETED_MESSAGE =
   'You have used your 5 free downloads. You can still listen to every tone here on the site.';
+export const DOWNLOAD_UNAVAILABLE_MESSAGE =
+  'Download count is unavailable from the server. New downloads are paused until connection succeeds.';
+
+const LEGACY_QUOTA_PREFIX = 'aura_wav_quota_';
+const LEGACY_QUOTA_GUEST_KEY = 'aura_wav_quota_guest';
+
+/**
+ * Remove any legacy client-side download quota keys from localStorage and sessionStorage.
+ * Download counts and unlocked track IDs live exclusively in Firestore on the server.
+ */
+export function purgeLegacyDownloadQuotaStorage(): void {
+  if (typeof window === 'undefined') return;
+  const storages: Storage[] = [];
+  try {
+    if (window.localStorage) storages.push(window.localStorage);
+  } catch {}
+  try {
+    if (window.sessionStorage) storages.push(window.sessionStorage);
+  } catch {}
+
+  for (const storage of storages) {
+    try {
+      storage.removeItem(LEGACY_QUOTA_GUEST_KEY);
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (key && key.startsWith(LEGACY_QUOTA_PREFIX)) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const key of keysToRemove) {
+        storage.removeItem(key);
+      }
+    } catch {}
+  }
+}
+
+// Immediately scrub legacy browser storage keys on module load
+purgeLegacyDownloadQuotaStorage();
+
+export type QuotaStatus = 'signed_out' | 'loading' | 'ready' | 'unavailable';
 
 export interface WavDownloadReceipt {
   id: string;
@@ -21,6 +64,7 @@ export interface WavDownloadReceipt {
 
 export interface UserWavQuota {
   userId: string;
+  status: QuotaStatus;
   usedCount: number;
   remainingTracks: number;
   maxTracks: number;
@@ -28,25 +72,47 @@ export interface UserWavQuota {
   receipts: WavDownloadReceipt[];
   lastDownloadedAt?: string;
   isSignedIn: boolean;
+  isAdmin?: boolean;
 }
 
 export const EMPTY_SIGNED_OUT_QUOTA: UserWavQuota = {
   userId: '',
+  status: 'signed_out',
   usedCount: 0,
   remainingTracks: MAX_FREE_DOWNLOADS,
   maxTracks: MAX_FREE_DOWNLOADS,
   downloadedTrackIds: [],
   receipts: [],
   isSignedIn: false,
+  isAdmin: false,
 };
+
+export const UNAVAILABLE_QUOTA: UserWavQuota = {
+  userId: '',
+  status: 'unavailable',
+  usedCount: 0,
+  remainingTracks: 0,
+  maxTracks: MAX_FREE_DOWNLOADS,
+  downloadedTrackIds: [],
+  receipts: [],
+  isSignedIn: true,
+  isAdmin: false,
+};
+
+export function isAdminUser(
+  user: { role?: string } | null | undefined
+): boolean {
+  return user?.role === 'admin';
+}
 
 /**
  * Determine if a user profile represents a guest / anonymous session rather than a signed-in account.
  */
 export function isGuestUser(
-  user: { uid?: string; isGuest?: boolean; email?: string | null } | null | undefined
+  user: { uid?: string; isGuest?: boolean; email?: string | null; role?: string } | null | undefined
 ): boolean {
   if (!user || typeof user !== 'object') return true;
+  if (user.role === 'admin') return false;
   if (!user.uid || typeof user.uid !== 'string') return true;
   if (user.isGuest === true) return true;
   if (
@@ -99,48 +165,70 @@ export function buildCanonicalTrackId(params: {
 }
 
 /**
- * Resolve a fresh Firebase ID token for the active signed-in Firebase user.
+ * Resolve authentication headers for the active signed-in Firebase user or verified Admin session.
  */
-async function getVerifiedFirebaseIdToken(): Promise<{ uid: string; idToken: string } | null> {
+async function getVerifiedQuotaAuth(): Promise<{
+  uid: string;
+  headers: Record<string, string>;
+  useCredentials: boolean;
+} | null> {
+  const adminSess = getActiveAdminSession();
+  if (adminSess) {
+    return {
+      uid: `admin:${adminSess.email.trim().toLowerCase()}`,
+      headers: getAdminAuthHeaders(),
+      useCredentials: true,
+    };
+  }
   try {
     const { auth } = await import('./firebase');
     const fbUser = auth.currentUser;
     if (!fbUser || !fbUser.uid || fbUser.isAnonymous) return null;
     const idToken = await fbUser.getIdToken();
     if (!idToken) return null;
-    return { uid: fbUser.uid, idToken };
+    return {
+      uid: fbUser.uid,
+      headers: { Authorization: `Bearer ${idToken}` },
+      useCredentials: false,
+    };
   } catch {
     return null;
   }
 }
 
 export async function hasActiveVerifiedFirebaseUser(): Promise<boolean> {
-  const cred = await getVerifiedFirebaseIdToken();
+  const cred = await getVerifiedQuotaAuth();
   return cred !== null;
 }
 
 function normalizeServerQuota(raw: any, fallbackUid: string): UserWavQuota {
-  const usedCount = Math.max(
-    0,
-    Math.min(
-      MAX_FREE_DOWNLOADS,
-      typeof raw?.usedCount === 'number' && Number.isFinite(raw.usedCount) ? raw.usedCount : 0
-    )
-  );
+  const isAdmin = Boolean(raw?.isAdmin);
+  const usedCount = isAdmin
+    ? 0
+    : Math.max(
+        0,
+        Math.min(
+          MAX_FREE_DOWNLOADS,
+          typeof raw?.usedCount === 'number' && Number.isFinite(raw.usedCount) ? raw.usedCount : 0
+        )
+      );
   const downloadedTrackIds = Array.isArray(raw?.downloadedTrackIds)
     ? raw.downloadedTrackIds.filter((t: unknown): t is string => typeof t === 'string')
     : [];
-  const remainingTracks = Math.max(
-    0,
-    Math.min(
-      MAX_FREE_DOWNLOADS,
-      typeof raw?.remainingTracks === 'number' && Number.isFinite(raw.remainingTracks)
-        ? raw.remainingTracks
-        : MAX_FREE_DOWNLOADS - usedCount
-    )
-  );
+  const remainingTracks = isAdmin
+    ? MAX_FREE_DOWNLOADS
+    : Math.max(
+        0,
+        Math.min(
+          MAX_FREE_DOWNLOADS,
+          typeof raw?.remainingTracks === 'number' && Number.isFinite(raw.remainingTracks)
+            ? raw.remainingTracks
+            : MAX_FREE_DOWNLOADS - usedCount
+        )
+      );
   return {
     userId: typeof raw?.userId === 'string' && raw.userId ? raw.userId : fallbackUid,
+    status: 'ready',
     usedCount,
     remainingTracks,
     maxTracks: MAX_FREE_DOWNLOADS,
@@ -148,6 +236,7 @@ function normalizeServerQuota(raw: any, fallbackUid: string): UserWavQuota {
     receipts: Array.isArray(raw?.receipts) ? raw.receipts : [],
     lastDownloadedAt: typeof raw?.lastDownloadedAt === 'string' ? raw.lastDownloadedAt : undefined,
     isSignedIn: true,
+    isAdmin,
   };
 }
 
@@ -158,50 +247,40 @@ function dispatchQuotaChanged(quota: UserWavQuota): void {
 }
 
 /**
- * Non-persistent in-memory default helper.
+ * Non-persistent in-memory initial state helper (never grants a fake 5-download count while loading).
  */
-export function getInitialUserWavQuota(isSignedIn = false, userId = ''): UserWavQuota {
+export function getInitialUserWavQuota(
+  isSignedIn = false,
+  userId = '',
+  isAdmin = false
+): UserWavQuota {
+  if (!isSignedIn) {
+    return EMPTY_SIGNED_OUT_QUOTA;
+  }
+  if (isAdmin) {
+    return {
+      userId,
+      status: 'ready',
+      usedCount: 0,
+      remainingTracks: MAX_FREE_DOWNLOADS,
+      maxTracks: MAX_FREE_DOWNLOADS,
+      downloadedTrackIds: [],
+      receipts: [],
+      isSignedIn: true,
+      isAdmin: true,
+    };
+  }
   return {
-    userId: isSignedIn ? userId : '',
+    userId,
+    status: 'loading',
     usedCount: 0,
-    remainingTracks: MAX_FREE_DOWNLOADS,
+    remainingTracks: 0,
     maxTracks: MAX_FREE_DOWNLOADS,
     downloadedTrackIds: [],
     receipts: [],
-    isSignedIn,
+    isSignedIn: true,
+    isAdmin: false,
   };
-}
-
-/**
- * Fetch authoritative download quota from the server, keyed by verified Firebase UID.
- */
-export async function fetchUserWavQuota(): Promise<UserWavQuota> {
-  const cred = await getVerifiedFirebaseIdToken();
-  if (!cred) {
-    return EMPTY_SIGNED_OUT_QUOTA;
-  }
-
-  const res = await fetch('/api/downloads/quota', {
-    method: 'GET',
-    headers: {
-      Authorization: `Bearer ${cred.idToken}`,
-      Accept: 'application/json',
-    },
-    cache: 'no-store',
-  });
-
-  if (res.status === 401) {
-    return EMPTY_SIGNED_OUT_QUOTA;
-  }
-
-  const data = (await res.json().catch(() => null)) as Record<string, any> | null;
-  if (!res.ok || !data?.success || !data?.quota) {
-    throw new Error(data?.error || 'Unable to verify download quota from server.');
-  }
-
-  const quota = normalizeServerQuota(data.quota, cred.uid);
-  dispatchQuotaChanged(quota);
-  return quota;
 }
 
 export class DownloadLimitReachedError extends Error {
@@ -220,10 +299,69 @@ export class SignInRequiredError extends Error {
   }
 }
 
+export class QuotaUnavailableError extends Error {
+  quota: UserWavQuota;
+  constructor(message = DOWNLOAD_UNAVAILABLE_MESSAGE, quota: UserWavQuota = UNAVAILABLE_QUOTA) {
+    super(message);
+    this.name = 'QuotaUnavailableError';
+    this.quota = quota;
+  }
+}
+
 /**
- * Authorize & record a track download on the server for the signed-in user.
- * Distinct tracks are counted once; re-downloading an unlocked track returns alreadyUnlocked: true
- * without consuming another slot.
+ * Fetch authoritative download quota from Firestore via the server, keyed by verified user identity.
+ * Fails closed: on any read failure, dispatches UNAVAILABLE_QUOTA and throws QuotaUnavailableError.
+ */
+export async function fetchUserWavQuota(): Promise<UserWavQuota> {
+  purgeLegacyDownloadQuotaStorage();
+
+  const cred = await getVerifiedQuotaAuth();
+  if (!cred) {
+    dispatchQuotaChanged(EMPTY_SIGNED_OUT_QUOTA);
+    return EMPTY_SIGNED_OUT_QUOTA;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch('/api/downloads/quota', {
+      method: 'GET',
+      credentials: cred.useCredentials ? 'include' : 'same-origin',
+      headers: {
+        ...cred.headers,
+        Accept: 'application/json',
+      },
+      cache: 'no-store',
+    });
+  } catch {
+    const unavailableQuota: UserWavQuota = { ...UNAVAILABLE_QUOTA, userId: cred.uid };
+    dispatchQuotaChanged(unavailableQuota);
+    throw new QuotaUnavailableError(DOWNLOAD_UNAVAILABLE_MESSAGE, unavailableQuota);
+  }
+
+  if (res.status === 401) {
+    dispatchQuotaChanged(EMPTY_SIGNED_OUT_QUOTA);
+    return EMPTY_SIGNED_OUT_QUOTA;
+  }
+
+  const data = (await res.json().catch(() => null)) as Record<string, any> | null;
+  if (!res.ok || !data?.success || !data?.quota) {
+    const unavailableQuota: UserWavQuota = { ...UNAVAILABLE_QUOTA, userId: cred.uid };
+    dispatchQuotaChanged(unavailableQuota);
+    throw new QuotaUnavailableError(
+      data?.error || DOWNLOAD_UNAVAILABLE_MESSAGE,
+      unavailableQuota
+    );
+  }
+
+  const quota = normalizeServerQuota(data.quota, cred.uid);
+  dispatchQuotaChanged(quota);
+  return quota;
+}
+
+/**
+ * Authorize & record a track download in Firestore on the server for the signed-in user.
+ * Admin accounts are skipped by the server before counting; non-admin accounts count distinct tracks once.
+ * Fails closed: if Firestore is unavailable, blocks the download with QuotaUnavailableError.
  */
 export async function recordWavDownload(params: {
   trackId: string;
@@ -233,27 +371,37 @@ export async function recordWavDownload(params: {
   fileName: string;
   format?: 'wav' | 'mp3';
 }): Promise<{ quota: UserWavQuota; alreadyUnlocked: boolean }> {
-  const cred = await getVerifiedFirebaseIdToken();
+  purgeLegacyDownloadQuotaStorage();
+
+  const cred = await getVerifiedQuotaAuth();
   if (!cred) {
     throw new SignInRequiredError();
   }
 
-  const res = await fetch('/api/downloads/record', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${cred.idToken}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
-      trackId: params.trackId,
-      freqHz: params.freqHz,
-      brainwaveMode: params.brainwaveMode,
-      presetName: params.presetName,
-      fileName: params.fileName,
-      format: params.format || 'wav',
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetch('/api/downloads/record', {
+      method: 'POST',
+      credentials: cred.useCredentials ? 'include' : 'same-origin',
+      headers: {
+        ...cred.headers,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        trackId: params.trackId,
+        freqHz: params.freqHz,
+        brainwaveMode: params.brainwaveMode,
+        presetName: params.presetName,
+        fileName: params.fileName,
+        format: params.format || 'wav',
+      }),
+    });
+  } catch {
+    const unavailableQuota: UserWavQuota = { ...UNAVAILABLE_QUOTA, userId: cred.uid };
+    dispatchQuotaChanged(unavailableQuota);
+    throw new QuotaUnavailableError(DOWNLOAD_UNAVAILABLE_MESSAGE, unavailableQuota);
+  }
 
   if (res.status === 401) {
     throw new SignInRequiredError();
@@ -264,6 +412,15 @@ export async function recordWavDownload(params: {
     const quota = normalizeServerQuota(data.quota, cred.uid);
     dispatchQuotaChanged(quota);
     throw new DownloadLimitReachedError(data.error || DOWNLOAD_DEPLETED_MESSAGE, quota);
+  }
+
+  if (res.status === 503 || data?.unavailable) {
+    const unavailableQuota: UserWavQuota = { ...UNAVAILABLE_QUOTA, userId: cred.uid };
+    dispatchQuotaChanged(unavailableQuota);
+    throw new QuotaUnavailableError(
+      data?.error || DOWNLOAD_UNAVAILABLE_MESSAGE,
+      unavailableQuota
+    );
   }
 
   if (!res.ok || !data?.success || !data?.quota) {

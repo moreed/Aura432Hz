@@ -26,6 +26,7 @@ import {
   getInitialUserWavQuota,
   fetchUserWavQuota,
   MAX_FREE_DOWNLOADS,
+  UNAVAILABLE_QUOTA,
   isGuestUser,
   UserWavQuota,
 } from '../services/quotaService';
@@ -104,13 +105,27 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
   // Sync server download quota for signed-in user
   useEffect(() => {
+    let cancelled = false;
     if (currentUser?.uid && !isGuestUser(currentUser)) {
+      const isAdminRole = currentUser.role === 'admin';
+      setUserQuota(getInitialUserWavQuota(true, currentUser.uid, isAdminRole));
       fetchUserWavQuota()
-        .then((q) => setUserQuota(q))
-        .catch(() => setUserQuota(getInitialUserWavQuota(true, currentUser.uid)));
+        .then((q) => {
+          if (!cancelled) setUserQuota(q);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            if (!isAdminRole) {
+              setUserQuota({ ...UNAVAILABLE_QUOTA, userId: currentUser.uid });
+            }
+          }
+        });
     } else {
       setUserQuota(getInitialUserWavQuota(false));
     }
+    return () => {
+      cancelled = true;
+    };
   }, [currentUser]);
 
   if (!isOpen) return null;
@@ -377,8 +392,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 </div>
               </div>
 
-              {/* Free Download Allowance Status */}
-              {!isGuestUser(currentUser) && userQuota ? (
+              {/* Free Download Allowance Status (hidden for admin accounts) */}
+              {currentUser.role !== 'admin' && !userQuota?.isAdmin && !isGuestUser(currentUser) && userQuota ? (
                 <div className="p-3.5 bg-slate-950/70 border border-slate-800 rounded-2xl space-y-2 text-xs">
                   <div className="flex items-center justify-between text-slate-300">
                     <span className="font-semibold flex items-center gap-1.5 text-slate-200">
@@ -386,10 +401,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       <span>Free Download Allowance:</span>
                     </span>
                     <span className="font-mono font-bold">
-                      <span className={userQuota.remainingTracks > 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                        {userQuota.remainingTracks} of {MAX_FREE_DOWNLOADS}
-                      </span>
-                      <span className="text-slate-400 font-normal"> free downloads left</span>
+                      {userQuota.status === 'loading' ? (
+                        <span className="text-slate-400">Checking...</span>
+                      ) : userQuota.status === 'unavailable' ? (
+                        <span className="text-rose-400">Unavailable</span>
+                      ) : (
+                        <>
+                          <span className={userQuota.remainingTracks > 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                            {userQuota.remainingTracks} of {MAX_FREE_DOWNLOADS}
+                          </span>
+                          <span className="text-slate-400 font-normal"> free downloads left</span>
+                        </>
+                      )}
                     </span>
                   </div>
 
@@ -397,13 +420,20 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     <div
                       className="h-full bg-gradient-to-r from-emerald-500 to-sky-400 transition-all duration-300"
                       style={{
-                        width: `${Math.max(4, (userQuota.remainingTracks / MAX_FREE_DOWNLOADS) * 100)}%`,
+                        width:
+                          userQuota.status === 'ready'
+                            ? `${Math.max(4, (userQuota.remainingTracks / MAX_FREE_DOWNLOADS) * 100)}%`
+                            : '0%',
                       }}
                     />
                   </div>
 
                   <div className="flex items-center justify-between text-[11px] text-slate-400 pt-0.5">
-                    <span>60.0s clip per tone (0.5s in / 1.5s out)</span>
+                    <span>
+                      {userQuota.status === 'unavailable'
+                        ? 'Download count unavailable — paused until connection succeeds'
+                        : '60.0s clip per tone (0.5s in / 1.5s out)'}
+                    </span>
                     <span>Lifetime allowance</span>
                   </div>
                 </div>

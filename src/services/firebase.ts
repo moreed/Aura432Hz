@@ -861,13 +861,29 @@ async function fetchFirestoreDocViaRest(
   }
 }
 
+function stripQuotaFieldsFromProfileCache(
+  profile: Record<string, any> | null | undefined
+): Partial<UserProfile> | null {
+  if (!profile || typeof profile !== 'object') return null;
+  const {
+    lifetimeWavTracksDownloaded: _droppedCount,
+    downloadedTrackIds: _droppedIds,
+    lastWavDownloadAt: _droppedAt,
+    lifetimeWavMinutesDownloaded: _droppedMins,
+    ...rest
+  } = profile as Record<string, any>;
+  return rest as Partial<UserProfile>;
+}
+
 function readCachedUserProfile(uid: string): Partial<UserProfile> | null {
   if (typeof localStorage === 'undefined' || !uid) return null;
   try {
     const raw = localStorage.getItem(`aura_fb_profile_cache_${uid}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Partial<UserProfile>) : null;
+    return parsed && typeof parsed === 'object'
+      ? stripQuotaFieldsFromProfileCache(parsed as Record<string, any>)
+      : null;
   } catch {
     return null;
   }
@@ -876,7 +892,8 @@ function readCachedUserProfile(uid: string): Partial<UserProfile> | null {
 function writeCachedUserProfile(profile: UserProfile): void {
   if (typeof localStorage === 'undefined' || !profile?.uid) return;
   try {
-    localStorage.setItem(`aura_fb_profile_cache_${profile.uid}`, JSON.stringify(profile));
+    const sanitized = stripQuotaFieldsFromProfileCache(profile as Record<string, any>);
+    localStorage.setItem(`aura_fb_profile_cache_${profile.uid}`, JSON.stringify(sanitized));
   } catch {}
 }
 
@@ -992,8 +1009,13 @@ export async function syncUserProfile(
         : persistedRole === 'team'
         ? existing.permissions || []
         : existing.permissions;
+    const safeExisting = stripQuotaFieldsFromProfileCache(existing as Record<string, any>) || {};
     const updatedForDb: UserProfile = {
-      ...existing,
+      ...(safeExisting as UserProfile),
+      uid: existing.uid,
+      status: existing.status,
+      createdAt: existing.createdAt,
+      totalDurationSeconds: existing.totalDurationSeconds,
       email,
       displayName,
       photoURL: existing.photoURL || photoURL,

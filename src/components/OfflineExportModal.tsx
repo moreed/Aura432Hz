@@ -28,10 +28,14 @@ import {
   DOWNLOAD_FADE_IN_SECONDS,
   DOWNLOAD_FADE_OUT_SECONDS,
   DOWNLOAD_DEPLETED_MESSAGE,
+  DOWNLOAD_UNAVAILABLE_MESSAGE,
   EMPTY_SIGNED_OUT_QUOTA,
+  UNAVAILABLE_QUOTA,
   DownloadLimitReachedError,
+  QuotaUnavailableError,
   SignInRequiredError,
   buildCanonicalTrackId,
+  getInitialUserWavQuota,
   isGuestUser,
   fetchUserWavQuota,
   recordWavDownload,
@@ -70,43 +74,54 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
   musicalVolume,
   currentUser,
   isLoggedIn = false,
+  isAdmin = false,
   activePresetName,
   onOpenLogin,
 }) => {
   const [activeTab, setActiveTab] = useState<'export' | 'vault'>('export');
   const [confirmClearVaultOpen, setConfirmClearVaultOpen] = useState(false);
 
-  const hasMemberProfile = Boolean(isLoggedIn && currentUser && !isGuestUser(currentUser));
+  const isAdminByProps = Boolean(isAdmin || currentUser?.role === 'admin');
+  const hasMemberProfile = Boolean(
+    isAdminByProps || (isLoggedIn && currentUser && !isGuestUser(currentUser))
+  );
 
-  const [quota, setQuota] = useState<UserWavQuota>(() => ({
-    ...EMPTY_SIGNED_OUT_QUOTA,
-    isSignedIn: hasMemberProfile,
-    userId: hasMemberProfile && currentUser?.uid ? currentUser.uid : '',
-  }));
+  const [quota, setQuota] = useState<UserWavQuota>(() =>
+    getInitialUserWavQuota(
+      hasMemberProfile,
+      hasMemberProfile && currentUser?.uid ? currentUser.uid : '',
+      isAdminByProps
+    )
+  );
   const [isLoadingQuota, setIsLoadingQuota] = useState<boolean>(false);
+
+  const refreshQuota = useCallback(async () => {
+    if (!hasMemberProfile) {
+      setQuota(EMPTY_SIGNED_OUT_QUOTA);
+      return;
+    }
+    setIsLoadingQuota(true);
+    setQuota(getInitialUserWavQuota(true, currentUser?.uid || '', isAdminByProps));
+    try {
+      const serverQuota = await fetchUserWavQuota();
+      if (isMountedRef.current) {
+        setQuota(serverQuota);
+        setErrorMessage(null);
+      }
+    } catch {
+      if (isMountedRef.current) {
+        if (!isAdminByProps) {
+          setQuota({ ...UNAVAILABLE_QUOTA, userId: currentUser?.uid || '' });
+          setErrorMessage(DOWNLOAD_UNAVAILABLE_MESSAGE);
+        }
+      }
+    } finally {
+      if (isMountedRef.current) setIsLoadingQuota(false);
+    }
+  }, [hasMemberProfile, currentUser?.uid, isAdminByProps]);
 
   // Sync authoritative quota from server whenever modal opens or user changes
   useEffect(() => {
-    let cancelled = false;
-
-    const refreshQuota = async () => {
-      if (!hasMemberProfile) {
-        setQuota(EMPTY_SIGNED_OUT_QUOTA);
-        return;
-      }
-      setIsLoadingQuota(true);
-      try {
-        const serverQuota = await fetchUserWavQuota();
-        if (!cancelled) {
-          setQuota(serverQuota);
-        }
-      } catch (err) {
-        console.debug('Server download quota fetch notice:', err);
-      } finally {
-        if (!cancelled) setIsLoadingQuota(false);
-      }
-    };
-
     if (isOpen) {
       refreshQuota();
     }
@@ -123,15 +138,10 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
     if (typeof window !== 'undefined') {
       window.addEventListener('aura-wav-quota-changed', handleQuotaChange);
       return () => {
-        cancelled = true;
         window.removeEventListener('aura-wav-quota-changed', handleQuotaChange);
       };
     }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isOpen, hasMemberProfile, currentUser?.uid]);
+  }, [isOpen, refreshQuota]);
 
   // Render & Download States
   const [isRendering, setIsRendering] = useState<boolean>(false);
@@ -261,14 +271,26 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
 
   if (!isOpen) return null;
 
-  const isSignedIn = hasMemberProfile && quota.isSignedIn;
-  const safeRemainingTracks = Math.max(
-    0,
-    Math.min(MAX_FREE_DOWNLOADS, quota.remainingTracks ?? MAX_FREE_DOWNLOADS)
-  );
-  const safeUsedTracks = Math.max(0, Math.min(MAX_FREE_DOWNLOADS, quota.usedCount ?? 0));
-  const isCurrentTrackUnlocked = isSignedIn && quota.downloadedTrackIds.includes(currentTrackId);
-  const isQuotaDepleted = isSignedIn && safeRemainingTracks <= 0;
+  const isAdminAccount = Boolean(isAdminByProps || quota.isAdmin);
+  const isSignedIn = isAdminAccount || (hasMemberProfile && quota.isSignedIn);
+  const isQuotaUnavailable = !isAdminAccount && isSignedIn && quota.status === 'unavailable';
+  const isQuotaSyncing =
+    !isAdminAccount && isSignedIn && (isLoadingQuota || quota.status === 'loading');
+  const safeRemainingTracks =
+    quota.status === 'ready'
+      ? Math.max(0, Math.min(MAX_FREE_DOWNLOADS, quota.remainingTracks ?? 0))
+      : 0;
+  const safeUsedTracks =
+    quota.status === 'ready'
+      ? Math.max(0, Math.min(MAX_FREE_DOWNLOADS, quota.usedCount ?? 0))
+      : 0;
+  const isCurrentTrackUnlocked =
+    !isAdminAccount &&
+    isSignedIn &&
+    quota.status === 'ready' &&
+    quota.downloadedTrackIds.includes(currentTrackId);
+  const isQuotaDepleted =
+    !isAdminAccount && isSignedIn && quota.status === 'ready' && safeRemainingTracks <= 0;
 
   // Estimated 60.0s 16-bit 44.1kHz stereo WAV size (~10.1 MB)
   const estimatedMb = ((DOWNLOAD_CLIP_SECONDS * 44100 * 2 * 2) / (1024 * 1024)).toFixed(1);
@@ -279,6 +301,11 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
         onClose();
         onOpenLogin();
       }
+      return;
+    }
+
+    if (!isAdminAccount && (isQuotaSyncing || isQuotaUnavailable || quota.status !== 'ready')) {
+      setErrorMessage(DOWNLOAD_UNAVAILABLE_MESSAGE);
       return;
     }
 
@@ -390,6 +417,13 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
         if (isMountedRef.current) {
           setQuota(err.quota);
           setErrorMessage(DOWNLOAD_DEPLETED_MESSAGE);
+        }
+        return;
+      }
+      if (err instanceof QuotaUnavailableError) {
+        if (isMountedRef.current) {
+          setQuota(err.quota);
+          setErrorMessage(err.message || DOWNLOAD_UNAVAILABLE_MESSAGE);
         }
         return;
       }
@@ -655,10 +689,24 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                   Download 60s Tone Clip
                 </h2>
                 {isSignedIn ? (
-                  <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-full font-semibold flex items-center gap-1 font-mono">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                    {safeRemainingTracks} of {MAX_FREE_DOWNLOADS} left
-                  </span>
+                  !isAdminAccount && (
+                    isQuotaUnavailable ? (
+                      <span className="text-[10px] bg-rose-500/20 text-rose-300 border border-rose-500/40 px-2 py-0.5 rounded-full font-semibold flex items-center gap-1 font-mono">
+                        <AlertTriangle className="w-3 h-3 text-rose-400" />
+                        Count Unavailable
+                      </span>
+                    ) : isQuotaSyncing ? (
+                      <span className="text-[10px] bg-slate-800 text-slate-300 border border-slate-700 px-2 py-0.5 rounded-full font-semibold flex items-center gap-1 font-mono">
+                        <Clock className="w-3 h-3 text-slate-400" />
+                        Checking...
+                      </span>
+                    ) : (
+                      <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-full font-semibold flex items-center gap-1 font-mono">
+                        <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                        {safeRemainingTracks} of {MAX_FREE_DOWNLOADS} left
+                      </span>
+                    )
+                  )
                 ) : (
                   <span className="text-[10px] bg-sky-500/20 text-sky-300 border border-sky-500/40 px-2 py-0.5 rounded-full font-semibold flex items-center gap-1 font-mono">
                     <LogIn className="w-3 h-3 text-sky-400" />
@@ -735,7 +783,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                     </button>
                   )}
                 </div>
-              ) : (
+              ) : !isAdminAccount ? (
                 /* SERVER-TRACKED LIFETIME DOWNLOAD ALLOWANCE METER */
                 <div className="p-3.5 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -744,8 +792,10 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                       <span>Lifetime Free Downloads:</span>
                     </span>
                     <span className="text-xs font-mono font-bold">
-                      {isLoadingQuota ? (
-                        <span className="text-slate-400">Syncing...</span>
+                      {isQuotaSyncing ? (
+                        <span className="text-slate-400">Checking server...</span>
+                      ) : isQuotaUnavailable ? (
+                        <span className="text-rose-400">Unavailable</span>
                       ) : (
                         <>
                           <span className={remainingColorClass}>
@@ -766,7 +816,9 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                           <span
                             key={idx}
                             className={`w-2.5 h-2.5 rounded-full ${
-                              idx < safeUsedTracks
+                              isQuotaUnavailable || isQuotaSyncing
+                                ? 'bg-slate-800 border border-slate-700'
+                                : idx < safeUsedTracks
                                 ? 'bg-slate-700 border border-slate-600'
                                 : 'bg-aurora-teal shadow-[0_0_4px_rgba(72,225,208,0.8)]'
                             }`}
@@ -776,7 +828,9 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                       </div>
                     </div>
                     <span>
-                      {isCurrentTrackUnlocked ? (
+                      {isQuotaUnavailable ? (
+                        <span className="text-rose-300">Server check required</span>
+                      ) : isCurrentTrackUnlocked ? (
                         <span className="text-emerald-400 font-medium">
                           Already unlocked (no slot used)
                         </span>
@@ -785,6 +839,26 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                       )}
                     </span>
                   </div>
+                </div>
+              ) : null}
+
+              {/* UNAVAILABLE FAIL-CLOSED NOTICE */}
+              {isQuotaUnavailable && (
+                <div className="p-3.5 rounded-2xl bg-rose-950/40 border border-rose-500/40 text-rose-200 text-xs flex items-center justify-between gap-3">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <p className="text-xs text-rose-200 leading-relaxed font-medium">
+                      {DOWNLOAD_UNAVAILABLE_MESSAGE}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={refreshQuota}
+                    disabled={isLoadingQuota || isRendering}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-xs font-semibold shrink-0 cursor-pointer"
+                  >
+                    Retry
+                  </button>
                 </div>
               )}
 
@@ -801,7 +875,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleExport(true)}
-                      disabled={isRendering}
+                      disabled={isRendering || isQuotaUnavailable || isQuotaSyncing}
                       className="w-full py-2 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <Download className="w-3.5 h-3.5 text-emerald-400" />
@@ -984,13 +1058,24 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleExport(false)}
-                      disabled={isRendering || isLoadingQuota || !isSignedIn || isQuotaDepleted}
+                      disabled={
+                        isRendering ||
+                        isQuotaSyncing ||
+                        isQuotaUnavailable ||
+                        !isSignedIn ||
+                        isQuotaDepleted
+                      }
                       className="flex-1 py-3 bg-gradient-to-r from-aurora-teal via-teal-300 to-cosmic-lavender hover:opacity-95 disabled:opacity-40 disabled:cursor-not-allowed text-midnight text-xs font-bold rounded-xl shadow-lg shadow-aurora-teal/20 transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-98"
                     >
                       {isRendering ? (
                         <>
                           <RefreshCw className="w-4 h-4 animate-spin text-midnight" />
                           <span>Preparing ({progress}%)...</span>
+                        </>
+                      ) : isQuotaUnavailable ? (
+                        <>
+                          <Download className="w-4 h-4 text-midnight" />
+                          <span>Downloads Paused</span>
                         </>
                       ) : isCurrentTrackUnlocked && !isQuotaDepleted ? (
                         <>
