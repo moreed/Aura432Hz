@@ -1599,24 +1599,24 @@ export default function App() {
         }}
         className="sticky top-0 z-40 bg-slate-950/92 backdrop-blur-md border-b border-slate-800/80 will-change-transform transform-gpu shadow-md shadow-black/20 w-full pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))]"
       >
-        <div className="max-w-6xl mx-auto px-2 sm:px-4 py-1.5 sm:py-2 landscape:py-1 flex items-center justify-between gap-1 sm:gap-2">
+        <div className="max-w-6xl mx-auto px-2 sm:px-4 py-1.5 sm:py-2 landscape:py-1 flex items-center justify-between gap-1 sm:gap-2 max-[402px]:gap-0.5">
           {/* Main Website Brand Logo */}
           <a
             href={getCanonicalTabPath('player')}
             onClick={(e) => handleRouteLinkClick(e, 'player')}
-            className="flex items-center gap-1.5 sm:gap-2.5 cursor-pointer transition-transform duration-200 hover:scale-[1.02] shrink-0 group min-w-0 text-left bg-transparent border-none p-0 focus:outline-none"
+            className="flex items-center gap-1.5 sm:gap-2.5 cursor-pointer transition-transform duration-200 hover:scale-[1.02] shrink-0 group min-w-0 max-[402px]:shrink max-[402px]:overflow-hidden text-left bg-transparent border-none p-0 focus:outline-none"
             aria-label="Aura 432Hz Sanctuary - Return to Sound Player"
           >
             <FlatLogo size={38} className="lg:scale-105 transition-transform" isPlaying={isPlaying} />
           </a>
 
           {/* RESPONSIVE HEADER ACTION TOOLS (Mobile, Tablet, Desktop) */}
-          <div className="flex items-center gap-1 sm:gap-1.5 lg:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 lg:gap-2 shrink-0 max-[402px]:gap-0.5">
             {/* Sanctuary Unified Search Tool (Soundscapes, Layers, Products, Science & Blog) */}
             <button
               type="button"
               onClick={() => setIsSearchModalOpen(true)}
-              className="w-9 h-9 sm:w-9.5 sm:h-9.5 lg:w-auto lg:h-9 lg:px-3 lg:py-0 p-0 inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold bg-aurora-teal/15 hover:bg-aurora-teal/25 border border-aurora-teal/40 text-aurora-teal transition-all shadow-sm active:scale-95 group shrink-0 cursor-pointer whitespace-nowrap"
+              className="w-9 h-9 sm:w-9.5 sm:h-9.5 max-[402px]:w-8 max-[402px]:h-8 lg:w-auto lg:h-9 lg:px-3 lg:py-0 p-0 inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold bg-aurora-teal/15 hover:bg-aurora-teal/25 border border-aurora-teal/40 text-aurora-teal transition-all shadow-sm active:scale-95 group shrink-0 cursor-pointer whitespace-nowrap"
               title="Search Soundscapes, Acoustic Layers, Products, Science & Blog (Cmd+K or /)"
               aria-label="Search sanctuary"
             >
@@ -1632,7 +1632,7 @@ export default function App() {
               type="button"
               onClick={() => setIsAmbientMode((prev) => !prev)}
               aria-pressed={isAmbientMode}
-              className={`w-9 h-9 sm:w-9.5 sm:h-9.5 lg:w-auto lg:h-9 lg:px-3 lg:py-0 p-0 inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold border transition-all shadow-sm active:scale-95 group shrink-0 cursor-pointer whitespace-nowrap ${
+              className={`w-9 h-9 sm:w-9.5 sm:h-9.5 max-[402px]:w-8 max-[402px]:h-8 lg:w-auto lg:h-9 lg:px-3 lg:py-0 p-0 inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold border transition-all shadow-sm active:scale-95 group shrink-0 cursor-pointer whitespace-nowrap ${
                 theme === 'light'
                   ? 'bg-amber-100/90 hover:bg-amber-200/80 border-amber-400/70 text-amber-900'
                   : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/40 text-amber-200'
@@ -1649,7 +1649,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setIsTimerModalOpen(true)}
-              className={`${timerSecondsRemaining !== null ? 'w-auto h-9 sm:h-9.5 px-2 sm:px-2.5' : 'w-9 h-9 sm:w-9.5 sm:h-9.5 p-0'} lg:w-auto lg:h-9 lg:px-3 lg:py-0 inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-xl text-xs font-medium border transition-all shrink-0 cursor-pointer group whitespace-nowrap ${
+              className={`${timerSecondsRemaining !== null ? 'w-auto h-9 sm:h-9.5 px-2 sm:px-2.5' : 'w-9 h-9 sm:w-9.5 sm:h-9.5 max-[402px]:w-8 max-[402px]:h-8 p-0'} lg:w-auto lg:h-9 lg:px-3 lg:py-0 inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-xl text-xs font-medium border transition-all shrink-0 cursor-pointer group whitespace-nowrap ${
                 timerSecondsRemaining !== null
                   ? 'bg-cosmic-lavender/25 border-cosmic-lavender/60 text-cosmic-lavender shadow-sm shadow-cosmic-lavender/20'
                   : 'bg-slate-900 border-slate-700/80 text-slate-300 hover:bg-slate-800'
@@ -1669,7 +1669,7 @@ export default function App() {
             <button
               type="button"
               onClick={handleToggleTheme}
-              className={`w-9 h-9 sm:w-9.5 sm:h-9.5 lg:w-auto lg:h-9 lg:px-3 lg:py-0 p-0 inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold border transition-all shadow-sm active:scale-95 shrink-0 cursor-pointer group whitespace-nowrap ${
+              className={`w-9 h-9 sm:w-9.5 sm:h-9.5 max-[402px]:w-8 max-[402px]:h-8 lg:w-auto lg:h-9 lg:px-3 lg:py-0 p-0 inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold border transition-all shadow-sm active:scale-95 shrink-0 cursor-pointer group whitespace-nowrap ${
                 theme === 'light'
                   ? 'bg-amber-100 hover:bg-amber-200 border-amber-300 text-amber-950 shadow-amber-200/50'
                   : 'bg-slate-900 hover:bg-slate-800 border-slate-700/80 text-amber-300 hover:text-amber-200'
@@ -1690,7 +1690,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsToolsDropdownOpen(!isToolsDropdownOpen)}
-                className="w-9 h-9 sm:w-9.5 sm:h-9.5 lg:w-auto lg:h-9 lg:px-2.5 lg:py-0 p-0 inline-flex items-center justify-center gap-1 rounded-xl text-xs font-medium bg-slate-900 border border-slate-700/80 text-slate-300 hover:bg-slate-800 hover:text-slate-100 transition-colors shadow-sm shrink-0 cursor-pointer group whitespace-nowrap"
+                className="w-9 h-9 sm:w-9.5 sm:h-9.5 max-[402px]:w-8 max-[402px]:h-8 lg:w-auto lg:h-9 lg:px-2.5 lg:py-0 p-0 inline-flex items-center justify-center gap-1 rounded-xl text-xs font-medium bg-slate-900 border border-slate-700/80 text-slate-300 hover:bg-slate-800 hover:text-slate-100 transition-colors shadow-sm shrink-0 cursor-pointer group whitespace-nowrap"
                 title="Sanctuary Tools, Offline Download, Safety Certificate & EULA"
                 aria-label="Sanctuary Tools, Offline Download, Safety Certificate and Settings"
               >
@@ -1909,7 +1909,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsLoginModalOpen(true)}
-                className="w-9 h-9 sm:w-9.5 sm:h-9.5 lg:w-auto lg:h-9 lg:px-3 lg:py-0 p-0 inline-flex items-center justify-center gap-1 rounded-xl border border-transparent text-xs font-bold bg-gradient-to-r from-aurora-teal to-cosmic-lavender hover:opacity-95 text-midnight transition-all shadow-md active:scale-95 shrink-0 cursor-pointer group whitespace-nowrap"
+                className="w-9 h-9 sm:w-9.5 sm:h-9.5 max-[402px]:w-8 max-[402px]:h-8 lg:w-auto lg:h-9 lg:px-3 lg:py-0 p-0 inline-flex items-center justify-center gap-1 rounded-xl border border-transparent text-xs font-bold bg-gradient-to-r from-aurora-teal to-cosmic-lavender hover:opacity-95 text-midnight transition-all shadow-md active:scale-95 shrink-0 cursor-pointer group whitespace-nowrap"
                 title="1-Click Login with Google or Instant Guest"
                 aria-label="1-Click Login with Google or Instant Guest"
               >

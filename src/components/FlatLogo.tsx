@@ -33,11 +33,13 @@ export const FlatLogo: React.FC<FlatLogoProps> = ({
   }, [isPlayingProp]);
 
   return (
-    <div className={`inline-flex items-center gap-2 sm:gap-2.5 select-none ${className}`}>
+    <div className={`inline-flex items-center gap-2 sm:gap-2.5 max-[402px]:gap-1 select-none ${className}`}>
       {/* Official Sacred Lotus Brand Logo Medallion */}
       <div
-        className="relative shrink-0 flex items-center justify-center transition-transform duration-300"
-        style={{ width: `${size}px`, height: `${size}px` }}
+        className={`relative shrink-0 flex items-center justify-center transition-transform duration-300 ${
+          size === 38 ? 'w-[38px] h-[38px] max-[402px]:w-8 max-[402px]:h-8' : ''
+        }`}
+        style={size === 38 ? undefined : { width: `${size}px`, height: `${size}px` }}
       >
         {activePlaying && (
           <span
@@ -63,7 +65,7 @@ export const FlatLogo: React.FC<FlatLogoProps> = ({
       {showText && (
         <div className="flex flex-col leading-tight select-none min-w-0">
           <div className="flex items-center gap-1 sm:gap-1.5">
-            <span className="text-sm sm:text-base md:text-lg lg:text-xl font-black tracking-wider text-slate-100 uppercase truncate font-sans">
+            <span className="text-sm sm:text-base md:text-lg lg:text-xl max-[402px]:text-xs max-[402px]:tracking-normal font-black tracking-wider text-slate-100 uppercase truncate font-sans">
               Aura <span className="text-sky-400 font-black">432Hz</span>
             </span>
             {activePlaying && (
