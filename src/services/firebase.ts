@@ -24,8 +24,6 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
-  signInWithRedirect,
-  getRedirectResult,
   signOut,
   sendSignInLinkToEmail,
   isSignInWithEmailLink,
@@ -229,8 +227,6 @@ export async function validateFirestoreConnection(): Promise<boolean> {
 // Lightweight non-secret presence marker so returning Firebase users rehydrate across refreshes
 // (Firebase JS v12 persists auth tokens in IndexedDB rather than localStorage)
 export const FIREBASE_SESSION_HINT_KEY = 'aura_fb_session_hint';
-export const GOOGLE_REDIRECT_PENDING_KEY = 'aura_google_redirect_pending';
-const GOOGLE_REDIRECT_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
 export function markFirebaseSessionActive(): void {
   if (typeof localStorage === 'undefined') return;
@@ -246,66 +242,10 @@ export function clearFirebaseSessionHint(): void {
   } catch {}
 }
 
-interface PendingGoogleRedirectRecord {
-  mode: 'member' | 'admin';
-  startedAt: number;
-}
-
-function writePendingGoogleRedirect(mode: 'member' | 'admin'): void {
-  const payload = JSON.stringify({ mode, startedAt: Date.now() } satisfies PendingGoogleRedirectRecord);
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, payload);
-    }
-  } catch {}
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, payload);
-    }
-  } catch {}
-}
-
-function clearPendingGoogleRedirect(): void {
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
-    }
-  } catch {}
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
-    }
-  } catch {}
-}
-
-export function hasPendingGoogleRedirect(): PendingGoogleRedirectRecord | null {
-  const readFrom = (storage: Storage | undefined): PendingGoogleRedirectRecord | null => {
-    if (!storage) return null;
-    try {
-      const raw = storage.getItem(GOOGLE_REDIRECT_PENDING_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as Partial<PendingGoogleRedirectRecord>;
-      if (
-        (parsed?.mode === 'member' || parsed?.mode === 'admin') &&
-        typeof parsed?.startedAt === 'number' &&
-        Date.now() - parsed.startedAt < GOOGLE_REDIRECT_TTL_MS
-      ) {
-        return { mode: parsed.mode, startedAt: parsed.startedAt };
-      }
-      storage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
-    } catch {}
-    return null;
-  };
-  return (
-    readFrom(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined) ||
-    readFrom(typeof localStorage !== 'undefined' ? localStorage : undefined)
-  );
-}
-
-// 1-Click Google Sign-In with explicit parameter validation, mobile/popup-blocked redirect fallback,
+// 1-Click Google Sign-In with explicit parameter validation, popup error diagnostics,
 // account-collision handling, and unauthorized-domain diagnostics
 export async function signInWithGoogleOneClick(
-  redirectMode: 'member' | 'admin' = 'member'
+  _redirectMode: 'member' | 'admin' = 'member'
 ): Promise<UserProfile> {
   const activeAuth = getSanctuaryAuth();
   const activeProvider = getGoogleProvider();
@@ -329,15 +269,19 @@ export async function signInWithGoogleOneClick(
     return profile;
   } catch (err: any) {
     const code = typeof err?.code === 'string' ? err.code : '';
-    if (
-      code === 'auth/popup-blocked' ||
-      code === 'auth/operation-not-supported-in-this-environment'
-    ) {
-      writePendingGoogleRedirect(redirectMode);
-      await signInWithRedirect(activeAuth, activeProvider);
-      const redirectErr: any = new Error('Redirecting to Google Sign-In...');
-      redirectErr.code = 'auth/redirect-initiated';
-      throw redirectErr;
+    if (code === 'auth/popup-blocked') {
+      const popupBlockedErr: any = new Error(
+        'Your browser blocked the Google sign-in window. Allow pop-ups for aura432hz.com and try again, or use the email sign-in link below.'
+      );
+      popupBlockedErr.code = 'auth/popup-blocked';
+      throw popupBlockedErr;
+    }
+    if (code === 'auth/operation-not-supported-in-this-environment') {
+      const unsupportedEnvErr: any = new Error(
+        'Google sign-in cannot open in this browser view. Open aura432hz.com in Chrome and try again, or use the email sign-in link below.'
+      );
+      unsupportedEnvErr.code = 'auth/operation-not-supported-in-this-environment';
+      throw unsupportedEnvErr;
     }
     if (code === 'auth/account-exists-with-different-credential') {
       const collisionErr: any = new Error(
@@ -359,53 +303,6 @@ export async function signInWithGoogleOneClick(
       throw unauthorizedError;
     }
     throw err;
-  }
-}
-
-export async function completeGoogleRedirectSignIn(): Promise<
-  | { status: 'completed'; mode: 'member' | 'admin'; user: UserProfile; idToken?: string }
-  | { status: 'none' }
-  | { status: 'error'; mode: 'member' | 'admin'; error: string; code?: string }
-> {
-  const pending = hasPendingGoogleRedirect();
-  if (!pending) return { status: 'none' };
-
-  const activeAuth = getSanctuaryAuth();
-  if (!activeAuth || typeof activeAuth !== 'object' || !('app' in activeAuth)) {
-    clearPendingGoogleRedirect();
-    return { status: 'none' };
-  }
-
-  try {
-    const result = await getRedirectResult(activeAuth);
-    if (!result?.user) {
-      return { status: 'none' };
-    }
-    markFirebaseSessionActive();
-    clearActiveGuestUser();
-    const profile = await syncUserProfile(result.user);
-    notifyAuthStateListeners(profile as any);
-    const idToken = pending.mode === 'admin' ? await result.user.getIdToken(true) : undefined;
-    return { status: 'completed', mode: pending.mode, user: profile, idToken };
-  } catch (err: any) {
-    const code = typeof err?.code === 'string' ? err.code : 'auth/unknown';
-    if (code === 'auth/account-exists-with-different-credential') {
-      return {
-        status: 'error',
-        mode: pending.mode,
-        code,
-        error:
-          'An account already exists with this email using a different sign-in method (such as Email Link). Please sign in with that method first.',
-      };
-    }
-    return {
-      status: 'error',
-      mode: pending.mode,
-      code,
-      error: err?.message || 'Google sign-in redirect could not be completed. Please try again.',
-    };
-  } finally {
-    clearPendingGoogleRedirect();
   }
 }
 
@@ -1082,7 +979,6 @@ export async function syncUserProfile(
 // Sign out
 export async function logOut(): Promise<void> {
   clearFirebaseSessionHint();
-  clearPendingGoogleRedirect();
   clearActiveGuestUser();
   clearAdminSession();
   notifyAuthStateListeners(null);

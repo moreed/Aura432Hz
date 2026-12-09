@@ -65,7 +65,6 @@ import { AudioVisualizer, type VisualizerMode } from './components/AudioVisualiz
 import { LoudnessMeterHUD } from './components/LoudnessMeterHUD';
 import { FlatLogo } from './components/FlatLogo';
 import { SacredSocialLinks } from './components/SacredSocialIcons';
-import { AdSenseBanner } from './components/AdSenseBanner';
 import { GlobalBottomPlayerBar } from './components/GlobalBottomPlayerBar';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { FloatingCookieButton } from './components/FloatingCookieButton';
@@ -901,60 +900,6 @@ export default function App() {
         setEmailLinkError(err?.message || 'Unable to verify sign-in link. Please request a fresh link.');
         setIsLoginModalOpen(true);
       });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Complete incoming Google Sign-In redirect lazily (zero Firebase JS downloaded unless redirect marker exists)
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    let hasPendingRedirect = false;
-    try {
-      hasPendingRedirect = Boolean(
-        sessionStorage.getItem('aura_google_redirect_pending') ||
-          localStorage.getItem('aura_google_redirect_pending')
-      );
-    } catch {}
-    if (!hasPendingRedirect) return;
-
-    let cancelled = false;
-    import('./services/firebase')
-      .then(({ completeGoogleRedirectSignIn }) => completeGoogleRedirectSignIn())
-      .then(async (res) => {
-        if (cancelled) return;
-        if (res.status === 'completed') {
-          if (res.mode === 'admin' && res.idToken) {
-            const adminRes = await verifyAdminFirebaseLogin(res.idToken);
-            if (!cancelled) {
-              if (adminRes.success && adminRes.session) {
-                setAdminSession(adminRes.session);
-                setIsAdminLoginModalOpen(false);
-                setActiveTab('admin');
-              } else {
-                setIsAdminLoginModalOpen(true);
-              }
-            }
-          } else {
-            setCurrentUser(res.user);
-            if (isAuthorizedAdminEmail(res.user.email) && res.idToken) {
-              verifyAdminFirebaseLogin(res.idToken).catch(() => {});
-            }
-            if (res.user.totalVisits <= 1) {
-              setIsWelcomeLetterModalOpen(true);
-            }
-          }
-        } else if (res.status === 'error') {
-          if (res.mode === 'admin') {
-            setIsAdminLoginModalOpen(true);
-          } else {
-            setEmailLinkError(res.error);
-            setIsLoginModalOpen(true);
-          }
-        }
-      })
-      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -2211,10 +2156,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Layout Area with Right AdSense Gutter (Optimized for Left-to-Right users) */}
-      <div className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-4 pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))] py-3 md:py-6 flex justify-center items-start gap-4 lg:gap-8 pb-4">
+      {/* Main Layout Area */}
+      <div className="flex-1 w-full max-w-7xl mx-auto px-2 sm:px-4 pl-[max(0.5rem,env(safe-area-inset-left,0px))] pr-[max(0.5rem,env(safe-area-inset-right,0px))] py-3 md:py-6 pb-4">
         {/* Central Sanctuary Content */}
-        <main className={`flex-1 max-w-5xl w-full min-w-0 min-h-[calc(100dvh-140px)] ${isCompactView ? 'space-y-4' : 'space-y-6'}`}>
+        <main className={`w-full min-w-0 min-h-[calc(100dvh-140px)] ${isCompactView ? 'space-y-4' : 'space-y-6'}`}>
           <h1 className="sr-only">Aura 432Hz — Harmonic Resonance &amp; Ambient Meditation Sanctuary</h1>
           {/* Offline Banner when offline */}
         {!isOnline && (
@@ -3300,9 +3245,6 @@ export default function App() {
           </React.Suspense>
         )}
       </main>
-
-      {/* Right Google AdSense Banner Space */}
-      <AdSenseBanner side="right" adSlot="5647382910" />
     </div>
 
       {/* Modals & Fullscreen Overlays (Code-split & mounted strictly on demand) */}

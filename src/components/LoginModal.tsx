@@ -140,58 +140,50 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
   };
 
-  const handleGoogleLogin = async () => {
+  const handleGoogleLogin = () => {
+    const signInPromise = signInWithGoogleOneClick();
     setLoading(true);
     setError(null);
     setUnauthorizedDomain(null);
-    try {
-      const user = await signInWithGoogleOneClick();
-      onUserChange(user);
-      onClose();
-      if (user.totalVisits <= 1 && onOpenWelcomeLetter) {
-        onOpenWelcomeLetter();
-      }
-    } catch (err: any) {
-      if (err?.code === 'auth/redirect-initiated') {
-        return;
-      }
-      console.error('Google login error:', err);
-      if (
-        err?.code === 'auth/unauthorized-domain' ||
-        (err?.message && err.message.includes('unauthorized-domain'))
-      ) {
-        setUnauthorizedDomain(err?.hostname || currentHostname);
-        setError(
-          `Domain authorization required: "${err?.hostname || currentHostname}" is not yet listed in Firebase Console's Authorized Domains.`
-        );
-      } else if (err?.code === 'auth/account-exists-with-different-credential') {
-        setError(
-          err?.message ||
-            'An account already exists with this email using a different sign-in method. Please sign in with your original method.'
-        );
-      } else if (
-        err?.code === 'auth/popup-blocked' ||
-        (err?.message && err.message.includes('popup-blocked'))
-      ) {
-        setError(
-          'Google Sign-In popup was blocked by your browser settings. You can allow popups, or use our instant email login below.'
-        );
-        setActiveTab('email');
-      } else if (err?.code === 'auth/popup-closed-by-user') {
-        setError('Sign-in cancelled (popup was closed).');
-      } else if (
-        err?.code === 'auth/argument-error' ||
-        (err?.message && err.message.includes('auth/argument-error'))
-      ) {
-        setError(
-          'Authentication session parameters could not be initialized. Please refresh the page or try Email Account sign-in.'
-        );
-      } else {
-        setError(err?.message || 'Google Sign-In failed. Please try email login or guest listening.');
-      }
-    } finally {
-      setLoading(false);
-    }
+    signInPromise
+      .then((user) => {
+        onUserChange(user);
+        onClose();
+        if (user.totalVisits <= 1 && onOpenWelcomeLetter) {
+          onOpenWelcomeLetter();
+        }
+      })
+      .catch((err: any) => {
+        console.error('Google login error:', err);
+        if (
+          err?.code === 'auth/unauthorized-domain' ||
+          (err?.message && err.message.includes('unauthorized-domain'))
+        ) {
+          setUnauthorizedDomain(err?.hostname || currentHostname);
+          setError(
+            `Domain authorization required: "${err?.hostname || currentHostname}" is not yet listed in Firebase Console's Authorized Domains.`
+          );
+        } else if (err?.code === 'auth/account-exists-with-different-credential') {
+          setError(
+            err?.message ||
+              'An account already exists with this email using a different sign-in method. Please sign in with your original method.'
+          );
+        } else if (err?.code === 'auth/popup-closed-by-user') {
+          setError('Sign-in cancelled (popup was closed).');
+        } else if (
+          err?.code === 'auth/argument-error' ||
+          (err?.message && err.message.includes('auth/argument-error'))
+        ) {
+          setError(
+            'Authentication session parameters could not be initialized. Please refresh the page or try Email Account sign-in.'
+          );
+        } else {
+          setError(err?.message || 'Google Sign-In failed. Please try email login or guest listening.');
+        }
+      })
+      .finally(() => {
+        setLoading(false);
+      });
   };
 
   const handleSendEmailLink = async (e: React.FormEvent) => {
@@ -450,7 +442,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   </p>
                   <button
                     type="button"
-                    onClick={() => handleGoogleLogin()}
+                    onClick={handleGoogleLogin}
                     className="w-full py-2 px-3 rounded-xl bg-aurora-teal/20 hover:bg-aurora-teal/30 text-aurora-teal text-xs font-semibold border border-aurora-teal/40 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                   >
                     <UserCheck className="w-3.5 h-3.5 text-aurora-teal" />

@@ -897,9 +897,7 @@ html:not(.theme-light) .text-slate-300 {
   .fixed.bottom-0,
   .pointer-events-none,
   [aria-label="Persistent bottom audio player controls"],
-  [title="Return to Sanctuary Home Player"],
-  .adsense-slot,
-  .adsense-gutter {
+  [title="Return to Sanctuary Home Player"] {
     display: none !important;
   }
 

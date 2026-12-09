@@ -1176,15 +1176,17 @@ await test('Auth Repair (Edge Worker): Google Auth HttpOnly Secure cookie sessio
   });
 });
 
-await test('Auth Repair (Client Code Integrity): IndexedDB Firebase rehydration, Google redirect fallback, cross-tab Email Link TTL, strict admin role gating, and Google-only admin UI with zero moreed references', async () => {
+await test('Auth Repair (Client Code Integrity): IndexedDB Firebase rehydration, popup-only Google sign-in, cross-tab Email Link TTL, strict admin role gating, and Google-only admin UI with zero moreed references', async () => {
   const sessionAuthSrc = fs.readFileSync(path.resolve(rootDir, 'src/services/sessionAuth.ts'), 'utf-8');
   assert.ok(sessionAuthSrc.includes('restoreAdminSessionFromServer'), 'sessionAuth.ts must restore HttpOnly admin sessions');
   assert.ok(sessionAuthSrc.includes('aura_fb_session_hint'), 'sessionAuth.ts must check Firebase session hint');
   assert.ok(sessionAuthSrc.includes('firebaseLocalStorageDb'), 'sessionAuth.ts must detect Firebase v12 IndexedDB sessions');
 
   const fbSrc = fs.readFileSync(path.resolve(rootDir, 'src/services/firebase.ts'), 'utf-8');
-  assert.ok(fbSrc.includes('signInWithRedirect'), 'firebase.ts must support Google redirect fallback');
-  assert.ok(fbSrc.includes('getRedirectResult'), 'firebase.ts must complete Google redirect callback');
+  assert.ok(!fbSrc.includes('signInWithRedirect'), 'firebase.ts must not call signInWithRedirect');
+  assert.ok(!fbSrc.includes('getRedirectResult'), 'firebase.ts must not call getRedirectResult');
+  assert.ok(fbSrc.includes('auth/popup-blocked'), 'firebase.ts must map auth/popup-blocked error');
+  assert.ok(fbSrc.includes('auth/operation-not-supported-in-this-environment'), 'firebase.ts must map auth/operation-not-supported-in-this-environment error');
   assert.ok(fbSrc.includes('auth/account-exists-with-different-credential'), 'firebase.ts must handle account-collision errors');
   assert.ok(fbSrc.includes('EMAIL_LINK_TTL_MS'), 'firebase.ts must enforce TTL on cross-tab localStorage Email Link pending state');
   assert.ok(
@@ -1197,7 +1199,7 @@ await test('Auth Repair (Client Code Integrity): IndexedDB Firebase rehydration,
     appSrc.includes('const isAdmin = Boolean(getActiveAdminSession());'),
     'App.tsx isAdmin must require active server-verified admin session'
   );
-  assert.ok(appSrc.includes('completeGoogleRedirectSignIn'), 'App.tsx must lazily complete Google redirect sign-ins');
+  assert.ok(!appSrc.includes('completeGoogleRedirectSignIn'), 'App.tsx must not invoke completeGoogleRedirectSignIn');
 
   const adminDashSrc = fs.readFileSync(path.resolve(rootDir, 'src/components/AdminDashboard.tsx'), 'utf-8');
   assert.ok(

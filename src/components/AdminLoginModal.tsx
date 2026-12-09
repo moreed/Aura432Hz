@@ -135,9 +135,6 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       onSuccess(adminProfile);
       onClose();
     } catch (err: any) {
-      if (err?.code === 'auth/redirect-initiated') {
-        return;
-      }
       if (err?.code === 'auth/popup-closed-by-user') {
         setError('Google sign-in popup was closed before completing.');
       } else if (err?.code === 'auth/unauthorized-domain') {
