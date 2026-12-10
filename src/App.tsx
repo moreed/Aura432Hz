@@ -1180,12 +1180,39 @@ export default function App() {
 
   // Update Nature Sound
   const handleNatureSoundChange = (id: string, enabled: boolean, volume: number) => {
-    const updated = natureSounds.map((s) =>
+    if (id === '__mute_all__' && !enabled) {
+      const updated = natureSoundsRef.current.map((s) => ({ ...s, enabled: false }));
+      natureSoundsRef.current = updated;
+      setNatureSounds(updated);
+      audioEngine.setStagedNatureLevels(Object.fromEntries(updated.map((s) => [s.id, 0])));
+      setCurrentPresetId('');
+      return;
+    }
+    const updated = natureSoundsRef.current.map((s) =>
       s.id === id ? { ...s, enabled, volume } : s
     );
     natureSoundsRef.current = updated;
     setNatureSounds(updated);
-    if (isPlaying) {
+    if (isPlaying || audioEngine.getIsPlaying()) {
+      audioEngine.updateNatureSound(id, enabled, volume, 5.0);
+    } else if (enabled) {
+      setIsPlaying(true);
+      setIsFadingOut(false);
+      sessionStartTimeRef.current = Date.now();
+      audioEngine.cancelFadeOutAndResume();
+      audioEngine
+        .start(2.0, 0)
+        .then(() => {
+          natureSoundsRef.current.forEach((s) => {
+            if (s.enabled) {
+              audioEngine.updateNatureSound(s.id, true, s.volume, 2.0);
+            }
+          });
+        })
+        .catch((err) => {
+          console.error('AudioEngine start error:', err);
+        });
+    } else {
       audioEngine.updateNatureSound(id, enabled, volume, 5.0);
     }
     setCurrentPresetId('');

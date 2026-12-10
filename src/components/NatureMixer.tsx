@@ -723,14 +723,9 @@ const NatureMixerComponent: React.FC<NatureMixerProps> = ({
     const active = sounds
       .filter((s) => s.enabled)
       .map((s) => ({ id: s.id, volume: s.volume }));
-    if (active.length > 0) {
-      previouslyActiveSoundsRef.current = active;
-    }
-    sounds.forEach((s) => {
-      if (s.enabled) {
-        onSoundChange(s.id, false, s.volume);
-      }
-    });
+    if (active.length === 0) return;
+    previouslyActiveSoundsRef.current = active;
+    onSoundChange('__mute_all__', false, 0);
   }, [sounds, onSoundChange]);
 
   const handleUnmuteAll = useCallback(() => {

@@ -196,7 +196,7 @@ export const BlogSection: React.FC<BlogSectionProps> = ({
           <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 text-xs font-semibold">
               <BookOpen className="w-3.5 h-3.5" />
-              <span>Human-Authored Research &amp; Editorial Placeholders</span>
+              <span>Science &amp; Research Archive</span>
             </div>
 
             {/* Launch Editorial Desk & Research Auto-Fetcher Button - Admin & Blog Editor Team Staff */}
