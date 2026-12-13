@@ -53,6 +53,66 @@ const ADMIN_LENGTH_OPTIONS: Array<{ seconds: number; label: string }> = [
   { seconds: 3600, label: '1 hour' },
 ];
 
+const SEGMENT_SECONDS = 20;
+const OVERLAP_SECONDS = 0.25;
+const EXPORT_SAMPLE_RATE = 44100;
+const EXPORT_CHANNELS = 2;
+const SEGMENT_TIMEOUT_MS = 30000;
+const MAX_IN_MEMORY_WAV_BYTES = 60 * 1024 * 1024;
+const LOW_MEMORY_ERROR_MESSAGE =
+  "This device can't finish a 10-minute export. Try the 1-minute clip here, or run it on a laptop.";
+const EXPORT_STOPPED_ERROR_MESSAGE =
+  'The export stopped on this device before it finished. No file was created. Try a shorter length, or run it on a laptop.';
+const WAV_LENGTH_LAPTOP_ERROR_MESSAGE =
+  'WAV at this length needs a laptop. Choose MP3 here.';
+
+function buildWavHeaderBytes(
+  dataByteLength: number,
+  sampleRate = EXPORT_SAMPLE_RATE,
+  channels = EXPORT_CHANNELS
+): Uint8Array {
+  const buf = new ArrayBuffer(44);
+  const view = new DataView(buf);
+  const safeData = Math.max(0, Math.min(0xffffffff - 36, Math.round(dataByteLength)));
+  let pos = 0;
+  const setU16 = (val: number) => {
+    view.setUint16(pos, val, true);
+    pos += 2;
+  };
+  const setU32 = (val: number) => {
+    view.setUint32(pos, val, true);
+    pos += 4;
+  };
+  setU32(0x46464952); // "RIFF"
+  setU32(36 + safeData);
+  setU32(0x45564157); // "WAVE"
+  setU32(0x20746d66); // "fmt "
+  setU32(16);
+  setU16(1);
+  setU16(channels);
+  setU32(sampleRate);
+  setU32(sampleRate * channels * 2);
+  setU16(channels * 2);
+  setU16(16);
+  setU32(0x61746164); // "data"
+  setU32(safeData);
+  return new Uint8Array(buf);
+}
+
+function isFatalDeviceOrContextError(err: unknown): boolean {
+  const name = typeof (err as any)?.name === 'string' ? (err as any).name : '';
+  const msg = typeof (err as any)?.message === 'string' ? (err as any).message.toLowerCase() : '';
+  return (
+    name === 'NotSupportedError' ||
+    name === 'RangeError' ||
+    msg.includes('out of memory') ||
+    msg.includes('oom') ||
+    msg.includes('segment_timeout') ||
+    msg.includes('notsupportederror') ||
+    msg.includes('rangeerror')
+  );
+}
+
 function formatReadyDuration(seconds: number): string {
   if (seconds === 60) return '60.0s';
   const mins = Math.floor(seconds / 60);
@@ -164,6 +224,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
   const [isRendering, setIsRendering] = useState<boolean>(false);
   const [progress, setProgress] = useState<number>(0);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
+  const [streamedReady, setStreamedReady] = useState<boolean>(false);
   const [renderedBlob, setRenderedBlob] = useState<Blob | null>(null);
   const [renderedFileName, setRenderedFileName] = useState<string>('');
   const [renderedSizeMb, setRenderedSizeMb] = useState<string>('');
@@ -184,6 +245,69 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
 
   const isMountedRef = useRef<boolean>(true);
   const downloadUrlRef = useRef<string | null>(null);
+  const isRenderingRef = useRef<boolean>(false);
+  const abortRequestedRef = useRef<boolean>(false);
+  const activeJobIdRef = useRef<number>(0);
+  const activeWorkerRef = useRef<Worker | null>(null);
+  const activeWritableRef = useRef<any>(null);
+  const blockMonitorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopBlockMonitor = useCallback(() => {
+    if (blockMonitorTimerRef.current !== null) {
+      try {
+        clearTimeout(blockMonitorTimerRef.current);
+      } catch {}
+      blockMonitorTimerRef.current = null;
+    }
+  }, []);
+
+  const abortExport = useCallback(() => {
+    abortRequestedRef.current = true;
+    activeJobIdRef.current += 1;
+    stopBlockMonitor();
+
+    const worker = activeWorkerRef.current;
+    if (worker) {
+      activeWorkerRef.current = null;
+      try {
+        worker.postMessage({ type: 'abort' });
+      } catch {}
+      try {
+        worker.terminate();
+      } catch {}
+    }
+
+    const writable = activeWritableRef.current;
+    if (writable) {
+      activeWritableRef.current = null;
+      try {
+        if (typeof writable.abort === 'function') {
+          writable.abort().catch(() => {});
+        } else if (typeof writable.close === 'function') {
+          writable.close().catch(() => {});
+        }
+      } catch {}
+    }
+
+    if (downloadUrlRef.current) {
+      try {
+        URL.revokeObjectURL(downloadUrlRef.current);
+      } catch {}
+      downloadUrlRef.current = null;
+    }
+
+    isRenderingRef.current = false;
+    if (isMountedRef.current) {
+      setIsRendering(false);
+      setProgress(0);
+      setDownloadUrl(null);
+      setStreamedReady(false);
+      setRenderedBlob(null);
+      setHasDownloaded(false);
+      setIsVaultCached(false);
+      setWasFreeRedownload(false);
+    }
+  }, [stopBlockMonitor]);
 
   const refreshVault = useCallback(() => {
     try {
@@ -205,19 +329,34 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
     refreshVault();
     return () => {
       isMountedRef.current = false;
-      if (downloadUrlRef.current) {
-        try {
-          URL.revokeObjectURL(downloadUrlRef.current);
-        } catch {}
-        downloadUrlRef.current = null;
-      }
+      abortExport();
       if (vaultAudioUrl) {
         try {
           URL.revokeObjectURL(vaultAudioUrl);
         } catch {}
       }
     };
-  }, [refreshVault, vaultAudioUrl]);
+  }, [refreshVault, vaultAudioUrl, abortExport]);
+
+  // Abort active export if modal closes or page becomes hidden mid-export
+  useEffect(() => {
+    if (!isOpen && isRenderingRef.current) {
+      abortExport();
+    }
+  }, [isOpen, abortExport]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden' && isRenderingRef.current) {
+        abortExport();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [abortExport]);
 
   // Safe background scroll lock
   useEffect(() => {
@@ -305,6 +444,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
     }
     setRenderedBlob(null);
     setDownloadUrl(null);
+    setStreamedReady(false);
     setHasDownloaded(false);
     setIsVaultCached(false);
     setWasFreeRedownload(false);
@@ -363,21 +503,13 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
       return;
     }
 
-    setIsRendering(true);
-    setProgress(5);
-    setErrorMessage(null);
-
-    const progressTimer =
-      typeof window !== 'undefined'
-        ? window.setInterval(() => {
-            if (!isMountedRef.current) return;
-            setProgress((prev) => {
-              if (prev >= 72) return prev;
-              const step = effectiveDurationSeconds > 300 ? 1 : 2;
-              return Math.min(72, prev + step);
-            });
-          }, 300)
-        : null;
+    // Device memory safety check before starting >= 10 minute exports
+    const devMem =
+      typeof navigator !== 'undefined' ? (navigator as { deviceMemory?: unknown }).deviceMemory : undefined;
+    if (typeof devMem === 'number' && devMem < 4 && effectiveDurationSeconds >= 600) {
+      setErrorMessage(LOW_MEMORY_ERROR_MESSAGE);
+      return;
+    }
 
     const activeList = safeActiveNatureSounds
       .filter((s) => s && s.enabled)
@@ -387,6 +519,426 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
       .replace(/[^a-zA-Z0-9]/g, '_')
       .slice(0, 24);
     const requestedFileName = `Aura432Hz-${cleanPresetName}-${safeBaseFreq}Hz-${durationMinutes}m.${effectiveFormat}`;
+
+    const prepareWavWritableIfSupported = async (
+      targetFileName: string
+    ): Promise<{ writable: any | null; cancelled: boolean }> => {
+      const expectedWavBytes =
+        44 + Math.round(effectiveDurationSeconds * EXPORT_SAMPLE_RATE) * EXPORT_CHANNELS * 2;
+      if (typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
+        try {
+          const handle = await (window as any).showSaveFilePicker({
+            suggestedName: targetFileName,
+            types: [
+              {
+                description: '16-bit 44.1kHz Studio WAV Audio',
+                accept: { 'audio/wav': ['.wav'] },
+              },
+            ],
+          });
+          const writable = await handle.createWritable();
+          await writable.write(buildWavHeaderBytes(0));
+          return { writable, cancelled: false };
+        } catch (pickerErr: any) {
+          if (pickerErr?.name === 'AbortError') {
+            return { writable: null, cancelled: true };
+          }
+          console.debug('showSaveFilePicker unavailable for streaming WAV, checking memory cap:', pickerErr);
+        }
+      }
+      if (expectedWavBytes >= MAX_IN_MEMORY_WAV_BYTES) {
+        setErrorMessage(WAV_LENGTH_LAPTOP_ERROR_MESSAGE);
+        return { writable: null, cancelled: true };
+      }
+      return { writable: null, cancelled: false };
+    };
+
+    // For WAV without File System Access API, block >= 60MB before recording download or starting
+    let initialWavWritable: any = null;
+    if (effectiveFormat === 'wav') {
+      const prep = await prepareWavWritableIfSupported(requestedFileName);
+      if (prep.cancelled) return;
+      initialWavWritable = prep.writable;
+    }
+
+    abortRequestedRef.current = false;
+    const jobId = activeJobIdRef.current + 1;
+    activeJobIdRef.current = jobId;
+    isRenderingRef.current = true;
+    setIsRendering(true);
+    setProgress(2);
+    setErrorMessage(null);
+    setStreamedReady(false);
+
+    if (initialWavWritable) {
+      activeWritableRef.current = initialWavWritable;
+    }
+
+    const yieldToUiFrame = () =>
+      new Promise<void>((resolve) => {
+        if (
+          typeof document !== 'undefined' &&
+          document.visibilityState === 'visible' &&
+          typeof requestAnimationFrame === 'function'
+        ) {
+          requestAnimationFrame(() => resolve());
+        } else {
+          setTimeout(() => resolve(), 0);
+        }
+      });
+
+    const withTimeout = <T,>(promise: Promise<T>, ms: number, tag: string): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(new Error(`SEGMENT_TIMEOUT: ${tag}`));
+        }, ms);
+        promise.then(
+          (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
+
+    const renderOptions = {
+      baseFreq: safeBaseFreq,
+      brainwaveMode,
+      musicalMode: effectiveMusicalMode,
+      musicalVolume: effectiveMusicalVolume,
+      musicalModeStyle: audioEngine.getMusicalModeStyle(),
+      fadeInSeconds: DOWNLOAD_FADE_IN_SECONDS,
+      fadeOutSeconds: DOWNLOAD_FADE_OUT_SECONDS,
+    };
+
+    const runSegmentedExportJob = async (
+      runFormat: ExportAudioFormat,
+      preOpenedWritable: any = null
+    ): Promise<{
+      actualFormat: ExportAudioFormat;
+      blob: Blob | null;
+      streamedToFile: boolean;
+      outputBytes: number;
+      renderMs: number;
+      encodeMs: number;
+      samplesFed: number;
+      totalSegments: number;
+      longestBlockMs: number;
+      heapBaseMB: number | null;
+      peakHeapMB: number | null;
+    }> => {
+      const totalSamples = Math.max(1, Math.round(effectiveDurationSeconds * EXPORT_SAMPLE_RATE));
+      const segmentSamples = Math.round(SEGMENT_SECONDS * EXPORT_SAMPLE_RATE);
+      const overlapSamples = Math.round(OVERLAP_SECONDS * EXPORT_SAMPLE_RATE);
+      const totalSegments = Math.max(1, Math.ceil(effectiveDurationSeconds / SEGMENT_SECONDS));
+
+      const perfMem = typeof performance !== 'undefined' ? (performance as any).memory : undefined;
+      const readHeapMB = (): number | null => {
+        if (!perfMem || typeof perfMem.usedJSHeapSize !== 'number') return null;
+        return Number((perfMem.usedJSHeapSize / (1024 * 1024)).toFixed(2));
+      };
+      const heapBaseMB = readHeapMB();
+      let peakHeapMB = heapBaseMB;
+      const sampleHeap = () => {
+        const cur = readHeapMB();
+        if (cur !== null && (peakHeapMB === null || cur > peakHeapMB)) {
+          peakHeapMB = cur;
+        }
+      };
+
+      // Measure main-thread event-loop blocking during the export loop
+      let longestBlockMs = 0;
+      let expectedProbeTs = 0;
+      const tickBlockProbe = () => {
+        if (abortRequestedRef.current || activeJobIdRef.current !== jobId) return;
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const blockMs = Math.max(0, now - expectedProbeTs);
+        if (blockMs > longestBlockMs) longestBlockMs = blockMs;
+        expectedProbeTs = now + 16;
+        sampleHeap();
+        blockMonitorTimerRef.current = setTimeout(tickBlockProbe, 16);
+      };
+      const startBlockMonitor = () => {
+        expectedProbeTs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 16;
+        blockMonitorTimerRef.current = setTimeout(tickBlockProbe, 16);
+      };
+
+      let worker: Worker;
+      try {
+        worker = new Worker(
+          new URL('../workers/audioExportEncoder.worker.ts', import.meta.url),
+          { type: 'module' }
+        );
+      } catch (workerCreateErr: any) {
+        stopBlockMonitor();
+        const err: any = new Error(workerCreateErr?.message || 'Failed to start audio encoder worker.');
+        err.name = workerCreateErr?.name || 'Error';
+        throw err;
+      }
+      activeWorkerRef.current = worker;
+
+      const sendWorkerMsg = (
+        msg: any,
+        transfer: Transferable[],
+        expectedType: 'ready' | 'encoded' | 'finished',
+        timeoutMs: number
+      ): Promise<any> =>
+        new Promise((resolve, reject) => {
+          if (abortRequestedRef.current || activeJobIdRef.current !== jobId) {
+            reject(new Error('EXPORT_ABORTED'));
+            return;
+          }
+          const timer = setTimeout(() => {
+            cleanup();
+            reject(new Error(`SEGMENT_TIMEOUT: worker ${expectedType}`));
+          }, timeoutMs);
+
+          const onMessage = (e: MessageEvent) => {
+            const data = e.data;
+            if (!data) return;
+            if (data.type === 'error') {
+              cleanup();
+              const workerErr: any = new Error(data.message || 'Worker encoding failed.');
+              workerErr.fromWorker = true;
+              reject(workerErr);
+              return;
+            }
+            if (data.type === 'aborted') {
+              cleanup();
+              reject(new Error('EXPORT_ABORTED'));
+              return;
+            }
+            if (data.type === expectedType) {
+              cleanup();
+              resolve(data);
+            }
+          };
+
+          const onError = (e: ErrorEvent) => {
+            cleanup();
+            const workerErr: any = new Error(e?.message || 'Worker runtime error.');
+            workerErr.fromWorker = true;
+            reject(workerErr);
+          };
+
+          const cleanup = () => {
+            clearTimeout(timer);
+            worker.removeEventListener('message', onMessage);
+            worker.removeEventListener('error', onError);
+          };
+
+          worker.addEventListener('message', onMessage);
+          worker.addEventListener('error', onError);
+          try {
+            worker.postMessage(msg, transfer);
+          } catch (postErr) {
+            cleanup();
+            reject(postErr);
+          }
+        });
+
+      let renderMs = 0;
+      let encodeMs = 0;
+      let samplesFed = 0;
+      let totalPcmOrMp3Bytes = 0;
+      const inMemoryParts: Uint8Array[] = [];
+      if (runFormat === 'wav' && !preOpenedWritable) {
+        inMemoryParts.push(buildWavHeaderBytes(totalSamples * EXPORT_CHANNELS * 2));
+      }
+
+      try {
+        await sendWorkerMsg(
+          {
+            type: 'init',
+            format: runFormat,
+            sampleRate: EXPORT_SAMPLE_RATE,
+            channels: EXPORT_CHANNELS,
+            totalSamples,
+            segmentSamples,
+            overlapSamples,
+          },
+          [],
+          'ready',
+          SEGMENT_TIMEOUT_MS
+        );
+
+        if (abortRequestedRef.current || activeJobIdRef.current !== jobId) {
+          throw new Error('EXPORT_ABORTED');
+        }
+        if (isMountedRef.current) setProgress((prev) => Math.max(prev, 5));
+        startBlockMonitor();
+
+        for (let segIdx = 0; segIdx < totalSegments; segIdx++) {
+          if (abortRequestedRef.current || activeJobIdRef.current !== jobId) {
+            throw new Error('EXPORT_ABORTED');
+          }
+
+          const startSec = segIdx * SEGMENT_SECONDS;
+          const segSec = Math.min(SEGMENT_SECONDS, Math.max(0.05, effectiveDurationSeconds - startSec));
+          const isLast = segIdx === totalSegments - 1;
+          const overlapSec = isLast ? 0 : OVERLAP_SECONDS;
+          const samplesToAppend = isLast
+            ? Math.max(0, totalSamples - segIdx * segmentSamples)
+            : Math.min(segmentSamples, totalSamples - segIdx * segmentSamples);
+
+          const tRender0 = performance.now();
+          const segAudio = await withTimeout(
+            audioEngine.renderOfflineSegment(
+              startSec,
+              segSec,
+              overlapSec,
+              effectiveDurationSeconds,
+              activeList,
+              renderOptions
+            ),
+            SEGMENT_TIMEOUT_MS,
+            `render segment ${segIdx + 1}/${totalSegments}`
+          );
+          renderMs += performance.now() - tRender0;
+
+          if (abortRequestedRef.current || activeJobIdRef.current !== jobId) {
+            throw new Error('EXPORT_ABORTED');
+          }
+
+          if (isMountedRef.current) {
+            const renderPct =
+              5 + Math.round(((segIdx + 1) / totalSegments) * 75 + (samplesFed / totalSamples) * 19);
+            setProgress((prev) => Math.max(prev, Math.min(99, renderPct)));
+          }
+
+          const tEncode0 = performance.now();
+          const encodedMsg = await sendWorkerMsg(
+            {
+              type: 'segment',
+              left: segAudio.left,
+              right: segAudio.right,
+              samplesToAppend,
+              isLast,
+            },
+            [segAudio.left.buffer, segAudio.right.buffer],
+            'encoded',
+            SEGMENT_TIMEOUT_MS
+          );
+          encodeMs += performance.now() - tEncode0;
+
+          if (abortRequestedRef.current || activeJobIdRef.current !== jobId) {
+            throw new Error('EXPORT_ABORTED');
+          }
+
+          const segBytes: Uint8Array =
+            encodedMsg.bytes instanceof Uint8Array
+              ? encodedMsg.bytes
+              : new Uint8Array(encodedMsg.bytes || 0);
+          totalPcmOrMp3Bytes += segBytes.byteLength;
+
+          if (runFormat === 'wav' && preOpenedWritable) {
+            await preOpenedWritable.write(segBytes);
+          } else if (segBytes.byteLength > 0) {
+            inMemoryParts.push(segBytes);
+          }
+
+          samplesFed =
+            typeof encodedMsg.samplesDone === 'number'
+              ? encodedMsg.samplesDone
+              : samplesFed + samplesToAppend;
+
+          if (isMountedRef.current) {
+            const encodePct =
+              5 + Math.round(((segIdx + 1) / totalSegments) * 75 + (samplesFed / totalSamples) * 19);
+            setProgress((prev) => Math.max(prev, Math.min(99, encodePct)));
+          }
+
+          sampleHeap();
+          await yieldToUiFrame();
+          if (abortRequestedRef.current || activeJobIdRef.current !== jobId) {
+            throw new Error('EXPORT_ABORTED');
+          }
+        }
+
+        const tFinish0 = performance.now();
+        const finishMsg = await sendWorkerMsg({ type: 'finish' }, [], 'finished', SEGMENT_TIMEOUT_MS);
+        encodeMs += performance.now() - tFinish0;
+
+        if (abortRequestedRef.current || activeJobIdRef.current !== jobId) {
+          throw new Error('EXPORT_ABORTED');
+        }
+
+        const finalBytes: Uint8Array =
+          finishMsg.bytes instanceof Uint8Array
+            ? finishMsg.bytes
+            : new Uint8Array(finishMsg.bytes || 0);
+        if (finalBytes.byteLength > 0) {
+          totalPcmOrMp3Bytes += finalBytes.byteLength;
+          if (runFormat === 'mp3') {
+            inMemoryParts.push(finalBytes);
+          }
+        }
+        if (typeof finishMsg.samplesDone === 'number') {
+          samplesFed = finishMsg.samplesDone;
+        }
+
+        if (activeWorkerRef.current === worker) {
+          activeWorkerRef.current = null;
+        }
+        try {
+          worker.terminate();
+        } catch {}
+        stopBlockMonitor();
+        sampleHeap();
+
+        if (runFormat === 'wav' && preOpenedWritable) {
+          const patchedHeader = buildWavHeaderBytes(totalPcmOrMp3Bytes);
+          await preOpenedWritable.write({ type: 'seek', position: 0 });
+          await preOpenedWritable.write(patchedHeader);
+          await preOpenedWritable.close();
+          if (activeWritableRef.current === preOpenedWritable) {
+            activeWritableRef.current = null;
+          }
+          return {
+            actualFormat: 'wav',
+            blob: null,
+            streamedToFile: true,
+            outputBytes: 44 + totalPcmOrMp3Bytes,
+            renderMs,
+            encodeMs,
+            samplesFed,
+            totalSegments,
+            longestBlockMs,
+            heapBaseMB,
+            peakHeapMB,
+          };
+        }
+
+        const blob = new Blob(inMemoryParts as unknown as BlobPart[], {
+          type: runFormat === 'mp3' ? 'audio/mp3' : 'audio/wav',
+        });
+        return {
+          actualFormat: runFormat,
+          blob,
+          streamedToFile: false,
+          outputBytes: blob.size,
+          renderMs,
+          encodeMs,
+          samplesFed,
+          totalSegments,
+          longestBlockMs,
+          heapBaseMB,
+          peakHeapMB,
+        };
+      } catch (jobErr) {
+        stopBlockMonitor();
+        if (activeWorkerRef.current === worker) {
+          activeWorkerRef.current = null;
+        }
+        try {
+          worker.terminate();
+        } catch {}
+        throw jobErr;
+      }
+    };
 
     try {
       // Pre-flight authorization on the server BEFORE generating/saving audio
@@ -399,76 +951,91 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
         format: effectiveFormat,
       });
 
+      if (abortRequestedRef.current || activeJobIdRef.current !== jobId) return;
+
       if (isMountedRef.current) {
         setQuota(recordResult.quota);
         setWasFreeRedownload(recordResult.alreadyUnlocked);
+        setProgress((prev) => Math.max(prev, 4));
       }
 
-      const updateProgress = (p: number) => {
-        if (isMountedRef.current) {
-          setProgress((prev) => Math.max(prev, p));
-        }
-      };
-
-      const renderOptions = {
-        format: effectiveFormat,
-        baseFreq: safeBaseFreq,
-        brainwaveMode,
-        musicalMode: effectiveMusicalMode,
-        musicalVolume: effectiveMusicalVolume,
-        musicalModeStyle: audioEngine.getMusicalModeStyle(),
-        fadeInSeconds: DOWNLOAD_FADE_IN_SECONDS,
-        fadeOutSeconds: DOWNLOAD_FADE_OUT_SECONDS,
-      };
-
-      let renderResult: { blob: Blob; format: 'wav' | 'mp3'; mimeType: string; extension: string };
+      let jobResult: Awaited<ReturnType<typeof runSegmentedExportJob>>;
       try {
-        renderResult = await audioEngine.renderOfflineAudio(
-          effectiveDurationSeconds,
-          activeList,
-          updateProgress,
-          renderOptions
-        );
-      } catch (renderErr) {
-        if (effectiveFormat === 'mp3') {
-          console.warn('MP3 encoding threw, falling back to WAV:', renderErr);
-          renderResult = await audioEngine.renderOfflineAudio(
-            effectiveDurationSeconds,
-            activeList,
-            updateProgress,
-            { ...renderOptions, format: 'wav' }
-          );
+        jobResult = await runSegmentedExportJob(effectiveFormat, initialWavWritable);
+      } catch (primaryErr: any) {
+        if (
+          abortRequestedRef.current ||
+          activeJobIdRef.current !== jobId ||
+          primaryErr?.message === 'EXPORT_ABORTED'
+        ) {
+          return;
+        }
+        if (effectiveFormat === 'mp3' && !isFatalDeviceOrContextError(primaryErr)) {
+          console.warn('MP3 worker encoding failed, falling back to WAV:', primaryErr);
+          const fallbackFileName = `Aura432Hz-${cleanPresetName}-${safeBaseFreq}Hz-${durationMinutes}m.wav`;
+          const prep = await prepareWavWritableIfSupported(fallbackFileName);
+          if (prep.cancelled) {
+            abortExport();
+            return;
+          }
+          if (prep.writable) {
+            activeWritableRef.current = prep.writable;
+          }
+          jobResult = await runSegmentedExportJob('wav', prep.writable);
         } else {
-          throw renderErr;
+          throw primaryErr;
         }
       }
 
-      const actualFormat: ExportAudioFormat = renderResult.format === 'mp3' ? 'mp3' : 'wav';
+      if (abortRequestedRef.current || activeJobIdRef.current !== jobId) return;
+
+      const actualFormat: ExportAudioFormat = jobResult.actualFormat;
       const fileName = `Aura432Hz-${cleanPresetName}-${safeBaseFreq}Hz-${durationMinutes}m.${actualFormat}`;
-      const blob = renderResult.blob;
+      const sizeMb = (jobResult.outputBytes / (1024 * 1024)).toFixed(1);
+
+      console.info(
+        '[AuraExport]',
+        JSON.stringify({
+          format: actualFormat,
+          seconds: effectiveDurationSeconds,
+          segments: jobResult.totalSegments,
+          renderMs: Math.round(jobResult.renderMs),
+          encodeMs: Math.round(jobResult.encodeMs),
+          longestBlockMs: Number(jobResult.longestBlockMs.toFixed(1)),
+          heapBaseMB: jobResult.heapBaseMB,
+          peakHeapMB: jobResult.peakHeapMB,
+          outputMB: Number((jobResult.outputBytes / (1024 * 1024)).toFixed(2)),
+          samplesFed: jobResult.samplesFed,
+          measuredSec: Number((jobResult.samplesFed / EXPORT_SAMPLE_RATE).toFixed(1)),
+        })
+      );
 
       if (downloadUrlRef.current) {
         try {
           URL.revokeObjectURL(downloadUrlRef.current);
         } catch {}
+        downloadUrlRef.current = null;
       }
 
-      const url = URL.createObjectURL(blob);
-      downloadUrlRef.current = url;
-      const sizeMb = (blob.size / (1024 * 1024)).toFixed(1);
+      const url = jobResult.blob ? URL.createObjectURL(jobResult.blob) : null;
+      if (url) {
+        downloadUrlRef.current = url;
+      }
 
       if (isMountedRef.current) {
         setDownloadUrl(url);
-        setRenderedBlob(blob);
+        setStreamedReady(jobResult.streamedToFile);
+        setRenderedBlob(jobResult.blob);
         setRenderedFileName(fileName);
         setRenderedSizeMb(sizeMb);
         setRenderedFormat(actualFormat);
         setRenderedDurationSeconds(effectiveDurationSeconds);
+        setHasDownloaded(jobResult.streamedToFile);
         setProgress(100);
       }
 
       // Cache unlocked <= 60s clip into Offline Vault (skip > 60s exports to protect browser storage)
-      if (effectiveDurationSeconds <= DOWNLOAD_CLIP_SECONDS) {
+      if (jobResult.blob && effectiveDurationSeconds <= DOWNLOAD_CLIP_SECONDS) {
         try {
           await offlineVault.saveTrack(
             {
@@ -481,7 +1048,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
               baseFreq: safeBaseFreq,
               brainwaveMode: safeBrainwaveModeName,
             },
-            blob
+            jobResult.blob
           );
           refreshVault();
           if (isMountedRef.current) {
@@ -492,11 +1059,20 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
         }
       }
 
-      // Immediately save/download file for the user
-      await triggerSafeDownloadForBlob(blob, fileName, actualFormat);
+      if (jobResult.blob) {
+        await triggerSafeDownloadForBlob(jobResult.blob, fileName, actualFormat);
+      }
     } catch (err: any) {
+      if (
+        abortRequestedRef.current ||
+        activeJobIdRef.current !== jobId ||
+        err?.message === 'EXPORT_ABORTED'
+      ) {
+        return;
+      }
       console.error('Offline export error:', err);
       if (err instanceof SignInRequiredError) {
+        abortExport();
         if (onOpenLogin) {
           onClose();
           onOpenLogin();
@@ -504,6 +1080,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
         return;
       }
       if (err instanceof DownloadLimitReachedError) {
+        abortExport();
         if (isMountedRef.current) {
           setQuota(err.quota);
           setErrorMessage(DOWNLOAD_DEPLETED_MESSAGE);
@@ -511,23 +1088,24 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
         return;
       }
       if (err instanceof QuotaUnavailableError) {
+        abortExport();
         if (isMountedRef.current) {
           setQuota(err.quota);
           setErrorMessage(err.message || DOWNLOAD_UNAVAILABLE_MESSAGE);
         }
         return;
       }
+      abortExport();
       if (isMountedRef.current) {
-        setErrorMessage(
-          err?.message || `Failed to synthesize ${durationDisplayLabel} audio clip. Please try again.`
-        );
+        setErrorMessage(EXPORT_STOPPED_ERROR_MESSAGE);
       }
     } finally {
-      if (progressTimer !== null) {
-        clearInterval(progressTimer);
-      }
-      if (isMountedRef.current) {
-        setIsRendering(false);
+      stopBlockMonitor();
+      if (activeJobIdRef.current === jobId) {
+        isRenderingRef.current = false;
+        if (isMountedRef.current) {
+          setIsRendering(false);
+        }
       }
     }
   };
@@ -649,6 +1227,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
       downloadUrlRef.current = null;
     }
     setDownloadUrl(null);
+    setStreamedReady(false);
     setRenderedBlob(null);
     setErrorMessage(null);
     setProgress(0);
@@ -756,15 +1335,20 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
       aria-labelledby="export-modal-title"
       className="fixed inset-0 z-[110] flex items-center justify-center p-2.5 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto overscroll-contain animate-fade-in"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isRendering) onClose();
+        if (e.target === e.currentTarget) {
+          if (isRenderingRef.current) abortExport();
+          onClose();
+        }
       }}
     >
       <div className="relative w-full max-w-xl bg-slate-900 border border-slate-700/80 rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-2xl text-left max-h-[92dvh] overflow-y-auto overscroll-contain my-auto">
         <button
           type="button"
-          onClick={onClose}
-          disabled={isRendering}
-          className="absolute top-4 right-4 w-9 h-9 inline-flex items-center justify-center text-slate-400 hover:text-slate-200 rounded-xl hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40"
+          onClick={() => {
+            if (isRenderingRef.current) abortExport();
+            onClose();
+          }}
+          className="absolute top-4 right-4 w-9 h-9 inline-flex items-center justify-center text-slate-400 hover:text-slate-200 rounded-xl hover:bg-slate-800 transition-colors cursor-pointer"
           title="Close Dialog"
           aria-label="Close export dialog"
         >
@@ -980,7 +1564,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
               )}
 
               {/* RENDERED CLIP READY STATE */}
-              {downloadUrl ? (
+              {downloadUrl || streamedReady ? (
                 <div className="p-4 rounded-2xl bg-gradient-to-b from-emerald-950/60 to-slate-950 border border-emerald-500/50 space-y-3.5 animate-in fade-in">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-2.5">
@@ -1009,22 +1593,24 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                     </button>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] text-slate-400">
-                      <span className="flex items-center gap-1 text-slate-300">
-                        <Play className="w-3 h-3 text-emerald-400" />
-                        <span>Clip Preview ({formatReadyDuration(renderedDurationSeconds)}):</span>
-                      </span>
-                      <span className="text-[10px] font-mono text-emerald-400">
-                        0.5s fade-in • 1.5s fade-out • {renderedFormat === 'mp3' ? 'Compact MP3 Audio (128kbps)' : '16-bit 44.1kHz Studio WAV Audio'}
-                      </span>
+                  {downloadUrl && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span className="flex items-center gap-1 text-slate-300">
+                          <Play className="w-3 h-3 text-emerald-400" />
+                          <span>Clip Preview ({formatReadyDuration(renderedDurationSeconds)}):</span>
+                        </span>
+                        <span className="text-[10px] font-mono text-emerald-400">
+                          0.5s fade-in • 1.5s fade-out • {renderedFormat === 'mp3' ? 'Compact MP3 Audio (128kbps)' : '16-bit 44.1kHz Studio WAV Audio'}
+                        </span>
+                      </div>
+                      <audio
+                        controls
+                        src={downloadUrl}
+                        className="w-full h-8 rounded-lg accent-aurora-teal bg-slate-950 border border-slate-800"
+                      />
                     </div>
-                    <audio
-                      controls
-                      src={downloadUrl}
-                      className="w-full h-8 rounded-lg accent-aurora-teal bg-slate-950 border border-slate-800"
-                    />
-                  </div>
+                  )}
 
                   {isVaultCached && (
                     <div className="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/30 flex items-center justify-between text-xs text-emerald-300">
@@ -1046,6 +1632,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                     <button
                       type="button"
                       onClick={handleSafeDownload}
+                      disabled={!renderedBlob && hasDownloaded}
                       className="w-full flex-1 py-3 px-4 bg-gradient-to-r from-emerald-500 via-teal-400 to-aurora-teal hover:opacity-95 text-midnight font-bold text-xs rounded-xl shadow-lg shadow-emerald-500/20 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-98 text-center"
                     >
                       {hasDownloaded ? (
@@ -1063,7 +1650,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                       )}
                     </button>
 
-                    {canShare && (
+                    {canShare && renderedBlob && (
                       <button
                         type="button"
                         onClick={handleShareFile}
@@ -1223,9 +1810,14 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                   <div className="flex items-center gap-2.5 pt-1">
                     <button
                       type="button"
-                      onClick={onClose}
-                      disabled={isRendering}
-                      className="flex-1 py-3 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-300 text-xs font-semibold rounded-xl border border-slate-700 transition-colors cursor-pointer"
+                      onClick={() => {
+                        if (isRenderingRef.current) {
+                          abortExport();
+                        } else {
+                          onClose();
+                        }
+                      }}
+                      className="flex-1 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-xl border border-slate-700 transition-colors cursor-pointer"
                     >
                       Cancel
                     </button>
