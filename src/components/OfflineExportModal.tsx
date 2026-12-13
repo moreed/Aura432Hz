@@ -45,6 +45,21 @@ import { ConfirmDialog } from './ConfirmDialog';
 
 export type ExportAudioFormat = 'wav' | 'mp3';
 
+const ADMIN_LENGTH_OPTIONS: Array<{ seconds: number; label: string }> = [
+  { seconds: 60, label: '1 minute' },
+  { seconds: 300, label: '5 minutes' },
+  { seconds: 600, label: '10 minutes' },
+  { seconds: 1800, label: '30 minutes' },
+  { seconds: 3600, label: '1 hour' },
+];
+
+function formatReadyDuration(seconds: number): string {
+  if (seconds === 60) return '60.0s';
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.round(seconds % 60);
+  return `${mins}m ${secs}s`;
+}
+
 interface OfflineExportModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -144,12 +159,16 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
   }, [isOpen, refreshQuota]);
 
   // Render & Download States
+  const [selectedFormat, setSelectedFormat] = useState<ExportAudioFormat>('wav');
+  const [selectedDurationSeconds, setSelectedDurationSeconds] = useState<number>(DOWNLOAD_CLIP_SECONDS);
   const [isRendering, setIsRendering] = useState<boolean>(false);
   const [progress, setProgress] = useState<number>(0);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [renderedBlob, setRenderedBlob] = useState<Blob | null>(null);
   const [renderedFileName, setRenderedFileName] = useState<string>('');
   const [renderedSizeMb, setRenderedSizeMb] = useState<string>('');
+  const [renderedFormat, setRenderedFormat] = useState<ExportAudioFormat>('wav');
+  const [renderedDurationSeconds, setRenderedDurationSeconds] = useState<number>(DOWNLOAD_CLIP_SECONDS);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [canShare, setCanShare] = useState<boolean>(false);
   const [hasDownloaded, setHasDownloaded] = useState<boolean>(false);
@@ -248,19 +267,42 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
       ? musicalVolume
       : audioEngine.getMusicalModeVolume();
 
-  const currentTrackId = useMemo(
-    () =>
-      buildCanonicalTrackId({
-        baseFreq: safeBaseFreq,
-        brainwaveMode,
-        isMusicalMode: effectiveMusicalMode,
-        activeNatureSounds: safeActiveNatureSounds,
-      }),
-    [safeBaseFreq, brainwaveMode, effectiveMusicalMode, safeActiveNatureSounds]
-  );
+  const isAdminAccount = Boolean(isAdminByProps || quota.isAdmin);
+  const effectiveFormat: ExportAudioFormat = selectedFormat === 'mp3' ? 'mp3' : 'wav';
+  const effectiveDurationSeconds = isAdminAccount ? selectedDurationSeconds : DOWNLOAD_CLIP_SECONDS;
 
-  // Clear rendered preview if tone configuration changes
   useEffect(() => {
+    if (!isAdminAccount && selectedDurationSeconds !== DOWNLOAD_CLIP_SECONDS) {
+      setSelectedDurationSeconds(DOWNLOAD_CLIP_SECONDS);
+    }
+  }, [isAdminAccount, selectedDurationSeconds]);
+
+  const currentTrackId = useMemo(() => {
+    const baseTrackId = buildCanonicalTrackId({
+      baseFreq: safeBaseFreq,
+      brainwaveMode,
+      isMusicalMode: effectiveMusicalMode,
+      activeNatureSounds: safeActiveNatureSounds,
+    });
+    const suffix = `|${effectiveDurationSeconds}s|${effectiveFormat}`;
+    return `${baseTrackId.slice(0, Math.max(1, 200 - suffix.length))}${suffix}`;
+  }, [
+    safeBaseFreq,
+    brainwaveMode,
+    effectiveMusicalMode,
+    safeActiveNatureSounds,
+    effectiveDurationSeconds,
+    effectiveFormat,
+  ]);
+
+  // Clear rendered preview if tone configuration, length, or format changes
+  useEffect(() => {
+    if (downloadUrlRef.current) {
+      try {
+        URL.revokeObjectURL(downloadUrlRef.current);
+      } catch {}
+      downloadUrlRef.current = null;
+    }
     setRenderedBlob(null);
     setDownloadUrl(null);
     setHasDownloaded(false);
@@ -271,7 +313,6 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
 
   if (!isOpen) return null;
 
-  const isAdminAccount = Boolean(isAdminByProps || quota.isAdmin);
   const isSignedIn = isAdminAccount || (hasMemberProfile && quota.isSignedIn);
   const isQuotaUnavailable = !isAdminAccount && isSignedIn && quota.status === 'unavailable';
   const isQuotaSyncing =
@@ -292,8 +333,17 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
   const isQuotaDepleted =
     !isAdminAccount && isSignedIn && quota.status === 'ready' && safeRemainingTracks <= 0;
 
-  // Estimated 60.0s 16-bit 44.1kHz stereo WAV size (~10.1 MB)
-  const estimatedMb = ((DOWNLOAD_CLIP_SECONDS * 44100 * 2 * 2) / (1024 * 1024)).toFixed(1);
+  const durationMinutes = Math.max(1, Math.round(effectiveDurationSeconds / 60));
+  const durationShortLabel =
+    effectiveDurationSeconds === DOWNLOAD_CLIP_SECONDS ? '60s' : `${durationMinutes}m`;
+  const durationDisplayLabel = formatReadyDuration(effectiveDurationSeconds);
+
+  // Estimated size: WAV (16-bit 44.1kHz stereo) vs MP3 (128 kbps)
+  const estimatedMb = (
+    effectiveFormat === 'mp3'
+      ? (effectiveDurationSeconds * 128000) / 8 / (1024 * 1024)
+      : (effectiveDurationSeconds * 44100 * 2 * 2) / (1024 * 1024)
+  ).toFixed(1);
 
   const handleExport = async (allowUnlockedRedownload = false) => {
     if (!isSignedIn) {
@@ -317,6 +367,18 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
     setProgress(5);
     setErrorMessage(null);
 
+    const progressTimer =
+      typeof window !== 'undefined'
+        ? window.setInterval(() => {
+            if (!isMountedRef.current) return;
+            setProgress((prev) => {
+              if (prev >= 72) return prev;
+              const step = effectiveDurationSeconds > 300 ? 1 : 2;
+              return Math.min(72, prev + step);
+            });
+          }, 300)
+        : null;
+
     const activeList = safeActiveNatureSounds
       .filter((s) => s && s.enabled)
       .map((s) => ({ id: s.id, volume: s.volume }));
@@ -324,7 +386,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
     const cleanPresetName = (safePresetName || 'SanctuarySession')
       .replace(/[^a-zA-Z0-9]/g, '_')
       .slice(0, 24);
-    const fileName = `Aura432Hz-${cleanPresetName}-${safeBaseFreq}Hz-60s.wav`;
+    const requestedFileName = `Aura432Hz-${cleanPresetName}-${safeBaseFreq}Hz-${durationMinutes}m.${effectiveFormat}`;
 
     try {
       // Pre-flight authorization on the server BEFORE generating/saving audio
@@ -333,8 +395,8 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
         freqHz: safeBaseFreq,
         brainwaveMode: safeBrainwaveModeName,
         presetName: safePresetName,
-        fileName,
-        format: 'wav',
+        fileName: requestedFileName,
+        format: effectiveFormat,
       });
 
       if (isMountedRef.current) {
@@ -342,26 +404,49 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
         setWasFreeRedownload(recordResult.alreadyUnlocked);
       }
 
-      // Render exact 60.0s WAV clip from 0.0s with 0.5s fade-in and 1.5s fade-out
-      const renderResult = await audioEngine.renderOfflineAudio(
-        DOWNLOAD_CLIP_SECONDS,
-        activeList,
-        (p) => {
-          if (isMountedRef.current) setProgress(p);
-        },
-        {
-          format: 'wav',
-          baseFreq: safeBaseFreq,
-          brainwaveMode,
-          musicalMode: effectiveMusicalMode,
-          musicalVolume: effectiveMusicalVolume,
-          musicalModeStyle: audioEngine.getMusicalModeStyle(),
-          fadeInSeconds: DOWNLOAD_FADE_IN_SECONDS,
-          fadeOutSeconds: DOWNLOAD_FADE_OUT_SECONDS,
+      const updateProgress = (p: number) => {
+        if (isMountedRef.current) {
+          setProgress((prev) => Math.max(prev, p));
         }
-      );
+      };
 
+      const renderOptions = {
+        format: effectiveFormat,
+        baseFreq: safeBaseFreq,
+        brainwaveMode,
+        musicalMode: effectiveMusicalMode,
+        musicalVolume: effectiveMusicalVolume,
+        musicalModeStyle: audioEngine.getMusicalModeStyle(),
+        fadeInSeconds: DOWNLOAD_FADE_IN_SECONDS,
+        fadeOutSeconds: DOWNLOAD_FADE_OUT_SECONDS,
+      };
+
+      let renderResult: { blob: Blob; format: 'wav' | 'mp3'; mimeType: string; extension: string };
+      try {
+        renderResult = await audioEngine.renderOfflineAudio(
+          effectiveDurationSeconds,
+          activeList,
+          updateProgress,
+          renderOptions
+        );
+      } catch (renderErr) {
+        if (effectiveFormat === 'mp3') {
+          console.warn('MP3 encoding threw, falling back to WAV:', renderErr);
+          renderResult = await audioEngine.renderOfflineAudio(
+            effectiveDurationSeconds,
+            activeList,
+            updateProgress,
+            { ...renderOptions, format: 'wav' }
+          );
+        } else {
+          throw renderErr;
+        }
+      }
+
+      const actualFormat: ExportAudioFormat = renderResult.format === 'mp3' ? 'mp3' : 'wav';
+      const fileName = `Aura432Hz-${cleanPresetName}-${safeBaseFreq}Hz-${durationMinutes}m.${actualFormat}`;
       const blob = renderResult.blob;
+
       if (downloadUrlRef.current) {
         try {
           URL.revokeObjectURL(downloadUrlRef.current);
@@ -377,33 +462,38 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
         setRenderedBlob(blob);
         setRenderedFileName(fileName);
         setRenderedSizeMb(sizeMb);
+        setRenderedFormat(actualFormat);
+        setRenderedDurationSeconds(effectiveDurationSeconds);
+        setProgress(100);
       }
 
-      // Cache unlocked 60s clip into Offline Vault
-      try {
-        await offlineVault.saveTrack(
-          {
-            title: safePresetName
-              ? `${safePresetName} (${safeBaseFreq}Hz)`
-              : `Sacred ${safeBaseFreq}Hz Session`,
-            format: 'wav',
-            durationSeconds: DOWNLOAD_CLIP_SECONDS,
-            presetName: safePresetName,
-            baseFreq: safeBaseFreq,
-            brainwaveMode: safeBrainwaveModeName,
-          },
-          blob
-        );
-        refreshVault();
-        if (isMountedRef.current) {
-          setIsVaultCached(true);
+      // Cache unlocked <= 60s clip into Offline Vault (skip > 60s exports to protect browser storage)
+      if (effectiveDurationSeconds <= DOWNLOAD_CLIP_SECONDS) {
+        try {
+          await offlineVault.saveTrack(
+            {
+              title: safePresetName
+                ? `${safePresetName} (${safeBaseFreq}Hz)`
+                : `Sacred ${safeBaseFreq}Hz Session`,
+              format: actualFormat,
+              durationSeconds: effectiveDurationSeconds,
+              presetName: safePresetName,
+              baseFreq: safeBaseFreq,
+              brainwaveMode: safeBrainwaveModeName,
+            },
+            blob
+          );
+          refreshVault();
+          if (isMountedRef.current) {
+            setIsVaultCached(true);
+          }
+        } catch (vaultErr) {
+          console.warn('Offline vault auto-save notice:', vaultErr);
         }
-      } catch (vaultErr) {
-        console.warn('Offline vault auto-save notice:', vaultErr);
       }
 
       // Immediately save/download file for the user
-      await triggerSafeDownloadForBlob(blob, fileName, 'wav');
+      await triggerSafeDownloadForBlob(blob, fileName, actualFormat);
     } catch (err: any) {
       console.error('Offline export error:', err);
       if (err instanceof SignInRequiredError) {
@@ -429,10 +519,13 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
       }
       if (isMountedRef.current) {
         setErrorMessage(
-          err?.message || 'Failed to synthesize 60-second audio clip. Please try again.'
+          err?.message || `Failed to synthesize ${durationDisplayLabel} audio clip. Please try again.`
         );
       }
     } finally {
+      if (progressTimer !== null) {
+        clearInterval(progressTimer);
+      }
       if (isMountedRef.current) {
         setIsRendering(false);
       }
@@ -537,8 +630,9 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
       e.stopPropagation();
     }
     if (!renderedBlob) return;
-    const fileName = renderedFileName || `Aura432Hz-${safeBaseFreq}Hz-60s.wav`;
-    await triggerSafeDownloadForBlob(renderedBlob, fileName, 'wav');
+    const mins = Math.max(1, Math.round(renderedDurationSeconds / 60));
+    const fileName = renderedFileName || `Aura432Hz-${safeBaseFreq}Hz-${mins}m.${renderedFormat}`;
+    await triggerSafeDownloadForBlob(renderedBlob, fileName, renderedFormat);
   };
 
   const handleShareFile = async (e?: React.MouseEvent) => {
@@ -686,7 +780,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 id="export-modal-title" className="text-lg font-bold text-slate-100">
-                  Download 60s Tone Clip
+                  Download {durationShortLabel} Tone Clip
                 </h2>
                 {isSignedIn ? (
                   !isAdminAccount && (
@@ -715,7 +809,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Exactly 60.0s clip from the start with 0.5s fade-in and 1.5s fade-out
+                Exactly {durationDisplayLabel} clip from the start with 0.5s fade-in and 1.5s fade-out
               </p>
             </div>
           </div>
@@ -879,7 +973,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                       className="w-full py-2 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <Download className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Re-download 60s Clip (Already Unlocked)</span>
+                      <span>Re-download {durationShortLabel} Clip (Already Unlocked)</span>
                     </button>
                   )}
                 </div>
@@ -895,7 +989,7 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                       </div>
                       <div>
                         <h4 className="text-sm font-bold text-emerald-200">
-                          60.0s Clip Ready
+                          {formatReadyDuration(renderedDurationSeconds)} Clip Ready
                           {wasFreeRedownload ? ' (Free Re-download)' : ''}
                         </h4>
                         <p className="text-[11px] text-slate-300 font-mono truncate max-w-[260px]">
@@ -919,10 +1013,10 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                     <div className="flex items-center justify-between text-[11px] text-slate-400">
                       <span className="flex items-center gap-1 text-slate-300">
                         <Play className="w-3 h-3 text-emerald-400" />
-                        <span>Clip Preview (60.0s):</span>
+                        <span>Clip Preview ({formatReadyDuration(renderedDurationSeconds)}):</span>
                       </span>
                       <span className="text-[10px] font-mono text-emerald-400">
-                        0.5s fade-in • 1.5s fade-out • 16-bit 44.1kHz WAV
+                        0.5s fade-in • 1.5s fade-out • {renderedFormat === 'mp3' ? 'Compact MP3 Audio (128kbps)' : '16-bit 44.1kHz Studio WAV Audio'}
                       </span>
                     </div>
                     <audio
@@ -962,7 +1056,9 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                       ) : (
                         <>
                           <Download className="w-4 h-4 text-midnight shrink-0" />
-                          <span>Save 60s Clip ({renderedSizeMb} MB)</span>
+                          <span>
+                            Save {renderedDurationSeconds === DOWNLOAD_CLIP_SECONDS ? '60s' : `${Math.round(renderedDurationSeconds / 60)}m`} Clip ({renderedSizeMb} MB)
+                          </span>
                         </>
                       )}
                     </button>
@@ -983,6 +1079,78 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
               ) : (
                 /* CLIP DETAILS & EXPORT ACTION */
                 <>
+                  {/* Format Control (for every signed-in account) */}
+                  {isSignedIn && (
+                    <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2 text-xs">
+                      <div className="flex items-center justify-between text-slate-300">
+                        <span className="font-semibold text-slate-200">Format</span>
+                        <span className="text-[11px] text-slate-400">
+                          {effectiveFormat === 'mp3'
+                            ? 'Compact MP3 Audio (128kbps)'
+                            : '16-bit 44.1kHz Studio WAV Audio'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={isRendering}
+                          aria-pressed={effectiveFormat === 'wav'}
+                          onClick={() => setSelectedFormat('wav')}
+                          className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-all cursor-pointer disabled:opacity-50 ${
+                            effectiveFormat === 'wav'
+                              ? 'bg-aurora-teal/20 border-aurora-teal/50 text-aurora-teal shadow-xs'
+                              : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-slate-100'
+                          }`}
+                        >
+                          WAV (16-bit 44.1kHz)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isRendering}
+                          aria-pressed={effectiveFormat === 'mp3'}
+                          onClick={() => setSelectedFormat('mp3')}
+                          className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-all cursor-pointer disabled:opacity-50 ${
+                            effectiveFormat === 'mp3'
+                              ? 'bg-aurora-teal/20 border-aurora-teal/50 text-aurora-teal shadow-xs'
+                              : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-slate-100'
+                          }`}
+                        >
+                          MP3 (128 kbps)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Length Control (Admin accounts only) */}
+                  {isSignedIn && isAdminAccount && (
+                    <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2 text-xs">
+                      <div className="flex items-center justify-between text-slate-300">
+                        <span className="font-semibold text-slate-200">Length</span>
+                        <span className="text-[11px] font-mono text-aurora-teal">
+                          {durationDisplayLabel}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                        {ADMIN_LENGTH_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.seconds}
+                            type="button"
+                            disabled={isRendering}
+                            aria-pressed={effectiveDurationSeconds === opt.seconds}
+                            onClick={() => setSelectedDurationSeconds(opt.seconds)}
+                            className={`py-2 px-2 rounded-xl text-[11px] font-semibold border transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                              effectiveDurationSeconds === opt.seconds
+                                ? 'bg-aurora-teal/20 border-aurora-teal/50 text-aurora-teal shadow-xs'
+                                : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-slate-100'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2 text-xs">
                     <div className="flex items-center justify-between text-slate-300">
                       <span className="font-semibold flex items-center gap-1.5 text-slate-200">
@@ -990,11 +1158,14 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                         <span>Download Clip Specification</span>
                       </span>
                       <span className="font-mono text-aurora-teal font-bold">
-                        60.0s • ~{estimatedMb} MB
+                        {durationDisplayLabel} • ~{estimatedMb} MB
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-400 leading-relaxed">
-                      16-bit 44.1kHz stereo WAV starting at 0.0s with a smooth 0.5-second fade-in and 1.5-second fade-out.
+                      {effectiveFormat === 'mp3'
+                        ? 'Compact MP3 Audio (128kbps)'
+                        : '16-bit 44.1kHz Studio WAV Audio'}{' '}
+                      starting at 0.0s with a smooth 0.5-second fade-in and 1.5-second fade-out.
                     </p>
                   </div>
 
@@ -1024,7 +1195,10 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                       <div className="flex items-center justify-between text-xs text-aurora-teal mb-1.5">
                         <span className="flex items-center gap-1.5">
                           <RefreshCw className="w-3.5 h-3.5 animate-spin text-aurora-teal" />
-                          <span>Preparing 60.0s Studio WAV clip...</span>
+                          <span>
+                            Preparing {durationDisplayLabel}{' '}
+                            {effectiveFormat === 'mp3' ? 'Compact MP3' : 'Studio WAV'} clip...
+                          </span>
                         </span>
                         <span className="font-mono font-semibold">{progress}%</span>
                       </div>
@@ -1080,12 +1254,14 @@ export const OfflineExportModal: React.FC<OfflineExportModalProps> = ({
                       ) : isCurrentTrackUnlocked && !isQuotaDepleted ? (
                         <>
                           <Download className="w-4 h-4 text-midnight" />
-                          <span>Re-download 60s Clip</span>
+                          <span>Re-download {durationShortLabel} Clip</span>
                         </>
                       ) : (
                         <>
                           <Download className="w-4 h-4 text-midnight" />
-                          <span>Download 60s WAV Clip</span>
+                          <span>
+                            Download {durationShortLabel} {effectiveFormat.toUpperCase()} Clip
+                          </span>
                         </>
                       )}
                     </button>

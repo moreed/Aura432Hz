@@ -3880,7 +3880,6 @@ export default function App() {
           </div>
         </div>
       </footer>
-      <div className="h-28 sm:h-32" aria-hidden="true" />
 
       {/* Floating Cookie Consent Banner (Appears floating at end of web page with Accept, Decline, and Settings) */}
       <CookieConsentBanner
