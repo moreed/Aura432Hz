@@ -295,22 +295,59 @@ class AudioEngine {
   // Fade out for sleep timer
   private fadeInterval: number | null = null;
   private preFadeMasterVol: number | null = null;
+  private sleepFadeStartMs = 0;
+  private sleepFadeDurationMs = 0;
+  private sleepFadeOnComplete: (() => void) | null = null;
 
   // 3-Minute Fade Out on Pause State & Listeners
   private isFadingOut = false;
   private fadeRemainingSeconds = 0;
   private fadeDurationSeconds = 180;
   private fadeTimerInterval: number | null = null;
+  private pauseFadeStartMs = 0;
+  private pauseFadeEndMs = 0;
+  private pauseFadeRestoreVol = 0.6;
+  private pauseFadeOnComplete: (() => void) | null = null;
   private instantStopTimeout: number | null = null;
   private fadeListeners: Set<(status: { isFadingOut: boolean; remainingSeconds: number; durationSeconds: number }) => void> = new Set();
   private playingListeners: Set<(isPlaying: boolean) => void> = new Set();
+
+  // Background audio keep-alive, iOS MediaStream routing & MediaSession
+  private bgKeepaliveAudio: HTMLAudioElement | null = null;
+  private bgKeepaliveBlobUrl: string | null = null;
+  private iosMediaStreamDest: MediaStreamAudioDestinationNode | null = null;
+  private iosStreamAudio: HTMLAudioElement | null = null;
+  private presetName = 'Zen Sanctuary';
+  private visibilityBound = false;
+  private visibilityChangeHandler: (() => void) | null = null;
+
+  // Web Worker tick & audio-time look-ahead scheduler
+  private tickWorker: Worker | null = null;
+  private tickFallbackInterval: number | null = null;
+  private nextChordAt = 0;
+  private nextMelodyAt = 0;
+  private chordCycleStep = 0;
+  private chordListCache: number[][] = [];
+  private melodyBusGain: GainNode | null = null;
+  private scheduledChordMeta: Array<{ startTimeAudio: number; endTimeAudio: number; frequencies: number[] }> = [];
+  private scheduledMelodySources: Array<{ source: AudioScheduledSourceNode; endTimeAudio: number }> = [];
+  private natureLookaheadCallbacks: Set<(nowAudio: number) => void> = new Set();
+
+  // Background telemetry instrumentation
+  private bgSessionActive = false;
+  private bgStartAudioSec = 0;
+  private bgStartWallMs = 0;
+  private lastBgLogWallMs = 0;
+  private lastTickWallMs = 0;
+  private maxTickGapMs = 0;
+  private suspendedWhileHidden = 0;
 
   // Musical accompaniment state
   private chordInterval: number | null = null;
   private melodyInterval: number | null = null;
   private melodyTimeouts: Set<number> = new Set();
   private melodyStep = 0;
-  private currentChordNodes: { oscs: OscillatorNode[]; gain: GainNode }[] = [];
+  private currentChordNodes: { oscs: OscillatorNode[]; gain: GainNode; endTimeAudio?: number }[] = [];
   private chordsGain: GainNode | null = null;
   private musicWaveModGain: GainNode | null = null;
   private musicWaveLfo: OscillatorNode | null = null;
@@ -349,10 +386,481 @@ class AudioEngine {
     }
   }
 
-  private async initContext() {
+  private isIOSDevice(): boolean {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    const platform = (navigator as any).platform || '';
+    const maxTouchPoints = typeof navigator.maxTouchPoints === 'number' ? navigator.maxTouchPoints : 0;
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    if ((/Macintosh|Mac/i.test(ua) || /MacIntel/i.test(platform)) && maxTouchPoints > 1) {
+      return true;
+    }
+    return false;
+  }
+
+  private createKeepaliveWavBlobUrl(): string | null {
+    if (typeof URL === 'undefined' || typeof Blob === 'undefined') return null;
+    const sampleRate = 8000;
+    const numChannels = 1;
+    const bitsPerSample = 16;
+    const durationSeconds = 10;
+    const numSamples = sampleRate * durationSeconds; // 80,000 samples (10 seconds mono @ 8kHz)
+    const dataBytes = numSamples * numChannels * (bitsPerSample / 8);
+    const buffer = new ArrayBuffer(44 + dataBytes);
+    const view = new DataView(buffer);
+
+    let pos = 0;
+    const writeUint16 = (val: number) => {
+      view.setUint16(pos, val, true);
+      pos += 2;
+    };
+    const writeUint32 = (val: number) => {
+      view.setUint32(pos, val, true);
+      pos += 4;
+    };
+
+    // RIFF header
+    writeUint32(0x46464952); // "RIFF"
+    writeUint32(36 + dataBytes);
+    writeUint32(0x45564157); // "WAVE"
+    // fmt sub-chunk
+    writeUint32(0x20746d66); // "fmt "
+    writeUint32(16);
+    writeUint16(1); // PCM
+    writeUint16(numChannels);
+    writeUint32(sampleRate);
+    writeUint32(sampleRate * numChannels * (bitsPerSample / 8));
+    writeUint16(numChannels * (bitsPerSample / 8));
+    writeUint16(bitsPerSample);
+    // data sub-chunk
+    writeUint32(0x61746164); // "data"
+    writeUint32(dataBytes);
+
+    // Every sample alternates +1 / -1 (-90.3 dBFS: inaudible to humans, non-silent to browsers)
+    for (let i = 0; i < numSamples; i++) {
+      view.setInt16(44 + i * 2, (i & 1) === 0 ? 1 : -1, true);
+    }
+
+    const blob = new Blob([buffer], { type: 'audio/wav' });
+    return URL.createObjectURL(blob);
+  }
+
+  private ensureBackgroundElements() {
+    if (typeof document === 'undefined') return;
+
+    if (!this.bgKeepaliveBlobUrl) {
+      this.bgKeepaliveBlobUrl = this.createKeepaliveWavBlobUrl();
+    }
+
+    if (!this.bgKeepaliveAudio) {
+      const existing = document.getElementById('aura-bg-keepalive') as HTMLAudioElement | null;
+      const audio = existing || document.createElement('audio');
+      audio.id = 'aura-bg-keepalive';
+      audio.loop = true;
+      audio.preload = 'auto';
+      (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+      audio.setAttribute('playsinline', '');
+      audio.setAttribute('webkit-playsinline', '');
+      audio.setAttribute('aria-hidden', 'true');
+      audio.muted = false;
+      audio.volume = 1.0;
+      audio.style.display = 'none';
+      if (this.bgKeepaliveBlobUrl && audio.src !== this.bgKeepaliveBlobUrl) {
+        audio.src = this.bgKeepaliveBlobUrl;
+      }
+      if (!audio.parentNode && (document.body || document.documentElement)) {
+        (document.body || document.documentElement).appendChild(audio);
+      }
+      this.bgKeepaliveAudio = audio;
+    }
+
+    if (this.isIOSDevice()) {
+      if (!this.iosStreamAudio) {
+        const existingIos = document.getElementById('aura-ios-stream') as HTMLAudioElement | null;
+        const iosAudio = existingIos || document.createElement('audio');
+        iosAudio.id = 'aura-ios-stream';
+        (iosAudio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+        iosAudio.setAttribute('playsinline', '');
+        iosAudio.setAttribute('webkit-playsinline', '');
+        iosAudio.setAttribute('aria-hidden', 'true');
+        iosAudio.autoplay = true;
+        iosAudio.muted = false;
+        iosAudio.volume = 1.0;
+        iosAudio.style.display = 'none';
+        if (!iosAudio.parentNode && (document.body || document.documentElement)) {
+          (document.body || document.documentElement).appendChild(iosAudio);
+        }
+        this.iosStreamAudio = iosAudio;
+      }
+      if (this.iosMediaStreamDest && this.iosStreamAudio.srcObject !== this.iosMediaStreamDest.stream) {
+        this.iosStreamAudio.srcObject = this.iosMediaStreamDest.stream;
+      }
+    }
+  }
+
+  private getMediaSessionArtwork(): MediaImage[] {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return [];
+    const origin = window.location.origin;
+    const resolveAssetUrl = (raw: string | null | undefined, fallbackPath: string): string => {
+      if (!raw) return `${origin}${fallbackPath}`;
+      try {
+        const parsed = new URL(raw, origin);
+        if (parsed.origin !== origin && parsed.pathname.startsWith('/')) {
+          return `${origin}${parsed.pathname}`;
+        }
+        return parsed.href;
+      } catch {
+        return `${origin}${fallbackPath}`;
+      }
+    };
+
+    const icon192 = document.querySelector('link[rel="icon"][sizes="192x192"]') as HTMLLinkElement | null;
+    const icon512 = document.querySelector('link[rel="apple-touch-icon"]') as HTMLLinkElement | null;
+    const ogImage = document.querySelector('meta[property="og:image"]') as HTMLMetaElement | null;
+
+    return [
+      {
+        src: resolveAssetUrl(icon192?.getAttribute('href'), '/icon-192.png'),
+        sizes: '192x192',
+        type: 'image/png',
+      },
+      {
+        src: resolveAssetUrl(icon512?.getAttribute('href'), '/icon-512.png'),
+        sizes: '512x512',
+        type: 'image/png',
+      },
+      {
+        src: resolveAssetUrl(ogImage?.getAttribute('content'), '/og-preview-2026-12.png'),
+        sizes: '1200x630',
+        type: 'image/png',
+      },
+    ];
+  }
+
+  private updateMediaSessionMetadata() {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      const albumName =
+        (this.presetName && this.presetName.trim()) ||
+        BRAINWAVE_MODES[this.brainwaveMode]?.name ||
+        'Zen Sanctuary';
+      if (typeof MediaMetadata !== 'undefined') {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: `Aura 432Hz — ${this.baseFreq}Hz`,
+          artist: 'Aura 432Hz',
+          album: albumName,
+          artwork: this.getMediaSessionArtwork(),
+        });
+      }
+    } catch {
+      // ignore unsupported MediaMetadata environments
+    }
+  }
+
+  public setPresetName(name?: string | null) {
+    const trimmed = typeof name === 'string' ? name.trim() : '';
+    this.presetName = trimmed || BRAINWAVE_MODES[this.brainwaveMode]?.name || 'Custom Sanctuary Mix';
+    if (this.isPlaying) {
+      this.updateMediaSessionMetadata();
+    }
+  }
+
+  private registerMediaSessionHandlers() {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.setActionHandler('play', () => {
+        void this.start();
+      });
+    } catch {}
+    try {
+      navigator.mediaSession.setActionHandler('pause', () => {
+        this.pause();
+      });
+    } catch {}
+    try {
+      navigator.mediaSession.setActionHandler('stop', () => {
+        this.stop();
+      });
+    } catch {}
+  }
+
+  private clearMediaSessionHandlersAndMetadata() {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.setActionHandler('play', null);
+    } catch {}
+    try {
+      navigator.mediaSession.setActionHandler('pause', null);
+    } catch {}
+    try {
+      navigator.mediaSession.setActionHandler('stop', null);
+    } catch {}
+    try {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = 'none';
+    } catch {}
+  }
+
+  public startBackgroundAudio() {
+    if (!this.ctx) {
+      this.ensureContextSync();
+    }
+    this.ensureBackgroundElements();
+
+    if (this.bgKeepaliveAudio) {
+      this.bgKeepaliveAudio.muted = false;
+      this.bgKeepaliveAudio.volume = 1.0;
+      const playPromise = this.bgKeepaliveAudio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {});
+      }
+    }
+
+    if (this.isIOSDevice() && this.iosStreamAudio && this.iosMediaStreamDest) {
+      if (this.iosStreamAudio.srcObject !== this.iosMediaStreamDest.stream) {
+        this.iosStreamAudio.srcObject = this.iosMediaStreamDest.stream;
+      }
+      this.iosStreamAudio.muted = false;
+      this.iosStreamAudio.volume = 1.0;
+      const iosPromise = this.iosStreamAudio.play();
+      if (iosPromise && typeof iosPromise.catch === 'function') {
+        iosPromise.catch(() => {});
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      this.updateMediaSessionMetadata();
+      this.registerMediaSessionHandlers();
+      try {
+        navigator.mediaSession.playbackState = 'playing';
+      } catch {}
+    }
+
+    this.startTickWorker();
+  }
+
+  public stopBackgroundAudio(clearSession: boolean = true) {
+    if (this.bgKeepaliveAudio) {
+      try {
+        if (!this.bgKeepaliveAudio.paused) {
+          this.bgKeepaliveAudio.pause();
+        }
+      } catch {}
+    }
+
+    if (this.iosStreamAudio) {
+      try {
+        if (!this.iosStreamAudio.paused) {
+          this.iosStreamAudio.pause();
+        }
+      } catch {}
+    }
+
+    this.stopTickWorker();
+
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      if (clearSession) {
+        this.clearMediaSessionHandlersAndMetadata();
+      } else {
+        try {
+          navigator.mediaSession.playbackState = 'paused';
+        } catch {}
+      }
+    }
+  }
+
+  private bindVisibilityHandler() {
+    if (this.visibilityBound || typeof document === 'undefined') return;
+    this.visibilityBound = true;
+    this.visibilityChangeHandler = () => {
+      if (!this.isPlaying || !this.ctx) return;
+
+      if (document.visibilityState === 'hidden') {
+        // Never suspend or close the AudioContext when hidden
+        if (this.ctx.state !== 'running') {
+          this.suspendedWhileHidden += 1;
+        }
+        return;
+      }
+
+      if (document.visibilityState === 'visible') {
+        // Never restart oscillators or rebuild the graph — only resume if not running
+        if (this.ctx.state !== 'running') {
+          this.ctx.resume().catch(() => {});
+        }
+        if (this.bgKeepaliveAudio && this.bgKeepaliveAudio.paused) {
+          this.bgKeepaliveAudio.play().catch(() => {});
+        }
+        if (this.isIOSDevice() && this.iosStreamAudio && this.iosStreamAudio.paused) {
+          this.iosStreamAudio.play().catch(() => {});
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', this.visibilityChangeHandler);
+  }
+
+  private startTickWorker() {
+    if (this.tickFallbackInterval !== null) {
+      clearInterval(this.tickFallbackInterval);
+      this.tickFallbackInterval = null;
+    }
+
+    if (typeof Worker !== 'undefined') {
+      try {
+        if (!this.tickWorker) {
+          this.tickWorker = new Worker(new URL('../workers/audioTick.worker.ts', import.meta.url), {
+            type: 'module',
+          });
+          this.tickWorker.onmessage = () => {
+            this.onBackgroundTick();
+          };
+          this.tickWorker.onerror = () => {
+            if (this.isPlaying && this.tickFallbackInterval === null && typeof window !== 'undefined') {
+              this.tickFallbackInterval = window.setInterval(() => {
+                this.onBackgroundTick();
+              }, 250);
+            }
+          };
+        }
+        this.tickWorker.postMessage({ type: 'start', intervalMs: 250 });
+        return;
+      } catch {
+        // Fall through to setInterval fallback if module Worker construction fails
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      this.tickFallbackInterval = window.setInterval(() => {
+        this.onBackgroundTick();
+      }, 250);
+    }
+  }
+
+  private stopTickWorker() {
+    if (this.tickWorker) {
+      try {
+        this.tickWorker.postMessage({ type: 'stop' });
+      } catch {}
+    }
+    if (this.tickFallbackInterval !== null) {
+      clearInterval(this.tickFallbackInterval);
+      this.tickFallbackInterval = null;
+    }
+  }
+
+  private getQueuedChordCount(): number {
+    if (!this.ctx || !this.isChordsPlaying) return 0;
+    const now = this.ctx.currentTime;
+    return this.scheduledChordMeta.filter((c) => c.endTimeAudio > now).length;
+  }
+
+  private startBgTelemetrySession() {
+    this.bgSessionActive = true;
+    this.bgStartAudioSec = this.ctx ? this.ctx.currentTime : 0;
+    const nowWall = Date.now();
+    this.bgStartWallMs = nowWall;
+    this.lastBgLogWallMs = nowWall;
+    this.lastTickWallMs = nowWall;
+    this.maxTickGapMs = 0;
+    this.suspendedWhileHidden = 0;
+  }
+
+  private flushBgTelemetrySummary() {
+    if (!this.bgSessionActive) return;
+    this.bgSessionActive = false;
+    const nowWall = Date.now();
+    const wallSec = Math.max(0.001, (nowWall - this.bgStartWallMs) / 1000);
+    const playedSec = this.ctx ? Math.max(0, this.ctx.currentTime - this.bgStartAudioSec) : 0;
+    const ratio = Number((playedSec / wallSec).toFixed(4));
+
+    console.info(
+      '[AuraBgSummary]',
+      JSON.stringify({
+        playedSec: Number(playedSec.toFixed(3)),
+        wallSec: Number(wallSec.toFixed(3)),
+        ratio,
+        suspendedWhileHidden: this.suspendedWhileHidden,
+        maxTickGapMs: Math.round(this.maxTickGapMs),
+      })
+    );
+  }
+
+  private onBackgroundTick() {
+    const nowWall = Date.now();
+
+    if (this.bgSessionActive && this.isPlaying) {
+      if (this.lastTickWallMs > 0) {
+        const gap = nowWall - this.lastTickWallMs;
+        if (gap > this.maxTickGapMs) {
+          this.maxTickGapMs = gap;
+        }
+      }
+      this.lastTickWallMs = nowWall;
+
+      if (
+        this.ctx &&
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden' &&
+        this.ctx.state !== 'running'
+      ) {
+        this.suspendedWhileHidden += 1;
+      }
+
+      if (this.ctx && nowWall - this.lastBgLogWallMs >= 5000) {
+        this.lastBgLogWallMs = nowWall;
+        console.info(
+          '[AuraBg]',
+          JSON.stringify({
+            state: this.ctx.state,
+            audioSeconds: Number(this.ctx.currentTime.toFixed(3)),
+            wallSeconds: Number((nowWall / 1000).toFixed(3)),
+            hidden: typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
+            chordsQueued: this.getQueuedChordCount(),
+          })
+        );
+      }
+    }
+
+    if (this.ctx && this.isPlaying) {
+      if (this.isChordsPlaying && this.chordsGain) {
+        this.pumpMusicLookahead();
+      }
+      if (this.natureLookaheadCallbacks.size > 0) {
+        const nowAudio = this.ctx.currentTime;
+        this.natureLookaheadCallbacks.forEach((cb) => {
+          try {
+            cb(nowAudio);
+          } catch {}
+        });
+      }
+    }
+
+    if (this.isFadingOut) {
+      if (this.pauseFadeEndMs > 0) {
+        this.stepPauseFadeFromTimestamp();
+      }
+      if (this.sleepFadeDurationMs > 0) {
+        this.stepSleepFadeFromTimestamp();
+      }
+    }
+  }
+
+  private ensureContextSync() {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      this.ctx = new AudioCtx();
+      this.ctx = new AudioCtx({ latencyHint: 'playback' });
+
+      this.ctx.addEventListener('statechange', () => {
+        if (
+          this.isPlaying &&
+          this.ctx &&
+          this.ctx.state !== 'running' &&
+          typeof document !== 'undefined' &&
+          document.visibilityState === 'hidden'
+        ) {
+          this.suspendedWhileHidden += 1;
+        }
+      });
 
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.setValueAtTime(Math.max(0.001, this.masterVol), this.ctx.currentTime);
@@ -369,11 +877,20 @@ class AudioEngine {
       this.analyser.fftSize = 512;
       this.analyser.smoothingTimeConstant = 0.85;
 
-      // Master bus chain: masterGain -> normGain -> compressor -> analyser -> destination
+      // Master bus chain: masterGain -> normGain -> compressor -> analyser
       this.masterGain.connect(this.normGain);
       this.normGain.connect(this.compressor);
       this.compressor.connect(this.analyser);
-      this.analyser.connect(this.ctx.destination);
+
+      if (this.isIOSDevice() && typeof this.ctx.createMediaStreamDestination === 'function') {
+        this.iosMediaStreamDest = this.ctx.createMediaStreamDestination();
+        this.compressor.connect(this.iosMediaStreamDest);
+        try {
+          this.analyser.disconnect(this.ctx.destination);
+        } catch {}
+      } else {
+        this.analyser.connect(this.ctx.destination);
+      }
 
       // Connect ITU-R BS.1770-4 & EBU R128 loudness analysis and auto-leveler post-compressor
       r128LoudnessMeter.connectSource(this.ctx, this.compressor, (trimGain, deltaDb) => {
@@ -381,7 +898,13 @@ class AudioEngine {
       });
     }
 
-    if (this.ctx.state === 'suspended') {
+    this.bindVisibilityHandler();
+  }
+
+  private async initContext() {
+    this.ensureContextSync();
+
+    if (this.ctx && this.ctx.state === 'suspended') {
       try {
         await this.ctx.resume();
       } catch (err) {
@@ -518,11 +1041,25 @@ class AudioEngine {
       clearTimeout(this.instantStopTimeout);
       this.instantStopTimeout = null;
     }
+    const wasPlaying = this.isPlaying;
     this.isPlaying = true;
     this.notifyPlayingListeners();
+
+    this.ensureContextSync();
+    this.startBackgroundAudio();
+    if (!wasPlaying || !this.bgSessionActive) {
+      this.startBgTelemetrySession();
+    }
+
     try {
       await this.initContext();
-      if (!this.ctx || !this.masterGain) return;
+      if (!this.ctx || !this.masterGain || !this.isPlaying) return;
+
+      if (!wasPlaying && this.bgSessionActive) {
+        this.bgStartAudioSec = this.ctx.currentTime;
+        this.bgStartWallMs = Date.now();
+        this.lastBgLogWallMs = this.bgStartWallMs;
+      }
 
       this.stopToneNodes();
 
@@ -614,6 +1151,37 @@ class AudioEngine {
     });
   }
 
+  private stepPauseFadeFromTimestamp() {
+    if (!this.isFadingOut || this.pauseFadeEndMs <= 0) return;
+    const remainingMs = this.pauseFadeEndMs - Date.now();
+    const remSec = Math.max(0, Math.ceil(remainingMs / 1000));
+    if (remSec !== this.fadeRemainingSeconds) {
+      this.fadeRemainingSeconds = remSec;
+      this.notifyFadeListeners();
+    }
+
+    if (remainingMs <= 0) {
+      if (this.fadeTimerInterval) {
+        clearInterval(this.fadeTimerInterval);
+        this.fadeTimerInterval = null;
+      }
+      const restoreVol = this.pauseFadeRestoreVol;
+      const cb = this.pauseFadeOnComplete;
+      this.pauseFadeStartMs = 0;
+      this.pauseFadeEndMs = 0;
+      this.pauseFadeOnComplete = null;
+      this.isFadingOut = false;
+      this.fadeRemainingSeconds = 0;
+      this.stop();
+      if (this.masterGain && this.ctx) {
+        this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
+        this.masterGain.gain.setValueAtTime(restoreVol, this.ctx.currentTime);
+      }
+      this.notifyFadeListeners();
+      if (cb) cb();
+    }
+  }
+
   /**
    * 5-Second Sacred Fade Out on Pause / Streaming End
    * Drifts smoothly into silence without abrupt acoustic shock.
@@ -628,6 +1196,10 @@ class AudioEngine {
     this.isFadingOut = true;
     this.fadeDurationSeconds = Math.max(5, durationSeconds);
     this.fadeRemainingSeconds = this.fadeDurationSeconds;
+    this.pauseFadeStartMs = Date.now();
+    this.pauseFadeEndMs = this.pauseFadeStartMs + this.fadeDurationSeconds * 1000;
+    this.pauseFadeRestoreVol = this.masterVol;
+    this.pauseFadeOnComplete = onComplete;
     this.notifyFadeListeners();
 
     if (this.fadeTimerInterval) {
@@ -635,7 +1207,6 @@ class AudioEngine {
       this.fadeTimerInterval = null;
     }
 
-    const startVol = this.masterVol;
     const now = this.ctx.currentTime;
 
     // Smooth exponential ramp down to silence over durationSeconds
@@ -644,24 +1215,8 @@ class AudioEngine {
     this.masterGain.gain.exponentialRampToValueAtTime(0.00001, now + this.fadeDurationSeconds);
 
     this.fadeTimerInterval = window.setInterval(() => {
-      this.fadeRemainingSeconds = Math.max(0, this.fadeRemainingSeconds - 1);
-      this.notifyFadeListeners();
-
-      if (this.fadeRemainingSeconds <= 0) {
-        if (this.fadeTimerInterval) {
-          clearInterval(this.fadeTimerInterval);
-          this.fadeTimerInterval = null;
-        }
-        this.isFadingOut = false;
-        this.stop();
-        if (this.masterGain && this.ctx) {
-          this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
-          this.masterGain.gain.setValueAtTime(startVol, this.ctx.currentTime);
-        }
-        this.notifyFadeListeners();
-        onComplete();
-      }
-    }, 1000);
+      this.stepPauseFadeFromTimestamp();
+    }, 250);
   }
 
   /**
@@ -676,6 +1231,9 @@ class AudioEngine {
       clearInterval(this.fadeTimerInterval);
       this.fadeTimerInterval = null;
     }
+    this.pauseFadeStartMs = 0;
+    this.pauseFadeEndMs = 0;
+    this.pauseFadeOnComplete = null;
     this.isFadingOut = false;
     this.fadeRemainingSeconds = 0;
     this.notifyFadeListeners();
@@ -693,6 +1251,7 @@ class AudioEngine {
   public instantStop() {
     this.isPlaying = false;
     this.notifyPlayingListeners();
+    this.stopBackgroundAudio(false);
     if (this.instantStopTimeout) {
       clearTimeout(this.instantStopTimeout);
       this.instantStopTimeout = null;
@@ -701,6 +1260,9 @@ class AudioEngine {
       clearInterval(this.fadeTimerInterval);
       this.fadeTimerInterval = null;
     }
+    this.pauseFadeStartMs = 0;
+    this.pauseFadeEndMs = 0;
+    this.pauseFadeOnComplete = null;
     this.isFadingOut = false;
     this.fadeRemainingSeconds = 0;
     this.notifyFadeListeners();
@@ -734,12 +1296,18 @@ class AudioEngine {
       clearInterval(this.fadeTimerInterval);
       this.fadeTimerInterval = null;
     }
+    this.pauseFadeStartMs = 0;
+    this.pauseFadeEndMs = 0;
+    this.pauseFadeOnComplete = null;
     this.isFadingOut = false;
     this.fadeRemainingSeconds = 0;
     this.notifyFadeListeners();
 
+    this.flushBgTelemetrySummary();
+
     this.isPlaying = false;
     this.notifyPlayingListeners();
+    this.stopBackgroundAudio(true);
     this.stopToneNodes();
     this.stopAllNatureSounds();
     this.stopAmbientChords();
@@ -750,7 +1318,73 @@ class AudioEngine {
       clearInterval(this.fadeInterval);
       this.fadeInterval = null;
     }
+    this.sleepFadeStartMs = 0;
+    this.sleepFadeDurationMs = 0;
+    this.sleepFadeOnComplete = null;
     this.preFadeMasterVol = null;
+  }
+
+  public destroy() {
+    this.stop();
+
+    if (this.visibilityChangeHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityChangeHandler);
+      this.visibilityChangeHandler = null;
+      this.visibilityBound = false;
+    }
+
+    if (this.bgKeepaliveAudio) {
+      try {
+        this.bgKeepaliveAudio.pause();
+        this.bgKeepaliveAudio.removeAttribute('src');
+        this.bgKeepaliveAudio.load();
+        this.bgKeepaliveAudio.remove();
+      } catch {}
+      this.bgKeepaliveAudio = null;
+    }
+
+    if (this.bgKeepaliveBlobUrl && typeof URL !== 'undefined') {
+      try {
+        URL.revokeObjectURL(this.bgKeepaliveBlobUrl);
+      } catch {}
+      this.bgKeepaliveBlobUrl = null;
+    }
+
+    if (this.iosStreamAudio) {
+      try {
+        this.iosStreamAudio.pause();
+        this.iosStreamAudio.srcObject = null;
+        this.iosStreamAudio.remove();
+      } catch {}
+      this.iosStreamAudio = null;
+    }
+
+    if (this.iosMediaStreamDest) {
+      try {
+        this.iosMediaStreamDest.disconnect();
+      } catch {}
+      this.iosMediaStreamDest = null;
+    }
+
+    if (this.tickWorker) {
+      try {
+        this.tickWorker.terminate();
+      } catch {}
+      this.tickWorker = null;
+    }
+
+    r128LoudnessMeter.disconnect();
+
+    if (this.ctx) {
+      try {
+        this.ctx.close().catch(() => {});
+      } catch {}
+      this.ctx = null;
+    }
+    this.masterGain = null;
+    this.normGain = null;
+    this.compressor = null;
+    this.analyser = null;
   }
 
   public togglePlay(): boolean {
@@ -777,6 +1411,9 @@ class AudioEngine {
       this.brainwaveMode = newMode;
     }
     this.baseFreq = safeFreq;
+    if (this.isPlaying) {
+      this.updateMediaSessionMetadata();
+    }
 
     if (!this.isPlaying || !this.ctx) return;
 
@@ -848,6 +1485,9 @@ class AudioEngine {
       this.transitionFrequencyWithZeroCrossing(safeFreq);
     } else {
       this.baseFreq = safeFreq;
+      if (this.isPlaying) {
+        this.updateMediaSessionMetadata();
+      }
     }
   }
 
@@ -857,6 +1497,9 @@ class AudioEngine {
       this.transitionFrequencyWithZeroCrossing(this.baseFreq, mode);
     } else {
       this.brainwaveMode = mode;
+      if (this.isPlaying) {
+        this.updateMediaSessionMetadata();
+      }
       if (waveChanged && this.isMusicalModeEnabled && this.isChordsPlaying) {
         this.reharmonizeChords();
       } else {
@@ -899,12 +1542,26 @@ class AudioEngine {
     this.brainwaveMode = targetMode;
     this.stagedNatureLevels = { ...targetNatureLevels };
 
-    await this.initContext();
-    if (!this.ctx || !this.masterGain) return;
-
-    if (!this.isPlaying) {
+    const wasPlaying = this.isPlaying;
+    if (!wasPlaying) {
       this.isPlaying = true;
       this.notifyPlayingListeners();
+      this.ensureContextSync();
+      this.startBackgroundAudio();
+      if (!this.bgSessionActive) {
+        this.startBgTelemetrySession();
+      }
+    } else {
+      this.updateMediaSessionMetadata();
+    }
+
+    await this.initContext();
+    if (!this.ctx || !this.masterGain || !this.isPlaying) return;
+
+    if (!wasPlaying && this.bgSessionActive) {
+      this.bgStartAudioSec = this.ctx.currentTime;
+      this.bgStartWallMs = Date.now();
+      this.lastBgLogWallMs = this.bgStartWallMs;
     }
 
     if (this.ctx.state === 'suspended') {
@@ -2083,6 +2740,22 @@ class AudioEngine {
     this.melodyTimeouts.clear();
   }
 
+  private stopScheduledMelodySources(releaseNowSec?: number) {
+    if (this.scheduledMelodySources.length === 0) return;
+    const stopAt =
+      releaseNowSec !== undefined
+        ? releaseNowSec
+        : this.ctx
+        ? this.ctx.currentTime + 0.04
+        : 0;
+    this.scheduledMelodySources.forEach(({ source }) => {
+      try {
+        source.stop(stopAt);
+      } catch {}
+    });
+    this.scheduledMelodySources = [];
+  }
+
   private getWaveMusicProfile(mode: BrainwaveMode) {
     switch (mode) {
       case 'delta_sleep':
@@ -2221,10 +2894,12 @@ class AudioEngine {
     durationSec: number,
     targetNode: AudioNode,
     volume: number = 0.24,
-    pan: number = 0
+    pan: number = 0,
+    atTime?: number,
+    sourceTracker?: Array<{ source: AudioScheduledSourceNode; endTimeAudio: number }>
   ) {
     if (!this.ctx) return;
-    const t = this.ctx.currentTime;
+    const t = Math.max(this.ctx.currentTime, atTime ?? this.ctx.currentTime);
     const safeFreq = Math.min(1150, Math.max(180, freq));
 
     const panner = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
@@ -2300,17 +2975,29 @@ class AudioEngine {
     vibLfo.start(t);
     puffSrc.start(t);
 
-    mainOsc.stop(t + durationSec + 0.08);
-    overtoneOsc.stop(t + durationSec + 0.08);
-    vibLfo.stop(t + durationSec + 0.08);
+    const endAudio = t + durationSec + 0.08;
+    mainOsc.stop(endAudio);
+    overtoneOsc.stop(endAudio);
+    vibLfo.stop(endAudio);
     puffSrc.stop(t + 0.15);
+
+    if (sourceTracker) {
+      sourceTracker.push(
+        { source: mainOsc, endTimeAudio: endAudio },
+        { source: overtoneOsc, endTimeAudio: endAudio },
+        { source: vibLfo, endTimeAudio: endAudio },
+        { source: puffSrc, endTimeAudio: t + 0.15 }
+      );
+    }
   }
 
   private scheduleOcarinaLullabyPhrase(
     targetNode: AudioNode,
     gainScale: number = 0.24,
     trackWithMelodySet: boolean = true,
-    isStillActive?: () => boolean
+    isStillActive?: () => boolean,
+    phraseStartTime?: number,
+    sourceTracker?: Array<{ source: AudioScheduledSourceNode; endTimeAudio: number }>
   ) {
     if (!this.ctx) return;
 
@@ -2418,16 +3105,38 @@ class AudioEngine {
     this.notifyProceduralStatusListeners();
 
     phraseNotes.forEach((n, idx) => {
-      const scaledDelay = Math.round(n.stepDelayMs * tempoScale);
+      const scaledDelayMs = Math.round(n.stepDelayMs * tempoScale);
       const scaledDur = n.dur * tempoScale;
-      const tid = window.setTimeout(() => {
-        if (trackWithMelodySet) this.melodyTimeouts.delete(tid);
-        if (isStillActive && !isStillActive()) return;
-        const pan = Math.sin(idx * 0.7 + Math.random() * 0.4) * 0.24;
-        const noteVol = gainScale * (0.9 + Math.random() * 0.16);
-        this.triggerOcarinaNote(lullabyRoot * n.ratio, scaledDur, targetNode, noteVol, pan);
-      }, scaledDelay);
-      if (trackWithMelodySet) this.melodyTimeouts.add(tid);
+      const pan = Math.sin(idx * 0.7 + Math.random() * 0.4) * 0.24;
+      const noteVol = gainScale * (0.9 + Math.random() * 0.16);
+
+      if (phraseStartTime !== undefined) {
+        const noteAt = phraseStartTime + scaledDelayMs / 1000;
+        this.triggerOcarinaNote(
+          lullabyRoot * n.ratio,
+          scaledDur,
+          targetNode,
+          noteVol,
+          pan,
+          noteAt,
+          sourceTracker
+        );
+      } else {
+        const tid = window.setTimeout(() => {
+          if (trackWithMelodySet) this.melodyTimeouts.delete(tid);
+          if (isStillActive && !isStillActive()) return;
+          this.triggerOcarinaNote(
+            lullabyRoot * n.ratio,
+            scaledDur,
+            targetNode,
+            noteVol,
+            pan,
+            undefined,
+            sourceTracker
+          );
+        }, scaledDelayMs);
+        if (trackWithMelodySet) this.melodyTimeouts.add(tid);
+      }
     });
   }
 
@@ -2442,10 +3151,12 @@ class AudioEngine {
     targetNode: AudioNode,
     volume: number = 0.28,
     pan: number = 0,
-    withScoop: boolean = true
+    withScoop: boolean = true,
+    atTime?: number,
+    sourceTracker?: Array<{ source: AudioScheduledSourceNode; endTimeAudio: number }>
   ) {
     if (!this.ctx) return;
-    const t = this.ctx.currentTime;
+    const t = Math.max(this.ctx.currentTime, atTime ?? this.ctx.currentTime);
     const safeFreq = Math.min(520, Math.max(96, freq));
 
     const panner = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
@@ -2538,18 +3249,31 @@ class AudioEngine {
     vibLfo.start(t);
     airSrc.start(t);
 
-    oscFund.stop(t + durationSec + 0.1);
-    oscWood2.stop(t + durationSec + 0.1);
-    oscWood3.stop(t + durationSec + 0.1);
-    vibLfo.stop(t + durationSec + 0.1);
+    const endAudio = t + durationSec + 0.1;
+    oscFund.stop(endAudio);
+    oscWood2.stop(endAudio);
+    oscWood3.stop(endAudio);
+    vibLfo.stop(endAudio);
     airSrc.stop(t + durationSec + 0.08);
+
+    if (sourceTracker) {
+      sourceTracker.push(
+        { source: oscFund, endTimeAudio: endAudio },
+        { source: oscWood2, endTimeAudio: endAudio },
+        { source: oscWood3, endTimeAudio: endAudio },
+        { source: vibLfo, endTimeAudio: endAudio },
+        { source: airSrc, endTimeAudio: t + durationSec + 0.08 }
+      );
+    }
   }
 
   private scheduleBassNativeFlutePhrase(
     targetNode: AudioNode,
     gainScale: number = 0.28,
     trackWithMelodySet: boolean = true,
-    isStillActive?: () => boolean
+    isStillActive?: () => boolean,
+    phraseStartTime?: number,
+    sourceTracker?: Array<{ source: AudioScheduledSourceNode; endTimeAudio: number }>
   ) {
     if (!this.ctx) return;
 
@@ -2655,23 +3379,40 @@ class AudioEngine {
     this.notifyProceduralStatusListeners();
 
     phraseNotes.forEach((n, idx) => {
-      const scaledDelay = Math.round(n.stepDelayMs * tempoScale);
+      const scaledDelayMs = Math.round(n.stepDelayMs * tempoScale);
       const scaledDur = n.dur * tempoScale;
-      const tid = window.setTimeout(() => {
-        if (trackWithMelodySet) this.melodyTimeouts.delete(tid);
-        if (isStillActive && !isStillActive()) return;
-        const pan = Math.cos(idx * 0.8 + Math.random() * 0.4) * 0.18;
-        const noteVol = gainScale * (0.9 + Math.random() * 0.16);
+      const pan = Math.cos(idx * 0.8 + Math.random() * 0.4) * 0.18;
+      const noteVol = gainScale * (0.9 + Math.random() * 0.16);
+
+      if (phraseStartTime !== undefined) {
+        const noteAt = phraseStartTime + scaledDelayMs / 1000;
         this.triggerBassNativeFluteNote(
           bassRoot * n.ratio,
           scaledDur,
           targetNode,
           noteVol,
           pan,
-          n.scoop
+          n.scoop,
+          noteAt,
+          sourceTracker
         );
-      }, scaledDelay);
-      if (trackWithMelodySet) this.melodyTimeouts.add(tid);
+      } else {
+        const tid = window.setTimeout(() => {
+          if (trackWithMelodySet) this.melodyTimeouts.delete(tid);
+          if (isStillActive && !isStillActive()) return;
+          this.triggerBassNativeFluteNote(
+            bassRoot * n.ratio,
+            scaledDur,
+            targetNode,
+            noteVol,
+            pan,
+            n.scoop,
+            undefined,
+            sourceTracker
+          );
+        }, scaledDelayMs);
+        if (trackWithMelodySet) this.melodyTimeouts.add(tid);
+      }
     });
   }
 
@@ -2686,10 +3427,12 @@ class AudioEngine {
     durationSec: number,
     targetNode: AudioNode,
     volume: number = 0.25,
-    pan: number = 0
+    pan: number = 0,
+    atTime?: number,
+    sourceTracker?: Array<{ source: AudioScheduledSourceNode; endTimeAudio: number }>
   ) {
     if (!this.ctx) return;
-    const t = this.ctx.currentTime;
+    const t = Math.max(this.ctx.currentTime, atTime ?? this.ctx.currentTime);
     const safeMelody = Math.min(920, Math.max(140, melodyFreq));
     const safeDrone = droneFreq ? Math.min(460, Math.max(96, droneFreq)) : null;
 
@@ -2777,10 +3520,20 @@ class AudioEngine {
       vib.start(t);
       airSrc.start(t);
 
-      oscMain.stop(t + durationSec + 0.08);
-      oscWarm.stop(t + durationSec + 0.08);
-      vib.stop(t + durationSec + 0.08);
+      const endAudio = t + durationSec + 0.08;
+      oscMain.stop(endAudio);
+      oscWarm.stop(endAudio);
+      vib.stop(endAudio);
       airSrc.stop(t + durationSec + 0.06);
+
+      if (sourceTracker) {
+        sourceTracker.push(
+          { source: oscMain, endTimeAudio: endAudio },
+          { source: oscWarm, endTimeAudio: endAudio },
+          { source: vib, endTimeAudio: endAudio },
+          { source: airSrc, endTimeAudio: t + durationSec + 0.06 }
+        );
+      }
     };
 
     createChamberVoice(safeMelody, volume * 0.72, pan, false);
@@ -2793,7 +3546,9 @@ class AudioEngine {
     targetNode: AudioNode,
     gainScale: number = 0.25,
     trackWithMelodySet: boolean = true,
-    isStillActive?: () => boolean
+    isStillActive?: () => boolean,
+    phraseStartTime?: number,
+    sourceTracker?: Array<{ source: AudioScheduledSourceNode; endTimeAudio: number }>
   ) {
     if (!this.ctx) return;
 
@@ -2893,23 +3648,40 @@ class AudioEngine {
     this.notifyProceduralStatusListeners();
 
     phraseNotes.forEach((n, idx) => {
-      const scaledDelay = Math.round(n.stepDelayMs * tempoScale);
+      const scaledDelayMs = Math.round(n.stepDelayMs * tempoScale);
       const scaledDur = n.dur * tempoScale;
-      const tid = window.setTimeout(() => {
-        if (trackWithMelodySet) this.melodyTimeouts.delete(tid);
-        if (isStillActive && !isStillActive()) return;
-        const pan = Math.sin(idx * 0.85) * 0.22;
-        const noteVol = gainScale * (0.9 + Math.random() * 0.16);
+      const pan = Math.sin(idx * 0.85) * 0.22;
+      const noteVol = gainScale * (0.9 + Math.random() * 0.16);
+
+      if (phraseStartTime !== undefined) {
+        const noteAt = phraseStartTime + scaledDelayMs / 1000;
         this.triggerHuacaChamberNote(
           huacaRoot * n.ratio,
           n.droneRatio !== null ? huacaRoot * n.droneRatio : null,
           scaledDur,
           targetNode,
           noteVol,
-          pan
+          pan,
+          noteAt,
+          sourceTracker
         );
-      }, scaledDelay);
-      if (trackWithMelodySet) this.melodyTimeouts.add(tid);
+      } else {
+        const tid = window.setTimeout(() => {
+          if (trackWithMelodySet) this.melodyTimeouts.delete(tid);
+          if (isStillActive && !isStillActive()) return;
+          this.triggerHuacaChamberNote(
+            huacaRoot * n.ratio,
+            n.droneRatio !== null ? huacaRoot * n.droneRatio : null,
+            scaledDur,
+            targetNode,
+            noteVol,
+            pan,
+            undefined,
+            sourceTracker
+          );
+        }, scaledDelayMs);
+        if (trackWithMelodySet) this.melodyTimeouts.add(tid);
+      }
     });
   }
 
@@ -2924,6 +3696,21 @@ class AudioEngine {
       this.chordInterval = null;
     }
     this.clearMelodyTimers();
+
+    const now = this.ctx.currentTime;
+    const stopTime = now + 0.04;
+    this.currentChordNodes.forEach(({ oscs, gain }) => {
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), now);
+        gain.gain.linearRampToValueAtTime(0.00001, now + 0.035);
+        oscs.forEach((o) => o.stop(stopTime));
+      } catch {}
+    });
+    this.currentChordNodes = [];
+    this.scheduledChordMeta = [];
+    this.stopScheduledMelodySources(stopTime);
+
     this.syncWaveModulationBus(false);
     this.startMusicModeSchedulers(true);
   }
@@ -2945,38 +3732,54 @@ class AudioEngine {
     }
   }
 
-  private startMusicModeSchedulers(randomizeForWave: boolean = true) {
+  private pumpMusicLookahead() {
     if (!this.ctx || !this.chordsGain || !this.isChordsPlaying) return;
 
+    const nowAudio = this.ctx.currentTime;
+    const lookAheadHorizon = nowAudio + 10.0;
     const profile = this.getWaveMusicProfile(this.brainwaveMode);
-    let currentVoice = this.pickWaveSyncedVoice(randomizeForWave);
+    const chordIntervalSec = profile.chordIntervalMs / 1000;
+    const melodyCycleSec = (10800 * profile.tempoScale) / 1000;
 
-    const chordList = this.getSolfeggioHarmonicChords(this.baseFreq);
-    let step = randomizeForWave ? Math.floor(Math.random() * chordList.length) : 0;
+    if (this.chordListCache.length === 0) {
+      this.chordListCache = this.getSolfeggioHarmonicChords(this.baseFreq);
+    }
 
-    const runChordCycle = () => {
-      if (!this.isChordsPlaying || !this.ctx || !this.chordsGain) return;
+    // Prune expired metadata/node trackers
+    this.scheduledChordMeta = this.scheduledChordMeta.filter((c) => c.endTimeAudio > nowAudio - 0.5);
+    this.currentChordNodes = this.currentChordNodes.filter(
+      (n) => n.endTimeAudio === undefined || n.endTimeAudio > nowAudio - 0.5
+    );
+    this.scheduledMelodySources = this.scheduledMelodySources.filter((s) => s.endTimeAudio > nowAudio - 0.5);
+
+    if (this.nextChordAt < nowAudio - 0.5) {
+      this.nextChordAt = nowAudio;
+    }
+    while (this.nextChordAt < lookAheadHorizon) {
       const v = this.activeResolvedVoice;
       const useFullPad =
         v === 'ethereal_pads' ||
         v === 'pads_and_ocarina' ||
         v === 'pads_and_bass_flute' ||
         v === 'pads_and_huaca';
-      // Randomly drift chord order slightly for organic procedural variation
-      const chordIdx = (step + (Math.random() < 0.25 ? 1 : 0)) % chordList.length;
-      const notes = chordList[chordIdx];
-      if (useFullPad) {
-        this.triggerAmbientChord(notes, 0.68, profile.filterCeiling);
-      } else {
-        // Gentle low-level harmonic anchor so AudioVisualizer pulse still breathes smoothly
-        this.triggerAmbientChord(notes, 0.2, profile.filterCeiling * 0.85);
-      }
-      step++;
-    };
+      const chordIdx = (this.chordCycleStep + (Math.random() < 0.25 ? 1 : 0)) % this.chordListCache.length;
+      const notes = this.chordListCache[chordIdx];
+      this.triggerAmbientChord(
+        notes,
+        useFullPad ? 0.68 : 0.2,
+        useFullPad ? profile.filterCeiling : profile.filterCeiling * 0.85,
+        this.nextChordAt
+      );
+      this.chordCycleStep++;
+      this.nextChordAt += chordIntervalSec;
+    }
 
-    const runMelodyCycle = () => {
-      if (!this.isChordsPlaying || !this.ctx || !this.chordsGain) return;
-      // In Wave-Synced Auto mode, randomly shift between Ocarina Lullaby, Bass Native Flute, Huaca & pads on each cycle
+    const melodyTarget = this.melodyBusGain || this.chordsGain;
+    if (this.nextMelodyAt < nowAudio - 0.5) {
+      this.nextMelodyAt = nowAudio;
+    }
+    while (this.nextMelodyAt < lookAheadHorizon) {
+      let currentVoice: ResolvedMusicalVoice;
       if (this.musicalModeStyle === 'wave_adaptive') {
         currentVoice = this.pickWaveSyncedVoice(true);
       } else {
@@ -2986,37 +3789,52 @@ class AudioEngine {
 
       if (currentVoice === 'ocarina_lullaby' || currentVoice === 'pads_and_ocarina') {
         this.scheduleOcarinaLullabyPhrase(
-          this.chordsGain,
+          melodyTarget,
           currentVoice === 'ocarina_lullaby' ? 0.3 : 0.22,
-          true,
-          () => this.isChordsPlaying
+          false,
+          () => this.isChordsPlaying,
+          this.nextMelodyAt,
+          this.scheduledMelodySources
         );
       } else if (currentVoice === 'native_bass_flute' || currentVoice === 'pads_and_bass_flute') {
         this.scheduleBassNativeFlutePhrase(
-          this.chordsGain,
+          melodyTarget,
           currentVoice === 'native_bass_flute' ? 0.34 : 0.26,
-          true,
-          () => this.isChordsPlaying
+          false,
+          () => this.isChordsPlaying,
+          this.nextMelodyAt,
+          this.scheduledMelodySources
         );
       } else if (currentVoice === 'huaca' || currentVoice === 'pads_and_huaca') {
         this.scheduleHuacaPhrase(
-          this.chordsGain,
+          melodyTarget,
           currentVoice === 'huaca' ? 0.32 : 0.24,
-          true,
-          () => this.isChordsPlaying
+          false,
+          () => this.isChordsPlaying,
+          this.nextMelodyAt,
+          this.scheduledMelodySources
         );
       } else {
         this.activeMotifName = 'Harmonic Swell';
         this.notifyProceduralStatusListeners();
       }
-    };
 
-    runChordCycle();
-    this.chordInterval = window.setInterval(runChordCycle, profile.chordIntervalMs);
+      this.nextMelodyAt += melodyCycleSec;
+    }
+  }
 
-    runMelodyCycle();
-    const melodyCycleMs = Math.round(10800 * profile.tempoScale);
-    this.melodyInterval = window.setInterval(runMelodyCycle, melodyCycleMs);
+  private startMusicModeSchedulers(randomizeForWave: boolean = true) {
+    if (!this.ctx || !this.chordsGain || !this.isChordsPlaying) return;
+
+    this.pickWaveSyncedVoice(randomizeForWave);
+    this.chordListCache = this.getSolfeggioHarmonicChords(this.baseFreq);
+    this.chordCycleStep = randomizeForWave ? Math.floor(Math.random() * this.chordListCache.length) : 0;
+
+    const nowAudio = this.ctx.currentTime;
+    this.nextChordAt = nowAudio;
+    this.nextMelodyAt = nowAudio;
+
+    this.pumpMusicLookahead();
   }
 
   public async startAmbientChords(_progressionId: string = 'solfeggio_adaptive') {
@@ -3083,17 +3901,36 @@ class AudioEngine {
     this.chordsGain.gain.setValueAtTime(0.0001, now);
     this.chordsGain.gain.linearRampToValueAtTime(this.chordsVolume * 0.95, now + 1.2);
 
+    if (!this.melodyBusGain) {
+      this.melodyBusGain = this.ctx.createGain();
+      this.melodyBusGain.gain.setValueAtTime(1.0, now);
+      this.melodyBusGain.connect(this.chordsGain);
+    }
+
     this.startMusicModeSchedulers(true);
   }
 
-  private triggerAmbientChord(frequencies: number[], peakScale: number = 0.68, filterPeakHz: number = 2200) {
+  private triggerAmbientChord(
+    frequencies: number[],
+    peakScale: number = 0.68,
+    filterPeakHz: number = 2200,
+    atTime?: number
+  ) {
     if (!this.ctx || !this.chordsGain) return;
 
-    this.lastChordTime = performance.now();
-    this.activeChordFrequencies = [...frequencies];
-
-    const now = this.ctx.currentTime;
+    const now = Math.max(this.ctx.currentTime, atTime ?? this.ctx.currentTime);
     const duration = 9.5; // Overlaps with next chord for smooth musical pad transition
+
+    if (atTime === undefined || Math.abs(now - this.ctx.currentTime) < 0.05) {
+      this.lastChordTime = performance.now();
+      this.activeChordFrequencies = [...frequencies];
+    }
+
+    this.scheduledChordMeta.push({
+      startTimeAudio: now,
+      endTimeAudio: now + duration,
+      frequencies: [...frequencies],
+    });
 
     const padGain = this.ctx.createGain();
     padGain.gain.setValueAtTime(0.0001, now);
@@ -3147,21 +3984,16 @@ class AudioEngine {
       oscs.push(osc);
     });
 
-    this.currentChordNodes.push({ oscs, gain: padGain });
-
-    // Cleanup finished chord nodes
-    setTimeout(() => {
-      const idx = this.currentChordNodes.findIndex((n) => n.gain === padGain);
-      if (idx !== -1) {
-        this.currentChordNodes.splice(idx, 1);
-      }
-    }, (duration + 0.5) * 1000);
+    this.currentChordNodes.push({ oscs, gain: padGain, endTimeAudio: now + duration + 0.1 });
   }
 
   public stopAmbientChords() {
     this.isChordsPlaying = false;
     this.lastChordTime = 0;
     this.activeChordFrequencies = [];
+    this.scheduledChordMeta = [];
+    this.nextChordAt = 0;
+    this.nextMelodyAt = 0;
 
     if (this.chordInterval) {
       clearInterval(this.chordInterval);
@@ -3182,6 +4014,9 @@ class AudioEngine {
           oscs.forEach((o) => o.stop(stopTime));
         } catch {}
       });
+      this.stopScheduledMelodySources(stopTime);
+    } else {
+      this.stopScheduledMelodySources(0);
     }
 
     if (this.musicWaveLfo) {
@@ -3202,6 +4037,12 @@ class AudioEngine {
         this.musicWaveModGain.disconnect();
       } catch {}
       this.musicWaveModGain = null;
+    }
+    if (this.melodyBusGain) {
+      try {
+        this.melodyBusGain.disconnect();
+      } catch {}
+      this.melodyBusGain = null;
     }
     if (this.chordsGain) {
       try {
@@ -3234,7 +4075,7 @@ class AudioEngine {
     volume: number;
     isPeak: boolean;
   } {
-    if (!this.isMusicalModeEnabled || !this.isChordsPlaying || !this.lastChordTime) {
+    if (!this.isMusicalModeEnabled || !this.isChordsPlaying || !this.ctx) {
       return {
         isActive: false,
         envelope: 0,
@@ -3246,7 +4087,34 @@ class AudioEngine {
       };
     }
 
-    const elapsed = (performance.now() - this.lastChordTime) / 1000;
+    const nowAudio = this.ctx.currentTime;
+    let activeChord: { startTimeAudio: number; endTimeAudio: number; frequencies: number[] } | null = null;
+    for (let i = this.scheduledChordMeta.length - 1; i >= 0; i--) {
+      const c = this.scheduledChordMeta[i];
+      if (c.startTimeAudio <= nowAudio && c.endTimeAudio > nowAudio) {
+        activeChord = c;
+        break;
+      }
+    }
+
+    const elapsed = activeChord
+      ? Math.max(0, nowAudio - activeChord.startTimeAudio)
+      : this.lastChordTime
+      ? (performance.now() - this.lastChordTime) / 1000
+      : 0;
+
+    if (!activeChord && !this.lastChordTime) {
+      return {
+        isActive: false,
+        envelope: 0,
+        peakBloom: 0,
+        frequencies: [],
+        keyName: this.getSolfeggioKeyName(this.baseFreq),
+        volume: this.chordsVolume,
+        isPeak: false,
+      };
+    }
+
     let env = 0;
     // 2.6s swelling attack, sustain plateau until 6.2s, smooth cross-fade until 9.5s
     if (elapsed < 2.6) {
@@ -3277,7 +4145,7 @@ class AudioEngine {
       isActive: true,
       envelope: env,
       peakBloom: Math.max(0, Math.min(1, peakBloom)),
-      frequencies: this.activeChordFrequencies,
+      frequencies: activeChord ? activeChord.frequencies : this.activeChordFrequencies,
       keyName: this.getSolfeggioKeyName(this.baseFreq),
       volume: this.chordsVolume,
       isPeak: peakBloom > 0.35,
@@ -3926,60 +4794,117 @@ class AudioEngine {
       }
 
       case 'ocarina': {
-        // Gentle Ceramic Ocarina Lullaby Tunes in 432Hz
+        // Gentle Ceramic Ocarina Lullaby Tunes in 432Hz (worker look-ahead)
         let active = true;
-        let ocarinaTimer: number | null = null;
-        const playLoop = () => {
+        let nextAt = now + 0.15;
+        let trackedSources: Array<{ source: AudioScheduledSourceNode; endTimeAudio: number }> = [];
+        const pump = (nowAudio: number) => {
           if (!active) return;
-          this.scheduleOcarinaLullabyPhrase(soundGain, 0.24, false, () => active);
+          trackedSources = trackedSources.filter((s) => s.endTimeAudio > nowAudio - 0.5);
+          if (nextAt < nowAudio - 0.5) nextAt = nowAudio;
+          while (nextAt < nowAudio + 10.0) {
+            this.scheduleOcarinaLullabyPhrase(
+              soundGain,
+              0.24,
+              false,
+              () => active,
+              nextAt,
+              trackedSources
+            );
+            nextAt += 10.0;
+          }
         };
-        ocarinaTimer = window.setInterval(playLoop, 10000);
-        const initTimeout = window.setTimeout(playLoop, 300);
+        pump(now);
+        this.natureLookaheadCallbacks.add(pump);
 
         cleanup = () => {
           active = false;
-          if (ocarinaTimer) clearInterval(ocarinaTimer);
-          clearTimeout(initTimeout);
+          this.natureLookaheadCallbacks.delete(pump);
+          const stopAt = this.ctx ? this.ctx.currentTime + 0.04 : 0;
+          trackedSources.forEach(({ source }) => {
+            try {
+              source.stop(stopAt);
+            } catch {}
+          });
+          trackedSources = [];
           soundGain.disconnect();
         };
         break;
       }
 
       case 'native_bass_flute': {
-        // Deep Cedarwood Bass Native American Style Flute in 432Hz Minor Pentatonic
+        // Deep Cedarwood Bass Native American Style Flute in 432Hz Minor Pentatonic (worker look-ahead)
         let active = true;
-        let bassFluteTimer: number | null = null;
-        const playLoop = () => {
+        let nextAt = now + 0.2;
+        let trackedSources: Array<{ source: AudioScheduledSourceNode; endTimeAudio: number }> = [];
+        const pump = (nowAudio: number) => {
           if (!active) return;
-          this.scheduleBassNativeFlutePhrase(soundGain, 0.28, false, () => active);
+          trackedSources = trackedSources.filter((s) => s.endTimeAudio > nowAudio - 0.5);
+          if (nextAt < nowAudio - 0.5) nextAt = nowAudio;
+          while (nextAt < nowAudio + 10.0) {
+            this.scheduleBassNativeFlutePhrase(
+              soundGain,
+              0.28,
+              false,
+              () => active,
+              nextAt,
+              trackedSources
+            );
+            nextAt += 11.5;
+          }
         };
-        bassFluteTimer = window.setInterval(playLoop, 11500);
-        const initTimeout = window.setTimeout(playLoop, 350);
+        pump(now);
+        this.natureLookaheadCallbacks.add(pump);
 
         cleanup = () => {
           active = false;
-          if (bassFluteTimer) clearInterval(bassFluteTimer);
-          clearTimeout(initTimeout);
+          this.natureLookaheadCallbacks.delete(pump);
+          const stopAt = this.ctx ? this.ctx.currentTime + 0.04 : 0;
+          trackedSources.forEach(({ source }) => {
+            try {
+              source.stop(stopAt);
+            } catch {}
+          });
+          trackedSources = [];
           soundGain.disconnect();
         };
         break;
       }
 
       case 'huaca': {
-        // Multi-Chamber Andean Terracotta Huaca Vessel Flute in 432Hz
+        // Multi-Chamber Andean Terracotta Huaca Vessel Flute in 432Hz (worker look-ahead)
         let active = true;
-        let huacaTimer: number | null = null;
-        const playLoop = () => {
+        let nextAt = now + 0.18;
+        let trackedSources: Array<{ source: AudioScheduledSourceNode; endTimeAudio: number }> = [];
+        const pump = (nowAudio: number) => {
           if (!active) return;
-          this.scheduleHuacaPhrase(soundGain, 0.26, false, () => active);
+          trackedSources = trackedSources.filter((s) => s.endTimeAudio > nowAudio - 0.5);
+          if (nextAt < nowAudio - 0.5) nextAt = nowAudio;
+          while (nextAt < nowAudio + 10.0) {
+            this.scheduleHuacaPhrase(
+              soundGain,
+              0.26,
+              false,
+              () => active,
+              nextAt,
+              trackedSources
+            );
+            nextAt += 11.2;
+          }
         };
-        huacaTimer = window.setInterval(playLoop, 11200);
-        const initTimeout = window.setTimeout(playLoop, 320);
+        pump(now);
+        this.natureLookaheadCallbacks.add(pump);
 
         cleanup = () => {
           active = false;
-          if (huacaTimer) clearInterval(huacaTimer);
-          clearTimeout(initTimeout);
+          this.natureLookaheadCallbacks.delete(pump);
+          const stopAt = this.ctx ? this.ctx.currentTime + 0.04 : 0;
+          trackedSources.forEach(({ source }) => {
+            try {
+              source.stop(stopAt);
+            } catch {}
+          });
+          trackedSources = [];
           soundGain.disconnect();
         };
         break;
@@ -4161,6 +5086,44 @@ class AudioEngine {
     return buffer;
   }
 
+  private stepSleepFadeFromTimestamp() {
+    if (!this.isFadingOut || this.sleepFadeDurationMs <= 0 || this.sleepFadeStartMs <= 0) return;
+    const startVol = this.preFadeMasterVol ?? this.masterVol;
+    const elapsed = Date.now() - this.sleepFadeStartMs;
+    const progress = Math.min(1, elapsed / this.sleepFadeDurationMs);
+
+    // Smooth cosine fade directly on masterGain without overwriting user masterVol
+    const currentVol = Math.max(0.0001, startVol * Math.cos((progress * Math.PI) / 2));
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(currentVol, this.ctx.currentTime, 0.05);
+    }
+
+    const remSec = Math.max(0, Math.ceil((this.sleepFadeDurationMs - elapsed) / 1000));
+    if (remSec !== this.fadeRemainingSeconds) {
+      this.fadeRemainingSeconds = remSec;
+      this.notifyFadeListeners();
+    }
+
+    if (progress >= 1) {
+      if (this.fadeInterval) {
+        clearInterval(this.fadeInterval);
+        this.fadeInterval = null;
+      }
+      const restoreVol = this.preFadeMasterVol ?? startVol;
+      const cb = this.sleepFadeOnComplete;
+      this.sleepFadeStartMs = 0;
+      this.sleepFadeDurationMs = 0;
+      this.sleepFadeOnComplete = null;
+      this.preFadeMasterVol = null;
+      this.isFadingOut = false;
+      this.fadeRemainingSeconds = 0;
+      this.stop();
+      this.setMasterVolume(restoreVol); // reset for next session
+      this.notifyFadeListeners();
+      if (cb) cb();
+    }
+  }
+
   // SLEEP TIMER FADE-OUT LOGIC (Default 5 seconds acoustic fade-out)
   public startFadeOut(durationSeconds: number = 5, onComplete: () => void = () => {}) {
     if (!this.ctx || !this.masterGain) {
@@ -4171,8 +5134,9 @@ class AudioEngine {
     const startVol = this.preFadeMasterVol ?? this.masterVol;
     this.preFadeMasterVol = startVol;
     const safeDuration = Math.max(1, durationSeconds);
-    const startTime = Date.now();
-    const durationMs = safeDuration * 1000;
+    this.sleepFadeStartMs = Date.now();
+    this.sleepFadeDurationMs = safeDuration * 1000;
+    this.sleepFadeOnComplete = onComplete;
 
     this.isFadingOut = true;
     this.fadeDurationSeconds = safeDuration;
@@ -4182,35 +5146,7 @@ class AudioEngine {
     if (this.fadeInterval) clearInterval(this.fadeInterval);
 
     this.fadeInterval = window.setInterval(() => {
-      const elapsed = Date.now() - startTime;
-      const progress = Math.min(1, elapsed / durationMs);
-
-      // Smooth cosine fade directly on masterGain without overwriting user masterVol
-      const currentVol = Math.max(0.0001, startVol * Math.cos((progress * Math.PI) / 2));
-      if (this.masterGain && this.ctx) {
-        this.masterGain.gain.setTargetAtTime(currentVol, this.ctx.currentTime, 0.05);
-      }
-
-      const remSec = Math.max(0, Math.ceil((durationMs - elapsed) / 1000));
-      if (remSec !== this.fadeRemainingSeconds) {
-        this.fadeRemainingSeconds = remSec;
-        this.notifyFadeListeners();
-      }
-
-      if (progress >= 1) {
-        if (this.fadeInterval) {
-          clearInterval(this.fadeInterval);
-          this.fadeInterval = null;
-        }
-        const restoreVol = this.preFadeMasterVol ?? startVol;
-        this.preFadeMasterVol = null;
-        this.isFadingOut = false;
-        this.fadeRemainingSeconds = 0;
-        this.stop();
-        this.setMasterVolume(restoreVol); // reset for next session
-        this.notifyFadeListeners();
-        onComplete();
-      }
+      this.stepSleepFadeFromTimestamp();
     }, 100);
   }
 
@@ -4219,6 +5155,9 @@ class AudioEngine {
       clearInterval(this.fadeInterval);
       this.fadeInterval = null;
     }
+    this.sleepFadeStartMs = 0;
+    this.sleepFadeDurationMs = 0;
+    this.sleepFadeOnComplete = null;
     if (this.preFadeMasterVol !== null) {
       this.masterVol = this.preFadeMasterVol;
       this.preFadeMasterVol = null;

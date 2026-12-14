@@ -1250,6 +1250,7 @@ export default function App() {
 
     const isEngineActive = audioEngine.getIsPlaying() || isPlaying;
 
+    audioEngine.setPresetName(preset.name);
     if (isEngineActive || autoStart) {
       if (!isPlaying) {
         setIsPlaying(true);
@@ -1307,11 +1308,11 @@ export default function App() {
 
     analytics.track('timer_started', { minutes });
 
-    let remaining = totalSeconds;
+    const timerEndAtMs = Date.now() + totalSeconds * 1000;
     let fadeTriggered = false;
 
     timerIntervalRef.current = window.setInterval(() => {
-      remaining -= 1;
+      const remaining = Math.max(0, Math.ceil((timerEndAtMs - Date.now()) / 1000));
       setTimerSecondsRemaining(remaining);
 
       // Default fade-out is 5 seconds if fadeOutMins is 0, or fadeOutMins * 60
@@ -1395,6 +1396,10 @@ export default function App() {
   const currentPreset =
     BUILT_IN_MIX_PRESETS.find((p) => p.id === currentPresetId) ||
     getCustomPresets().find((p) => p.id === currentPresetId);
+
+  useEffect(() => {
+    audioEngine.setPresetName(currentPreset?.name);
+  }, [currentPreset?.name]);
 
   // Re-evaluated whenever reactive adminSession state updates; enforces live TTL check
   void adminSession;
