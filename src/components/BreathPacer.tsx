@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Wind,
   Play,
@@ -286,6 +286,7 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
 
   // Animation & DOM Refs for 60fps Zero-Overhead Transform & Oscilloscope
   const containerRef = useRef<HTMLDivElement>(null);
+  const animationSectionRef = useRef<HTMLDivElement>(null);
   const auraRef = useRef<HTMLDivElement>(null);
   const coherenceCanvasRef = useRef<HTMLCanvasElement>(null);
   const orbRippleRef = useRef<HTMLDivElement>(null);
@@ -293,6 +294,17 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
   const sinePhaseRef = useRef<number>(0);
   const lastTimeRef = useRef<number>(performance.now());
   const smoothedIntensityRef = useRef<number>(0.5);
+
+  const scrollToBreathAnimation = useCallback(() => {
+    window.setTimeout(() => {
+      requestAnimationFrame(() => {
+        const el = animationSectionRef.current;
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
+    }, 45);
+  }, []);
 
   useEffect(() => {
     return breathSyncEngine.subscribe((next) => {
@@ -372,8 +384,10 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
   };
 
   const handlePacingModeChange = (nextMode: BreathPacingMode) => {
-    if (nextMode === pacingMode) return;
-    breathSyncEngine.setPacingMode(nextMode);
+    if (nextMode !== pacingMode) {
+      breathSyncEngine.setPacingMode(nextMode);
+    }
+    scrollToBreathAnimation();
   };
 
   const handleSelectSyncedBrainwaveMode = (nextBrainwave: BrainwaveMode) => {
@@ -381,6 +395,7 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
       onSelectBrainwaveMode(nextBrainwave);
     }
     breathSyncEngine.setBrainwaveMode(nextBrainwave, { startCountdown: isActive });
+    scrollToBreathAnimation();
   };
 
   // Get current suitable preset recommendation for selected breathwork or active Brainwave Mode
@@ -441,8 +456,10 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
   }, []);
 
   const handlePatternChange = (newPatternId: BreathPattern) => {
-    if (pacingMode === 'guided' && newPatternId === selectedPattern) return;
-    breathSyncEngine.setPattern(newPatternId, { startCountdown: true });
+    if (!(pacingMode === 'guided' && newPatternId === selectedPattern)) {
+      breathSyncEngine.setPattern(newPatternId, { startCountdown: true });
+    }
+    scrollToBreathAnimation();
   };
 
   const handleReset = () => {
@@ -1287,33 +1304,39 @@ export const BreathPacer: React.FC<BreathPacerProps> = ({
       )}
 
       {/* Restyled Sanctuary Breathwork Visualizer with 4 Inhale & Exhale Animation Modes including Starry Buddha */}
-      <BreathVisualizerCanvas
-        isActive={isActive}
-        isCountingDown={isCountingDown}
-        countdownRemaining={countdownRemaining}
-        countdownDuration={countdownDuration}
-        countdownStep={countdownStep}
-        isResumingCountdown={isResumingCountdown}
-        isInitialState={isInitialState}
-        isZenMode={isZenMode}
-        isCoherenceSync={isCoherenceSync}
-        audioCueEnabled={audioCueEnabled}
-        isPlayingAudio={isPlaying}
-        patternName={pattern.name}
-        patternDesc={pattern.desc}
-        phases={pattern.phases}
-        phaseIndex={phaseIndex}
-        phaseElapsed={phaseElapsed}
-        completedCycles={completedCycles}
-        animationStyle={animationStyle}
-        onChangeAnimationStyle={handleChangeAnimationStyle}
-        sanctuaryBowlTone={sanctuaryBowlTone}
-        onChangeBowlTone={handleChangeBowlTone}
-        onPreviewBowl={handlePreviewBowl}
-        onToggleActive={handleToggleActive}
-        onToggleAudioCue={handleToggleAudioCue}
-        orbRippleRef={orbRippleRef}
-      />
+      <div
+        ref={animationSectionRef}
+        id="inhale-exhale-animation"
+        className="scroll-mt-24"
+      >
+        <BreathVisualizerCanvas
+          isActive={isActive}
+          isCountingDown={isCountingDown}
+          countdownRemaining={countdownRemaining}
+          countdownDuration={countdownDuration}
+          countdownStep={countdownStep}
+          isResumingCountdown={isResumingCountdown}
+          isInitialState={isInitialState}
+          isZenMode={isZenMode}
+          isCoherenceSync={isCoherenceSync}
+          audioCueEnabled={audioCueEnabled}
+          isPlayingAudio={isPlaying}
+          patternName={pattern.name}
+          patternDesc={pattern.desc}
+          phases={pattern.phases}
+          phaseIndex={phaseIndex}
+          phaseElapsed={phaseElapsed}
+          completedCycles={completedCycles}
+          animationStyle={animationStyle}
+          onChangeAnimationStyle={handleChangeAnimationStyle}
+          sanctuaryBowlTone={sanctuaryBowlTone}
+          onChangeBowlTone={handleChangeBowlTone}
+          onPreviewBowl={handlePreviewBowl}
+          onToggleActive={handleToggleActive}
+          onToggleAudioCue={handleToggleAudioCue}
+          orbRippleRef={orbRippleRef}
+        />
+      </div>
 
       {/* Interactive Guided 4-7-8 Breathing Session Overlay */}
       <Guided478Overlay

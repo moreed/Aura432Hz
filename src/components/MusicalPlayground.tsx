@@ -223,10 +223,10 @@ export const MusicalPlayground: React.FC = () => {
             </div>
             <div>
               <div className="text-xs font-semibold text-slate-200">
-                Music Mode Companion (432Hz)
+                Music Mode Companion (432Hz L/R Stereo)
               </div>
               <div className="text-[10px] text-slate-400">
-                Ethereal harmonic pads, Ocarina lullabies, Bass Native Flute, or Andean Huaca vessel flute.
+                Left: Celestial Harp, Warm Kalimba, Ocarina · Right: Sanctuary Handpan, Bass Native Flute, Huaca, Koshi &amp; Cello.
               </div>
             </div>
           </div>
@@ -268,8 +268,8 @@ export const MusicalPlayground: React.FC = () => {
           </span>
           <span className="font-mono text-indigo-300/90 text-[10px]">
             {isChordsActive
-              ? `${proceduralStatus.activeVoiceLabel} · ${proceduralStatus.motifName}`
-              : 'Adaptive Procedural Generator Ready'}
+              ? `${proceduralStatus.activeVoiceLabel} · L: ${proceduralStatus.leftInstrument} · R: ${proceduralStatus.rightInstrument}`
+              : '6+ L/R Stereo Voices Ready'}
           </span>
         </div>
 
@@ -282,17 +282,22 @@ export const MusicalPlayground: React.FC = () => {
           <div
             role="radiogroup"
             aria-label="Music mode instrument voice"
-            className="grid grid-cols-2 sm:grid-cols-4 gap-1.5"
+            className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1.5"
           >
             {([
-              { id: 'wave_adaptive', name: 'Wave-Synced Auto', desc: 'Changes randomly w/ wave' },
-              { id: 'ethereal_pads', name: 'Ethereal Pads', desc: 'Sustained chord swells' },
-              { id: 'ocarina_lullaby', name: 'Ocarina Lullaby', desc: 'Warm ceramic lullabies' },
-              { id: 'pads_and_ocarina', name: 'Pads + Ocarina', desc: 'Lullaby over warm pads' },
-              { id: 'native_bass_flute', name: 'Bass Native Flute', desc: 'Deep cedar wood flute' },
-              { id: 'pads_and_bass_flute', name: 'Pads + Bass Flute', desc: 'Flute over ambient swells' },
-              { id: 'huaca', name: 'Huaca Flute', desc: 'Multi-chamber clay vessel' },
-              { id: 'pads_and_huaca', name: 'Pads + Huaca', desc: 'Huaca harmonies over pads' },
+              { id: 'wave_adaptive', name: 'Wave-Synced Auto', desc: 'Rotates 6+ L/R voices' },
+              { id: 'sanctuary_ensemble', name: '6-Voice L/R Ensemble', desc: 'Full L/R stereo orchestra' },
+              { id: 'celestial_harp', name: 'Celestial Harp', desc: 'Left stage harp cascade' },
+              { id: 'sanctuary_handpan', name: 'Sanctuary Handpan', desc: 'Right stage steel domes' },
+              { id: 'warm_kalimba', name: 'Warm Kalimba', desc: 'Left stage thumb piano' },
+              { id: 'koshi_cello', name: 'Koshi & Cello', desc: 'Right stage bow & chimes' },
+              { id: 'ocarina_lullaby', name: 'Ocarina Lullaby', desc: 'Left ceramic lullabies' },
+              { id: 'pads_and_ocarina', name: 'Pads + Ocarina', desc: 'Left ocarina + warm pads' },
+              { id: 'native_bass_flute', name: 'Bass Native Flute', desc: 'Right cedar bass flute' },
+              { id: 'pads_and_bass_flute', name: 'Pads + Bass Flute', desc: 'Right flute + pads' },
+              { id: 'huaca', name: 'Huaca Flute', desc: 'Right chamber clay flute' },
+              { id: 'pads_and_huaca', name: 'Pads + Huaca', desc: 'Right Huaca + warm pads' },
+              { id: 'ethereal_pads', name: 'Ethereal Pads', desc: 'Wide stereo chord swells' },
             ] as const).map((voice) => {
               const selected = musicalModeStyle === voice.id;
               return (

@@ -1499,17 +1499,27 @@ const NatureMixerComponent: React.FC<NatureMixerProps> = ({
                   <span>Musical Mode</span>
                   <span className="text-slate-400 font-normal hidden sm:inline">
                     {musicalModeStyle === 'wave_adaptive'
-                      ? `— Wave-Synced (${proceduralStatus.activeVoiceLabel})`
+                      ? `— Wave-Synced L/R (${proceduralStatus.activeVoiceLabel})`
+                      : musicalModeStyle === 'sanctuary_ensemble'
+                      ? '— 6-Voice Stereo Ensemble (L/R)'
+                      : musicalModeStyle === 'celestial_harp'
+                      ? '— Celestial Concert Harp (Left Stage)'
+                      : musicalModeStyle === 'sanctuary_handpan'
+                      ? '— Sanctuary Steel Handpan (Right Stage)'
+                      : musicalModeStyle === 'warm_kalimba'
+                      ? '— Warm Thumb Kalimba (Left Stage)'
+                      : musicalModeStyle === 'koshi_cello'
+                      ? '— Koshi Chimes & Bowed Cello (Right Stage)'
                       : musicalModeStyle === 'ocarina_lullaby'
-                      ? '— Ocarina Lullaby Tunes'
+                      ? '— Ocarina Lullaby Tunes (Left Stage)'
                       : musicalModeStyle === 'pads_and_ocarina'
                       ? '— Ethereal Pads & Ocarina Lullaby'
                       : musicalModeStyle === 'native_bass_flute'
-                      ? '— Bass Native American Style Flute'
+                      ? '— Bass Native American Style Flute (Right Stage)'
                       : musicalModeStyle === 'pads_and_bass_flute'
                       ? '— Ethereal Pads & Bass Native Flute'
                       : musicalModeStyle === 'huaca'
-                      ? '— Huaca Multi-Chamber Vessel Flute'
+                      ? '— Huaca Multi-Chamber Vessel Flute (Right Stage)'
                       : musicalModeStyle === 'pads_and_huaca'
                       ? '— Ethereal Pads & Huaca Vessel Flute'
                       : '— Ethereal Harmonic Pads'}
@@ -1530,25 +1540,40 @@ const NatureMixerComponent: React.FC<NatureMixerProps> = ({
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
                 {musicalModeStyle === 'wave_adaptive'
-                  ? `Synced to ${proceduralStatus.waveName}${proceduralStatus.beatHz > 0 ? ` (${proceduralStatus.beatHz}Hz)` : ''} — randomly weaves Ocarina lullabies, Bass Native Flute, Huaca & pads as the wave changes.`
+                  ? `Synced to ${proceduralStatus.waveName}${proceduralStatus.beatHz > 0 ? ` (${proceduralStatus.beatHz}Hz)` : ''} — auto-rotates Celestial Harp, Kalimba & Ocarina on Left against Handpan, Bass Flute, Huaca & Koshi Cello on Right.`
+                  : musicalModeStyle === 'sanctuary_ensemble'
+                  ? `Layers all 6+ Sanctuary & Organic Folk voices separated across Left (Harp, Kalimba, Ocarina) and Right (Handpan, Cedar Flute, Huaca, Koshi & Cello) in ${baseFreq}Hz.`
+                  : musicalModeStyle === 'celestial_harp'
+                  ? `Plucked celestial concert harp arpeggios anchored on the Left stage with warm pads in ${baseFreq}Hz.`
+                  : musicalModeStyle === 'sanctuary_handpan'
+                  ? `Harmonic steel handpan dome melodies anchored on the Right stage synced to ${proceduralStatus.waveName}.`
+                  : musicalModeStyle === 'warm_kalimba'
+                  ? `Gentle wooden thumb-piano ostinatos placed on the Left stereo stage in ${baseFreq}Hz.`
+                  : musicalModeStyle === 'koshi_cello'
+                  ? `Bowed warm cello legato & shimmering Koshi bamboo chimes placed on the Right stage.`
                   : musicalModeStyle === 'ocarina_lullaby' || musicalModeStyle === 'pads_and_ocarina'
-                  ? `Warm ceramic ocarina lullaby phrases synced to ${proceduralStatus.waveName} & your ${baseFreq}Hz carrier.`
+                  ? `Warm ceramic ocarina lullaby phrases on the Left stage synced to ${proceduralStatus.waveName} & ${baseFreq}Hz.`
                   : musicalModeStyle === 'native_bass_flute' || musicalModeStyle === 'pads_and_bass_flute'
-                  ? `Deep cedarwood Bass Native American style flute melodies synced to ${proceduralStatus.waveName} in ${baseFreq}Hz.`
+                  ? `Deep cedarwood Bass Native American style flute melodies on the Right stage in ${baseFreq}Hz.`
                   : musicalModeStyle === 'huaca' || musicalModeStyle === 'pads_and_huaca'
-                  ? `Multi-chamber Andean terracotta Huaca harmonies synced to ${proceduralStatus.waveName} in ${baseFreq}Hz.`
-                  : `Generates warm, evolving ambient chord swells synced to ${proceduralStatus.waveName} (${baseFreq}Hz).`}
+                  ? `Multi-chamber Andean terracotta Huaca harmonies on the Right stage in ${baseFreq}Hz.`
+                  : `Generates warm, evolving stereo ambient chord swells synced to ${proceduralStatus.waveName} (${baseFreq}Hz).`}
               </p>
               {isMusicalMode && (
-                <div className="mt-1.5 flex items-center gap-2 flex-wrap text-[11px] text-indigo-300/90">
+                <div className="mt-1.5 flex items-center gap-x-2.5 gap-y-1 flex-wrap text-[11px] text-indigo-300/90">
                   <span className="font-mono">
                     Playing: {proceduralStatus.activeVoiceLabel} · {proceduralStatus.motifName}
+                  </span>
+                  <span className="text-slate-400 font-mono text-[10px]">
+                    L: <span className="text-sky-300">{proceduralStatus.leftInstrument}</span>
+                    {' · '}
+                    R: <span className="text-purple-300">{proceduralStatus.rightInstrument}</span>
                   </span>
                   <button
                     type="button"
                     onClick={() => audioEngine.shuffleProceduralMusic()}
                     className="px-2 py-0.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-400/35 text-indigo-200 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
-                    title="Randomly generate a fresh wave-synced melody"
+                    title="Randomly generate a fresh wave-synced stereo ensemble"
                   >
                     <Shuffle className="w-3 h-3" />
                     <span>Shuffle Tune</span>
@@ -1595,25 +1620,30 @@ const NatureMixerComponent: React.FC<NatureMixerProps> = ({
         </div>
 
         {/* Music Mode Acoustic Voice Selector */}
-        <div className="pt-3 border-t border-slate-800/80 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 shrink-0 flex items-center gap-1.5">
+        <div className="pt-3 border-t border-slate-800/80 flex flex-col xl:flex-row xl:items-start justify-between gap-2.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 shrink-0 flex items-center gap-1.5 xl:pt-2">
             <Wind className="w-3.5 h-3.5 text-indigo-400" />
             <span>Music Mode Voice</span>
           </span>
           <div
             role="radiogroup"
             aria-label="Music mode acoustic voice"
-            className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 w-full xl:w-auto"
+            className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-1.5 w-full xl:w-auto"
           >
             {([
-              { id: 'wave_adaptive', label: 'Wave-Synced Auto', sub: 'Randomly changes with played wave' },
-              { id: 'ethereal_pads', label: 'Ethereal Pads', sub: 'Warm harmonic swells' },
-              { id: 'ocarina_lullaby', label: 'Ocarina Lullaby', sub: 'Gentle clay lullabies' },
-              { id: 'pads_and_ocarina', label: 'Pads + Ocarina', sub: 'Layered lullaby & chords' },
-              { id: 'native_bass_flute', label: 'Bass Native Flute', sub: 'Deep cedar minor flute' },
-              { id: 'pads_and_bass_flute', label: 'Pads + Bass Flute', sub: 'Flute over ambient swells' },
-              { id: 'huaca', label: 'Huaca Flute', sub: 'Dual-chamber Andean clay flute' },
-              { id: 'pads_and_huaca', label: 'Pads + Huaca', sub: 'Huaca harmonies over pads' },
+              { id: 'wave_adaptive', label: 'Wave-Synced Auto', sub: 'Auto-rotates 6+ L/R voices synced to wave' },
+              { id: 'sanctuary_ensemble', label: '6-Voice L/R Ensemble', sub: 'Full Left & Right stereo orchestral dialogue' },
+              { id: 'celestial_harp', label: 'Celestial Harp', sub: 'Left stage plucked concert harp arpeggios' },
+              { id: 'sanctuary_handpan', label: 'Sanctuary Handpan', sub: 'Right stage resonant steel handpan' },
+              { id: 'warm_kalimba', label: 'Warm Kalimba', sub: 'Left stage wooden thumb-piano ostinato' },
+              { id: 'koshi_cello', label: 'Koshi & Cello', sub: 'Right stage bowed cello & bamboo chimes' },
+              { id: 'ocarina_lullaby', label: 'Ocarina Lullaby', sub: 'Left stage ceramic clay lullabies' },
+              { id: 'pads_and_ocarina', label: 'Pads + Ocarina', sub: 'Left ocarina over stereo pads' },
+              { id: 'native_bass_flute', label: 'Bass Native Flute', sub: 'Right stage deep cedar flute' },
+              { id: 'pads_and_bass_flute', label: 'Pads + Bass Flute', sub: 'Right bass flute over stereo pads' },
+              { id: 'huaca', label: 'Huaca Flute', sub: 'Right stage dual-chamber clay flute' },
+              { id: 'pads_and_huaca', label: 'Pads + Huaca', sub: 'Right Huaca over stereo pads' },
+              { id: 'ethereal_pads', label: 'Ethereal Pads', sub: 'Wide stereo harmonic swells' },
             ] as const).map((voice) => {
               const selected = musicalModeStyle === voice.id;
               return (
@@ -1624,7 +1654,7 @@ const NatureMixerComponent: React.FC<NatureMixerProps> = ({
                   aria-checked={selected}
                   onClick={() => handleSelectMusicalStyle(voice.id)}
                   title={voice.sub}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center transition-all cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center transition-all cursor-pointer whitespace-nowrap ${
                     selected
                       ? 'bg-indigo-500/25 border-indigo-400/60 text-indigo-100 shadow-sm'
                       : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
