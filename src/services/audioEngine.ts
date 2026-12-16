@@ -128,7 +128,7 @@ export const SOLFEGGIO_FREQUENCIES: SolfeggioItem[] = [
   {
     freq: 174,
     label: '174 Hz',
-    name: 'Soothing Comfort & Grounding',
+    name: 'GROUND',
     description: 'Low harmonic warmth & deep somatic presence',
     recommendedBreath: {
       patternId: 'refresh_426',
@@ -141,7 +141,7 @@ export const SOLFEGGIO_FREQUENCIES: SolfeggioItem[] = [
   {
     freq: 285,
     label: '285 Hz',
-    name: 'Ambient Restoration & Rest',
+    name: 'RESTORE',
     description: 'Tranquil harmonic tone for restful peacefulness',
     recommendedBreath: {
       patternId: 'relax_478',
@@ -154,7 +154,7 @@ export const SOLFEGGIO_FREQUENCIES: SolfeggioItem[] = [
   {
     freq: 396,
     label: '396 Hz',
-    name: 'Root Grounding & Balance',
+    name: 'RELEASE',
     description: 'Clearing mental noise, easing worry & nurturing presence',
     recommendedBreath: {
       patternId: 'box_4444',
