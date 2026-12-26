@@ -180,7 +180,7 @@ export const SOLFEGGIO_FREQUENCIES: SolfeggioItem[] = [
   {
     freq: 528,
     label: '528 Hz',
-    name: '528Hz Harmonic Soundscape',
+    name: 'OPEN',
     description: 'Heart-centered tone for emotional balance & uplifting serenity',
     recommendedBreath: {
       patternId: 'coherence_55',
