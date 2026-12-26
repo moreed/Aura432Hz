@@ -1,0 +1,9 @@
+{
+  "isEnabled": true,
+  "intervalHours": 24,
+  "lastRunAt": null,
+  "nextScheduledRunAt": "2026-12-27T21:21:07.143Z",
+  "totalArticlesFetched": 0,
+  "latestArticleTitle": null,
+  "activeResearchTopics": []
+}

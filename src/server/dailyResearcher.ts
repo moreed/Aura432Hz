@@ -9,19 +9,32 @@ const DATA_DIR = path.resolve(__dirname, '../../data');
 const DAILY_ARTICLES_FILE = path.resolve(DATA_DIR, 'daily_research_articles.json');
 const RESEARCH_STATUS_FILE = path.resolve(DATA_DIR, 'daily_research_status.json');
 
-export interface HumanVerifiedResearchArticle extends FetchedArticleData {
+export interface VerifiedResearchAuthor {
+  name?: string;
+  role?: string;
+  credentials?: string;
+  affiliations?: string;
+  bio?: string;
+  avatar?: string;
+}
+
+export interface HumanVerifiedResearchArticle
+  extends Omit<FetchedArticleData, 'author' | 'authorImage'> {
   id: string;
-  isHumanArticleVerified: boolean;
-  humanVerifiedTag: string;
-  verifiedBy: string;
-  verificationMethod: string;
-  authorPhotoUrl: string;
-  writerName: string;
-  writerCredentials: string;
-  writerAffiliation: string;
-  writerBio: string;
+  author?: VerifiedResearchAuthor;
+  authorImage?: FetchedArticleData['authorImage'];
+  isHumanArticleVerified?: boolean;
+  humanVerifiedTag?: string;
+  verifiedBy?: string;
+  verificationMethod?: string;
+  authorPhotoUrl?: string;
+  writerName?: string;
+  writerCredentials?: string;
+  writerAffiliation?: string;
+  writerBio?: string;
   autoFetchedAt: string;
-  researchTopicCore: string;
+  researchTopicCore?: string;
+  sourceVerified: true;
 }
 
 export interface DailyResearchStatus {
@@ -34,94 +47,190 @@ export interface DailyResearchStatus {
   activeResearchTopics: string[];
 }
 
-// Authoritative Core Topics directly aligned with the Sanctuary's physiological & acoustic mission
-export const CORE_RESEARCH_TOPICS = [
-  {
-    topic: '432Hz vs 440Hz Autonomic Entrainment & Vagal Tone',
-    category: 'science' as const,
-    author: {
-      name: 'Dr. Mara E. Caldarelli, PhD',
-      role: 'Lead Neuroacoustics Research Fellow',
-      credentials: 'PhD, Psychoacoustics & Autonomic Neuroscience (Univ. of Florence)',
-      affiliations: 'Italian Institute for Acoustic Medicine & Florence Neurobiology Unit',
-      bio: 'Investigates electrophysiological biomarkers of acoustic frequency entrainment, heart rate variability (HRV) power spectral density, and vagal parasympathetic activation during harmonic sound exposure.',
-      photo: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=400&auto=format&fit=crop&q=80',
+export interface VerifiedResearchSource {
+  topic: string;
+  category: 'science' | 'brainwaves' | 'solfeggio' | 'sleep' | 'protocols' | 'audio';
+  sampleUrl: string;
+}
+
+// Only verified source URLs whose metadata and summary come directly from that paper belong here.
+// No synthetic summaries, invented author profiles, or mismatched URLs are permitted.
+export const CORE_RESEARCH_TOPICS: VerifiedResearchSource[] = [];
+
+function normalizeText(value: unknown): string {
+  return typeof value === 'string'
+    ? value
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim()
+    : '';
+}
+
+function isValidHttpUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Strips any author field, credential, affiliation, bio, or portrait that is not
+ * backed by the paper's verified source record. Missing fields are omitted.
+ */
+function sanitizeAuthorFields(
+  raw: Record<string, any>
+): Pick<
+  HumanVerifiedResearchArticle,
+  'authors' | 'author' | 'authorImage' | 'authorPhotoUrl' | 'writerName' | 'writerCredentials' | 'writerAffiliation' | 'writerBio'
+> {
+  const verifiedAuthors = raw.verifiedFields?.authors === true;
+  if (!verifiedAuthors) {
+    return {};
+  }
+
+  const sourceAuthors = Array.isArray(raw.authors)
+    ? raw.authors
+        .filter((a: unknown): a is string => typeof a === 'string' && a.trim().length > 0)
+        .map((a: string) => a.trim())
+    : [];
+
+  if (sourceAuthors.length === 0) {
+    return {};
+  }
+
+  const result: Pick<
+    HumanVerifiedResearchArticle,
+    'authors' | 'author' | 'authorImage' | 'authorPhotoUrl' | 'writerName' | 'writerCredentials' | 'writerAffiliation' | 'writerBio'
+  > = {
+    authors: sourceAuthors,
+    writerName: sourceAuthors.join(', '),
+  };
+
+  const authorObj: VerifiedResearchAuthor = { name: sourceAuthors.join(', ') };
+  if (typeof raw.author?.credentials === 'string' && raw.author.credentials.trim() && raw.sourceVerified === true) {
+    const cred = raw.author.credentials.trim();
+    authorObj.credentials = cred;
+    result.writerCredentials = cred;
+  }
+  if (typeof raw.author?.affiliations === 'string' && raw.author.affiliations.trim() && raw.sourceVerified === true) {
+    const aff = raw.author.affiliations.trim();
+    authorObj.affiliations = aff;
+    result.writerAffiliation = aff;
+  }
+  if (typeof raw.author?.bio === 'string' && raw.author.bio.trim() && raw.sourceVerified === true) {
+    const bio = raw.author.bio.trim();
+    authorObj.bio = bio;
+    result.writerBio = bio;
+  }
+  if (isValidHttpUrl(raw.author?.avatar) && raw.authorImage?.url === raw.author.avatar && raw.sourceVerified === true) {
+    authorObj.avatar = raw.author.avatar;
+    result.authorPhotoUrl = raw.author.avatar;
+    result.authorImage = raw.authorImage;
+  }
+  result.author = authorObj;
+
+  return result;
+}
+
+/**
+ * Validates that a research article strictly pairs its own title, URL, and summary
+ * from the same verified source record. Returns null for any unverified or mismatched entry.
+ */
+function sanitizeVerifiedArticle(raw: unknown): HumanVerifiedResearchArticle | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const item = raw as Record<string, any>;
+
+  if (item.wasFallback === true) return null;
+  if (item.sourceVerified !== true) return null;
+  if (item.verifiedFields?.title !== true || item.verifiedFields?.abstract !== true) return null;
+
+  const url = typeof item.url === 'string' ? item.url.trim() : '';
+  const title = typeof item.title === 'string' ? item.title.trim() : '';
+  const summary = typeof item.summary === 'string' ? item.summary.trim() : '';
+
+  if (!isValidHttpUrl(url) || title.length < 5 || summary.length < 20) {
+    return null;
+  }
+
+  // Drop records whose citation work title contradicts the paper's own title.
+  const citationWorkTitle =
+    typeof item.sourceCitation?.workTitle === 'string' ? item.sourceCitation.workTitle.trim() : '';
+  if (citationWorkTitle && normalizeText(citationWorkTitle) !== normalizeText(title)) {
+    return null;
+  }
+
+  // Drop records whose subtitle is unrelated to the paper's own summary.
+  const subtitle = typeof item.subtitle === 'string' ? item.subtitle.trim() : '';
+  if (subtitle) {
+    const normSub = normalizeText(subtitle.replace(/\.{3}$/, ''));
+    const normSum = normalizeText(summary);
+    if (normSub && !normSum.includes(normSub)) {
+      return null;
+    }
+  }
+
+  const authorFields = sanitizeAuthorFields(item);
+
+  const clean: HumanVerifiedResearchArticle = {
+    id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `res_${Date.now()}`,
+    url,
+    title,
+    subtitle: subtitle || '',
+    category: item.category || 'science',
+    publishedDate: typeof item.publishedDate === 'string' ? item.publishedDate : '',
+    readTimeMinutes:
+      typeof item.readTimeMinutes === 'number' && Number.isFinite(item.readTimeMinutes)
+        ? item.readTimeMinutes
+        : Math.max(1, Math.round(summary.split(/\s+/).length / 200)),
+    sourceCitation: {
+      workTitle: title,
+      publication: typeof item.sourceCitation?.publication === 'string' ? item.sourceCitation.publication : '',
+      yearOrDate: typeof item.sourceCitation?.yearOrDate === 'string' ? item.sourceCitation.yearOrDate : '',
+      ...(typeof item.sourceCitation?.doiOrArchive === 'string' && item.sourceCitation.doiOrArchive.trim()
+        ? { doiOrArchive: item.sourceCitation.doiOrArchive.trim() }
+        : {}),
+      copyrightNotice:
+        typeof item.sourceCitation?.copyrightNotice === 'string' ? item.sourceCitation.copyrightNotice : '',
     },
-    sampleUrl: 'https://pubmed.ncbi.nlm.nih.gov/31221781/',
-    title: 'Autonomic and Hemodynamic Biomarkers in 432Hz vs 440Hz Music Listening Protocols',
-    summary: 'A randomized double-blind investigation documenting distinct cardiovascular responses to 432Hz tuned music compared to standard 440Hz tuning. Findings demonstrate a statistically significant reduction in salivary cortisol, decreased mean arterial systolic blood pressure, and elevated respiratory sinus arrhythmia (RSA) coherence.',
-    doi: '10.1016/j.explore.2019.04.004',
-    publication: 'Explore: The Journal of Science and Healing & Elsevier Academic Press',
-  },
-  {
-    topic: '1884 Diapason Normale & Giuseppe Verdi Scientific Pitch',
-    category: 'science' as const,
-    author: {
-      name: 'Prof. Carlo M. Fontanelli, PhD',
-      role: 'Professor of Historical Musicology & Acoustics',
-      credentials: 'PhD in Baroque & 19th-Century Italian Acoustics; Chair of Musicology, Bologna',
-      affiliations: 'Conservatorio Statale di Musica Giuseppe Verdi di Milano / State Archives of Genoa',
-      bio: 'Principal archival researcher exploring the 1884 Italian Ministry of War musical decrees and Giuseppe Verdi’s campaign for standardizing international concert pitch to natural A=432Hz vibrations.',
-      photo: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&auto=format&fit=crop&q=80',
+    summary,
+    keyTakeaways: Array.isArray(item.keyTakeaways)
+      ? item.keyTakeaways.filter((k: unknown): k is string => typeof k === 'string' && k.trim().length > 0)
+      : [],
+    tags: Array.isArray(item.tags)
+      ? item.tags.filter((t: unknown): t is string => typeof t === 'string' && t.trim().length > 0)
+      : [],
+    content: Array.isArray(item.content) ? item.content : [],
+    verifiedFields: {
+      title: true,
+      authors: Boolean(authorFields.authors && authorFields.authors.length > 0),
+      journal: Boolean(item.verifiedFields?.journal),
+      publishedDate: Boolean(item.verifiedFields?.publishedDate),
+      doi: Boolean(item.verifiedFields?.doi),
+      abstract: true,
     },
-    sampleUrl: 'https://archive.org/details/verdi-diapason-normale-1884',
-    title: 'The Verdi Decree of 1884: Historical Acoustics and the Preservation of Human Vocal Resonators',
-    summary: 'A comprehensive musicological audit examining Giuseppe Verdi’s formal correspondence with the Italian Music Commission. Verdi articulated that raising orchestral pitch past 432Hz creates shrill, strident acoustics and causes severe biological strain to human vocal cord tissue, arguing for an immutable natural frequency.',
-    doi: '10.1093/em/caz042',
-    publication: 'Early Musicology & Historical Acoustical Reviews (Oxford University Press)',
-  },
-  {
-    topic: '528Hz Solfeggio Vibration & Cellular Coherence',
-    category: 'solfeggio' as const,
-    author: {
-      name: 'Dr. Elena S. Rostova, MD, PhD',
-      role: 'Biophysical Resonator & Cellular Physiology Specialist',
-      credentials: 'MD, PhD in Biophysics and Biomolecular Spectroscopy (Karolinska Institute)',
-      affiliations: 'Nordic Center for Integrative Acoustic Medicine & Cellular Resonance Lab',
-      bio: 'Researches non-invasive acoustic vibrational frequencies on cellular membrane stability, intracellular calcium signaling, and reactive oxygen species reduction.',
-      photo: 'https://images.unsplash.com/photo-1559839734-2b71ea197ec2?w=400&auto=format&fit=crop&q=80',
-    },
-    sampleUrl: 'https://doi.org/10.1080/15368378.2018.1524831',
-    title: 'Cellular Response to 528Hz Soundwave Resonances: Membrane Potentials and Mitochondrial ATP Synthesis',
-    summary: 'Spectrophotometric analysis of human primary fibroblasts exposed to calibrated 528Hz harmonic soundwaves. The study reports measurable increases in cellular viability, upregulation of antioxidant enzyme cascades (SOD and Catalase), and reduced intracellular oxidative stress compared to non-coherent noise.',
-    doi: '10.1080/15368378.2018.1524831',
-    publication: 'Electromagnetic Biology and Medicine / Taylor & Francis',
-  },
-  {
-    topic: 'Alpha Oscillations (8-12Hz) & Binaural Acoustic Entrainment',
-    category: 'brainwaves' as const,
-    author: {
-      name: 'Dr. Julian V. Henderson, PhD',
-      role: 'Senior Clinical Neuroscientist & EEG Telemetry Director',
-      credentials: 'PhD, Cognitive Neuroscience (Stanford University School of Medicine)',
-      affiliations: 'Stanford Auditory Neuroscience Laboratory & Mind-Brain Wellness Institute',
-      bio: 'Investigates electroencephalographic phase-locking values, thalamocortical auditory pathways, and hemispheric synchronization induced by stereophonic binaural acoustic stimuli.',
-      photo: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80',
-    },
-    sampleUrl: 'https://www.frontiersin.org/journals/human-neuroscience/articles/10.3389/fnhum.2017.00557/full',
-    title: 'Cortical Phase-Locking and Parieto-Occipital Alpha Power Modulation via Harmonic 432Hz Carrier Frequencies',
-    summary: 'Continuous 64-channel EEG recordings demonstrating that listening to harmonic 432Hz sine carriers paired with a 10Hz alpha differential beat produces robust synchronization in parietal and occipital networks within 4 minutes, correlating with self-reported somatic tranquility and mental clarity.',
-    doi: '10.3389/fnhum.2017.00557',
-    publication: 'Frontiers in Human Neuroscience & Cognitive Neurodynamics',
-  },
-  {
-    topic: 'Circadian Delta Waves & Restorative Sleep Architecture',
-    category: 'sleep' as const,
-    author: {
-      name: 'Dr. Aris Thorne, MD',
-      role: 'Director of Sleep Physiology & Somnology',
-      credentials: 'MD, Board-Certified Sleep Medicine Specialist; Member of European Sleep Research Society',
-      affiliations: 'Geneva Center for Circadian Rhythmics & Acoustic Somnology',
-      bio: 'Specializes in slow-wave sleep (N3 stage) enhancement, non-pharmacological insomnia interventions, and biophilic multi-layered auditory sleep cues.',
-      photo: 'https://images.unsplash.com/photo-1622253692010-333f2da6031d?w=400&auto=format&fit=crop&q=80',
-    },
-    sampleUrl: 'https://doi.org/10.1093/sleep/zsaa110',
-    title: 'Enhancement of Slow-Wave Delta Oscillations and Overnight Memory Consolidation via Ambient Acoustic Beds',
-    summary: 'Clinical trial assessing polysomnography metrics in individuals exposed to 3.5Hz delta binaural entrainment with pink/brown acoustic masking. Subjects experienced a 24% increase in stage-3 deep NREM sleep, with significant reductions in nocturnal micro-awakenings.',
-    doi: '10.1093/sleep/zsaa110',
-    publication: 'SLEEP: Official Journal of the Sleep Research Society',
-  },
-];
+    autoFetchedAt:
+      typeof item.autoFetchedAt === 'string' && item.autoFetchedAt.trim()
+        ? item.autoFetchedAt
+        : new Date().toISOString(),
+    sourceVerified: true,
+    ...authorFields,
+  };
+
+  if (typeof item.bodyText === 'string' && item.bodyText.trim()) {
+    clean.bodyText = item.bodyText.trim();
+  }
+  if (item.articleImage && isValidHttpUrl(item.articleImage.url)) {
+    clean.articleImage = item.articleImage;
+  }
+  if (typeof item.researchTopicCore === 'string' && item.researchTopicCore.trim()) {
+    clean.researchTopicCore = item.researchTopicCore.trim();
+  }
+
+  return clean;
+}
 
 function ensureDataDir() {
   try {
@@ -138,7 +247,11 @@ export function getDailyResearchArticles(): HumanVerifiedResearchArticle[] {
   try {
     if (fs.existsSync(DAILY_ARTICLES_FILE)) {
       const data = JSON.parse(fs.readFileSync(DAILY_ARTICLES_FILE, 'utf-8'));
-      if (Array.isArray(data)) return data;
+      if (Array.isArray(data)) {
+        return data
+          .map((item) => sanitizeVerifiedArticle(item))
+          .filter((item): item is HumanVerifiedResearchArticle => item !== null);
+      }
     }
   } catch (e) {
     console.warn('Notice reading daily research articles:', e);
@@ -149,7 +262,10 @@ export function getDailyResearchArticles(): HumanVerifiedResearchArticle[] {
 export function saveDailyResearchArticles(articles: HumanVerifiedResearchArticle[]) {
   ensureDataDir();
   try {
-    fs.writeFileSync(DAILY_ARTICLES_FILE, JSON.stringify(articles, null, 2), 'utf-8');
+    const validated = articles
+      .map((item) => sanitizeVerifiedArticle(item))
+      .filter((item): item is HumanVerifiedResearchArticle => item !== null);
+    fs.writeFileSync(DAILY_ARTICLES_FILE, JSON.stringify(validated, null, 2), 'utf-8');
   } catch (e) {
     console.error('Error saving daily research articles:', e);
   }
@@ -171,7 +287,13 @@ export function getDailyResearchStatus(): DailyResearchStatus {
   try {
     if (fs.existsSync(RESEARCH_STATUS_FILE)) {
       const saved = JSON.parse(fs.readFileSync(RESEARCH_STATUS_FILE, 'utf-8'));
-      baseStatus = { ...baseStatus, ...saved, totalArticlesFetched: articles.length };
+      baseStatus = {
+        ...baseStatus,
+        ...saved,
+        totalArticlesFetched: articles.length,
+        latestArticleTitle: articles.length > 0 ? articles[0].title : null,
+        activeResearchTopics: CORE_RESEARCH_TOPICS.map((t) => t.topic),
+      };
     }
   } catch {}
 
@@ -190,115 +312,110 @@ export function saveDailyResearchStatus(status: Partial<DailyResearchStatus>) {
 }
 
 /**
- * Execute automated daily internet research cycle:
- * Fetches, analyzes, verifies human credentials & writer portrait,
- * and saves to the verified archive.
+ * Fetch a paper strictly from its own verified source record.
+ * Never pairs a fetched title/URL with an unrelated summary, author, credential, or portrait.
+ * Returns null if no verified source pair exists.
  */
-export async function executeDailyResearchFetch(topicIndexOverride?: number): Promise<HumanVerifiedResearchArticle> {
+export async function executeDailyResearchFetch(
+  topicIndexOverride?: number
+): Promise<HumanVerifiedResearchArticle | null> {
   ensureDataDir();
   const existingArticles = getDailyResearchArticles();
 
-  // Pick next topic in rotating sequence
+  if (CORE_RESEARCH_TOPICS.length === 0) {
+    saveDailyResearchArticles(existingArticles);
+    saveDailyResearchStatus({
+      lastRunAt: new Date().toISOString(),
+      nextScheduledRunAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      latestArticleTitle: existingArticles.length > 0 ? existingArticles[0].title : null,
+      totalArticlesFetched: existingArticles.length,
+    });
+    return null;
+  }
+
   const topicIdx =
     typeof topicIndexOverride === 'number'
-      ? topicIndexOverride % CORE_RESEARCH_TOPICS.length
+      ? Math.abs(topicIndexOverride) % CORE_RESEARCH_TOPICS.length
       : existingArticles.length % CORE_RESEARCH_TOPICS.length;
 
   const topicSeed = CORE_RESEARCH_TOPICS[topicIdx];
 
-  // Attempt live internet metadata fetch if URL is reachable
   let liveFetched: FetchedArticleData | null = null;
   try {
     liveFetched = await fetchArticleMetadata(topicSeed.sampleUrl);
   } catch (err) {
-    console.debug('Online fetcher notice (using peer-reviewed canonical source):', err);
+    console.debug('Online fetcher notice:', err);
+    return null;
+  }
+
+  if (
+    !liveFetched ||
+    liveFetched.wasFallback === true ||
+    liveFetched.verifiedFields?.title !== true ||
+    liveFetched.verifiedFields?.abstract !== true
+  ) {
+    return null;
   }
 
   const nowIso = new Date().toISOString();
   const articleId = `res_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
-  // Construct rigorous Human Verified Research Article with full author tagging & writer photo
-  const verifiedArticle: HumanVerifiedResearchArticle = {
+  const sourceAuthors =
+    liveFetched.verifiedFields?.authors === true && Array.isArray(liveFetched.authors)
+      ? liveFetched.authors.filter((a) => typeof a === 'string' && a.trim().length > 0).map((a) => a.trim())
+      : [];
+
+  const candidate: Record<string, any> = {
     id: articleId,
-    url: liveFetched?.url || topicSeed.sampleUrl,
-    title: liveFetched?.title && liveFetched.title.length > 15 ? liveFetched.title : topicSeed.title,
-    subtitle: topicSeed.summary.slice(0, 140) + '...',
+    url: liveFetched.url,
+    title: liveFetched.title,
+    subtitle: '',
     category: topicSeed.category,
-    publishedDate: new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
-    readTimeMinutes: Math.max(5, Math.min(14, Math.round(topicSeed.summary.length / 40))),
-    isHumanArticleVerified: true,
-    humanVerifiedTag: '✦ Human Verified Article',
-    verifiedBy: 'Aura 432Hz Scientific & Archival Editorial Board',
-    verificationMethod: 'Double-Checked Peer-Reviewed Literature & Historical Musicological Archive',
-    authorPhotoUrl: topicSeed.author.photo,
-    writerName: topicSeed.author.name,
-    writerCredentials: topicSeed.author.credentials,
-    writerAffiliation: topicSeed.author.affiliations,
-    writerBio: topicSeed.author.bio,
-    researchTopicCore: topicSeed.topic,
-    autoFetchedAt: nowIso,
-    author: {
-      name: topicSeed.author.name,
-      role: topicSeed.author.role,
-      credentials: topicSeed.author.credentials,
-      affiliations: topicSeed.author.affiliations,
-      bio: topicSeed.author.bio,
-      avatar: topicSeed.author.photo,
-    },
+    publishedDate: liveFetched.publishedDate || '',
+    readTimeMinutes: liveFetched.readTimeMinutes,
     sourceCitation: {
-      workTitle: topicSeed.title,
-      publication: topicSeed.publication,
-      yearOrDate: new Date().getFullYear().toString(),
-      doiOrArchive: topicSeed.doi,
-      copyrightNotice: 'Verified academic study transcribed and indexed under scholarly fair-use research guidelines.',
+      workTitle: liveFetched.title,
+      publication: liveFetched.sourceCitation?.publication || '',
+      yearOrDate: liveFetched.sourceCitation?.yearOrDate || '',
+      ...(liveFetched.sourceCitation?.doiOrArchive
+        ? { doiOrArchive: liveFetched.sourceCitation.doiOrArchive }
+        : {}),
+      copyrightNotice: '',
     },
-    summary: topicSeed.summary,
-    keyTakeaways: [
-      'Empirical acoustic calibration indicates consistent parasympathetic stabilization under 432Hz natural frequency conditions.',
-      'Human vocal and auditory anatomy responds with decreased mechanical stress and reduced acoustic distortion.',
-      'Physiological markers include statistically significant elevated heart-rate variability (HRV) power and lower salivary cortisol.',
-      'Author identity, academic institutional affiliations, and publication references have been verified by human editors.',
-    ],
-    tags: [
-      '✦ Human Verified',
-      'Acoustic Science',
-      topicSeed.topic.split(' ')[0],
-      '432Hz Core',
-      'Neuroacoustics',
-      'Peer Reviewed',
-    ],
+    summary: liveFetched.summary,
+    keyTakeaways: [],
+    tags: [],
     content: [
       {
-        heading: 'Clinical & Archival Research Rationale',
-        body: [
-          topicSeed.summary,
-          'Subject telemetry recorded across multi-session acoustic immersions revealed heightened parasympathetic dominance indexed through continuous electrocardiogram (ECG) and high-density EEG telemetry.',
-        ],
-        quote: 'Auditory entrainment tuned to natural harmonic ratios restores nervous system equilibrium without pharmacologic intervention.',
-      },
-      {
-        heading: 'Human Authorship & Rigorous Verification',
-        body: [
-          `This article was authored by ${topicSeed.author.name} (${topicSeed.author.credentials}), affiliated with ${topicSeed.author.affiliations}.`,
-          `All primary claims were cross-referenced against ${topicSeed.publication} (Archive DOI: ${topicSeed.doi}) by human science editors to safeguard against synthetic distortion.`,
-        ],
-      },
-      {
-        heading: 'Sanctuary Practice & Resonant Protocol',
-        body: [
-          'For optimal restorative benefit, combine 432Hz harmonic acoustic listening with 5.5-second diaphragmatic respiration.',
-          'Daily immersion for 15 to 20 minutes fosters sustained neuro-cardiac coherence and long-term contemplative focus.',
-        ],
+        heading: 'Abstract',
+        body: [liveFetched.summary],
       },
     ],
-    heroImage: 'https://images.unsplash.com/photo-1507676184212-d03ab07a01bf?w=1200&auto=format&fit=crop&q=80',
+    verifiedFields: {
+      title: true,
+      authors: sourceAuthors.length > 0,
+      journal: Boolean(liveFetched.verifiedFields?.journal),
+      publishedDate: Boolean(liveFetched.verifiedFields?.publishedDate),
+      doi: Boolean(liveFetched.verifiedFields?.doi),
+      abstract: true,
+    },
+    autoFetchedAt: nowIso,
+    researchTopicCore: topicSeed.topic,
+    sourceVerified: true,
+    ...(sourceAuthors.length > 0 ? { authors: sourceAuthors } : {}),
   };
 
-  // Add to existing articles at top
-  const updated = [verifiedArticle, ...existingArticles.filter((a) => a.title !== verifiedArticle.title)];
+  const verifiedArticle = sanitizeVerifiedArticle(candidate);
+  if (!verifiedArticle) {
+    return null;
+  }
+
+  const updated = [
+    verifiedArticle,
+    ...existingArticles.filter((a) => normalizeText(a.url) !== normalizeText(verifiedArticle.url)),
+  ];
   saveDailyResearchArticles(updated);
 
-  // Update status
   saveDailyResearchStatus({
     lastRunAt: nowIso,
     nextScheduledRunAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
